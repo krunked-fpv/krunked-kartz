@@ -767,12 +767,14 @@ export class KartSpriteManager {
       slot.visualLean = kart.visualLean;
       slot.tireFrame = kart.tireFlickerFrame;
 
-      // Invulnerability blink visibility
-      const invulnHidden =
-        kart.invulnTimer > 0 && kart.goldenTimer <= 0 && Math.floor(timeSec * 16) % 2 === 0;
+      // Invulnerability pulse (keep kart always visible with bright arcade pulse instead of hiding!)
+      const invulnPulse =
+        kart.invulnTimer > 0 && kart.goldenTimer <= 0 && Math.floor(timeSec * 14) % 2 === 0
+          ? 0.52
+          : 0;
 
-      slot.baseVisible = !invulnHidden;
-      slot.billboard.visible = slot.baseVisible;
+      slot.baseVisible = true;
+      slot.billboard.visible = true;
       slot.billboard.position.set(wx, iy, wz);
 
       // Squash & stretch hop bounce + flattened squish timer
@@ -785,7 +787,7 @@ export class KartSpriteManager {
       }
       slot.billboard.scale.set(scaleX, scaleY, 1.0);
 
-      // Shader uniforms: Golden invincibility (with < 5.0s blink warning!) & Hit flash
+      // Shader uniforms: Golden invincibility (with < 5.0s blink warning!) & Hit/Invuln flash
       let goldenMix = 0;
       if (kart.goldenTimer > 0) {
         if (kart.goldenTimer < GOLDEN_BLINK_WARN_SEC) {
@@ -796,8 +798,8 @@ export class KartSpriteManager {
         }
       }
       slot.material.uniforms.uGoldenMix.value = goldenMix;
-      slot.material.uniforms.uFlashMix.value =
-        kart.hitFlashTimer > 0 ? Math.min(1, kart.hitFlashTimer * 4) : 0;
+      const hitFlash = kart.hitFlashTimer > 0 ? Math.min(1, kart.hitFlashTimer * 4) : 0;
+      slot.material.uniforms.uFlashMix.value = Math.max(hitFlash, invulnPulse);
       slot.material.uniforms.uTime.value = timeSec;
 
       // Ground-projected contact shadow (always directly beneath kart even mid-air!)

@@ -726,11 +726,11 @@ body,
 }
 
 .kk-minimap-box.is-split {
-  width: 118px;
-  height: 118px;
-  left: 50%;
+  width: 112px;
+  height: 112px;
+  left: 12px;
   bottom: 50%;
-  transform: translate(-50%, 50%);
+  transform: translateY(50%);
   border-color: var(--kk-gold);
 }
 

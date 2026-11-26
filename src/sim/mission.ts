@@ -54,8 +54,9 @@ export function initMissionEntities(
 
   const p1 = state.karts[0];
   if (p1) {
-    p1.hp = 3;
-    p1.maxHp = 3;
+    const startHp = mission.missionType === 'bossFight' || mission.missionType === 'avoidShards' ? 5 : 3;
+    p1.hp = startHp;
+    p1.maxHp = startHp;
   }
 
   const mType = mission.missionType;
@@ -534,8 +535,8 @@ export function stepMissionMode(
     state.bossY = 1.6 + Math.sin(angle * 3) * 0.4;
     state.bossYaw = yawFromDir(p1.x - state.bossX, p1.z - state.bossZ);
 
-    // Boss fires hazard orb every 1.75s
-    if (state.raceTicks > 60 && state.raceTicks % 105 === 0) {
+    // Boss fires dodgeable hazard orb after 2.5s grace window every 2.6s
+    if (state.raceTicks > 150 && state.raceTicks % 156 === 0) {
       const dx = p1.x - state.bossX;
       const dz = p1.z - state.bossZ;
       const d = Math.hypot(dx, dz) || 1;
@@ -545,10 +546,10 @@ export function stepMissionMode(
         state.bossX,
         state.bossY + 1.0,
         state.bossZ,
-        (dx / d) * 34,
-        5.0,
-        (dz / d) * 34,
-        1.6
+        (dx / d) * 24,
+        4.2,
+        (dz / d) * 24,
+        1.25
       );
     }
 
@@ -557,7 +558,7 @@ export function stepMissionMode(
       if (p1.boostTimer > 0 || p1.goldenTimer > 0 || p1.godMode) {
         if (p1.invulnTimer <= 0) {
           damageMissionBoss(state, p1.id);
-          p1.invulnTimer = 1.0;
+          p1.invulnTimer = 1.2;
           const dx = p1.x - state.bossX;
           const dz = p1.z - state.bossZ;
           const d = Math.hypot(dx, dz) || 1;
@@ -565,8 +566,8 @@ export function stepMissionMode(
           p1.vz = (dz / d) * 22;
         }
       } else if (p1.invulnTimer <= 0) {
-        p1.spinoutTimer = Math.max(p1.spinoutTimer, 0.9);
-        p1.invulnTimer = 1.4;
+        p1.spinoutTimer = Math.max(p1.spinoutTimer, 0.55);
+        p1.invulnTimer = 2.0;
         handleMissionPlayerHit(state, p1);
       }
     }
