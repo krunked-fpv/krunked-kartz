@@ -100,10 +100,15 @@ function encodePathSegments(relPath: string): string {
     .join('/');
 }
 
+declare const __KRUNKED_DEV_MIDDLEWARE__: boolean | undefined;
+
 /**
  * Probe the Vite dev server middleware (`/__custom_pack__/status`).
  */
 export async function probeDevMiddlewarePack(): Promise<{ available: boolean; manifestUrl: string }> {
+  if (typeof __KRUNKED_DEV_MIDDLEWARE__ !== 'undefined' && !__KRUNKED_DEV_MIDDLEWARE__) {
+    return { available: false, manifestUrl: DEV_MANIFEST_URL };
+  }
   if (typeof fetch !== 'function') {
     return { available: false, manifestUrl: DEV_MANIFEST_URL };
   }

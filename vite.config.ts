@@ -56,8 +56,11 @@ function customPackMiddlewarePlugin(): Plugin {
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   base: './',
+  define: {
+    __KRUNKED_DEV_MIDDLEWARE__: command === 'serve',
+  },
   plugins: [customPackMiddlewarePlugin()],
   resolve: {
     alias: {
@@ -82,4 +85,4 @@ export default defineConfig({
     port: 4173,
     host: '127.0.0.1',
   },
-});
+}));
