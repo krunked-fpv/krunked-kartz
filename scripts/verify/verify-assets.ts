@@ -287,12 +287,14 @@ async function verifyContentData(): Promise<void> {
   const trackIds = new Set<string>();
   const cupIds = new Set<string>();
   if (cups) {
+    assert(cups.length === 12, `Expected 12 cups in src/data, got ${cups.length}`);
     for (const cup of cups) {
       cupIds.add(cup.id);
       assert(cup.trackIds.length === 4, `Cup "${cup.id}" must have 4 tracks, got ${cup.trackIds.length}`);
     }
   }
   if (tracks) {
+    assert(tracks.length === 48, `Expected 48 tracks in src/data, got ${tracks.length}`);
     for (const track of tracks) {
       trackIds.add(track.id);
       if (cupIds.size > 0) {
@@ -313,16 +315,18 @@ async function verifyContentData(): Promise<void> {
 
   const arenaIds = new Set<string>();
   if (arenas) {
+    assert(arenas.length === 9, `Expected 9 battle arenas in src/data, got ${arenas.length}`);
     for (const arena of arenas) {
       arenaIds.add(arena.id);
-      assert(arena.spawnPoints.length >= 4, `Arena "${arena.id}" needs >= 4 spawnPoints`);
-      assert(arena.itemPadCoords.length >= 1, `Arena "${arena.id}" needs >= 1 itemPadCoords`);
+      assert(arena.spawnPoints.length >= 8, `Arena "${arena.id}" needs >= 8 spawnPoints`);
+      assert(arena.itemPadCoords.length >= 4, `Arena "${arena.id}" needs >= 4 itemPadCoords`);
       assert(Boolean(arena.musicTrackId), `Arena "${arena.id}" missing musicTrackId`);
     }
     notes.push(`Validated ${arenas.length} battle arenas`);
   }
 
   if (missions) {
+    assert(missions.length === 16, `Expected 16 missions in src/data, got ${missions.length}`);
     for (const mission of missions) {
       if (charIds.size > 0) {
         assert(charIds.has(mission.characterId), `Mission "${mission.id}" references unknown characterId "${mission.characterId}"`);
