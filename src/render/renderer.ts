@@ -1,0 +1,539 @@
+// ============================================================================
+// KRUNKED KARTZ — MAIN WEBGL2 GAME RENDERER
+// Orchestrates procedural multi-era skybox, 3D track/arena scenes, 25-angle
+// kart billboards + pmap/LUT shader, pooled InstancedMesh VFX/entities,
+// 1P-4P split-screen scissor viewports, rear-view mirror inset, retro320 /
+// retro240 crisp pixelated scaling, and the 3D Trophy Room showroom!
+// ============================================================================
+
+import * as THREE from 'three';
+import {
+  CAMERA_CONFIG,
+  MAX_LOCAL_PLAYERS,
+  type ArenaDef,
+  type CharacterDef,
+  type EraId,
+  type KartState,
+  type RenderSettings,
+  type ResolutionMode,
+  type SimState,
+  type TrackDef,
+  type TrackTheme,
+  type TrophyRank,
+} from '../contracts/index.js';
+import {
+  forwardFromYaw,
+  type CompiledTrack,
+} from '../contracts/splineMath.js';
+import type { PackManager } from '../assets/packManager.js';
+import { ProceduralSkybox } from './skybox.js';
+import {
+  buildArenaScene,
+  buildTrackScene,
+  type SceneGeometryHandle,
+} from './trackMesh.js';
+import { KartSpriteManager } from './kartSprites.js';
+import { VfxAndEntityPool } from './vfxPool.js';
+import { CameraRig } from './cameraRig.js';
+import { TrophyRoomScene } from './trophyScene.js';
+
+interface ViewportRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const DEFAULT_THEME: TrackTheme = {
+  skyTop: '#1c4ed8',
+  skyHorizon: '#8fd3ff',
+  skyBottom: '#3c7a47',
+  fogColor: '#8fd3ff',
+  fogNear: 120,
+  fogFar: 480,
+  roadColor: '#363b4d',
+  roadAltColor: '#2e3342',
+  roadLineColor: '#f5f7ff',
+  curbA: '#e82c46',
+  curbB: '#fafbff',
+  offroadColor: '#39a845',
+  offroadAltColor: '#2f8f3b',
+  wallColor: '#485069',
+  wallAccent: '#ffd43b',
+  ambientLight: '#9cb4e0',
+  sunColor: '#fff5d6',
+  accentGlow: '#00e5ff',
+};
+
+export class GameRenderer {
+  private readonly container: HTMLElement;
+  private readonly packManager: PackManager;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly canvas: HTMLCanvasElement;
+
+  private readonly worldScene = new THREE.Scene();
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly dirLight: THREE.DirectionalLight;
+  private readonly ambientLight: THREE.AmbientLight;
+  private readonly worldFog: THREE.Fog;
+
+  private readonly skybox: ProceduralSkybox;
+  private readonly kartSprites: KartSpriteManager;
+  private readonly vfxPool: VfxAndEntityPool;
+  private readonly cameraRig: CameraRig;
+  private readonly trophyRoom: TrophyRoomScene;
+  private readonly rearMirrorCam: THREE.PerspectiveCamera;
+
+  private activeGeometry: SceneGeometryHandle | null = null;
+  private compiledTrack: CompiledTrack | null = null;
+
+  private containerWidth = 1280;
+  private containerHeight = 720;
+  private bufferWidth = 1280;
+  private bufferHeight = 720;
+  private activeResMode: ResolutionMode = 'native';
+
+  private lastFrameMs = 0;
+  private elapsedSec = 0;
+  private lastShakeTick = -1;
+  private readonly unsubscribePack: () => void;
+
+  // Pre-allocated viewport descriptors & scratch vectors (zero per-frame allocations!)
+  private readonly viewports: ViewportRect[] = [
+    { x: 0, y: 0, w: 1280, h: 720 },
+    { x: 0, y: 0, w: 640, h: 360 },
+    { x: 0, y: 0, w: 640, h: 360 },
+    { x: 0, y: 0, w: 640, h: 360 },
+  ];
+  private readonly humanKartsScratch: Array<KartState | null> = [null, null, null, null];
+  private readonly mirrorLookTarget = new THREE.Vector3();
+
+  constructor(container: HTMLElement, packManager: PackManager) {
+    this.container = container;
+    this.packManager = packManager;
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: false,
+      alpha: false,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: false,
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.autoClear = false;
+    this.renderer.setScissorTest(true);
+
+    this.canvas = this.renderer.domElement;
+    this.canvas.style.width = '100%';
+    this.canvas.style.height = '100%';
+    this.canvas.style.display = 'block';
+    this.canvas.style.imageRendering = 'pixelated';
+    this.container.appendChild(this.canvas);
+
+    // Lighting & fog setup
+    this.ambientLight = new THREE.AmbientLight('#8fa8d6', 0.62);
+    this.worldScene.add(this.ambientLight);
+
+    this.hemiLight = new THREE.HemisphereLight('#b5dcff', '#3a5440', 0.55);
+    this.worldScene.add(this.hemiLight);
+
+    this.dirLight = new THREE.DirectionalLight('#fff4d4', 1.15);
+    this.dirLight.position.set(110, 175, 95);
+    this.worldScene.add(this.dirLight);
+
+    this.worldFog = new THREE.Fog(DEFAULT_THEME.fogColor, DEFAULT_THEME.fogNear, DEFAULT_THEME.fogFar);
+    this.worldScene.fog = this.worldFog;
+    this.worldScene.background = new THREE.Color(DEFAULT_THEME.skyHorizon);
+
+    // Core subsystems
+    this.skybox = new ProceduralSkybox(DEFAULT_THEME, 'ultra64');
+    this.worldScene.add(this.skybox.mesh);
+
+    this.kartSprites = new KartSpriteManager(packManager);
+    this.worldScene.add(this.kartSprites.root);
+
+    this.vfxPool = new VfxAndEntityPool();
+    this.worldScene.add(this.vfxPool.root);
+
+    this.cameraRig = new CameraRig();
+    this.trophyRoom = new TrophyRoomScene(packManager);
+    this.rearMirrorCam = new THREE.PerspectiveCamera(54, 2.6, 0.3, 950);
+
+    // Subscribe to PackManager mode changes so Built-In <-> Custom Pack hot-swaps automatically!
+    this.unsubscribePack = this.packManager.subscribe(() => {
+      this.refreshAssets();
+    });
+
+    const initialW = container.clientWidth || 1280;
+    const initialH = container.clientHeight || 720;
+    this.resize(initialW, initialH);
+  }
+
+  private applyWorldTheme(theme: TrackTheme, era: EraId): void {
+    this.skybox.updateTheme(theme, era);
+    this.worldScene.background = new THREE.Color(theme.skyHorizon);
+    this.worldFog.color.set(theme.fogColor);
+    this.worldFog.near = Math.max(60, theme.fogNear);
+    this.worldFog.far = Math.max(320, theme.fogFar);
+
+    this.ambientLight.color.set(theme.ambientLight);
+    this.hemiLight.color.set(theme.skyTop);
+    this.hemiLight.groundColor.set(theme.offroadColor);
+    this.dirLight.color.set(theme.sunColor);
+  }
+
+  private clearActiveGeometry(): void {
+    if (this.activeGeometry) {
+      this.worldScene.remove(this.activeGeometry.root);
+      this.activeGeometry.dispose();
+      this.activeGeometry = null;
+    }
+    this.compiledTrack = null;
+    this.vfxPool.reset();
+    this.cameraRig.resetAll();
+    this.lastShakeTick = -1;
+  }
+
+  loadTrackScene(track: TrackDef, compiled: CompiledTrack, mirror: boolean): void {
+    this.clearActiveGeometry();
+    this.compiledTrack = compiled;
+    this.applyWorldTheme(track.theme, track.era);
+    this.activeGeometry = buildTrackScene(track, compiled, mirror);
+    this.worldScene.add(this.activeGeometry.root);
+  }
+
+  loadArenaScene(arena: ArenaDef): void {
+    this.clearActiveGeometry();
+    this.compiledTrack = null;
+    this.applyWorldTheme(arena.theme, arena.era);
+    this.activeGeometry = buildArenaScene(arena);
+    this.worldScene.add(this.activeGeometry.root);
+  }
+
+  loadTrophyRoomScene(
+    characters: readonly CharacterDef[],
+    selectedCharacterId: string,
+    earnedTrophies: Record<string, TrophyRank>
+  ): void {
+    this.trophyRoom.load(characters, selectedCharacterId, earnedTrophies);
+  }
+
+  private syncResolution(mode: ResolutionMode): void {
+    const cssW = Math.max(1, Math.floor(this.containerWidth));
+    const cssH = Math.max(1, Math.floor(this.containerHeight));
+    const aspect = cssW / cssH;
+
+    let targetW = cssW;
+    let targetH = cssH;
+    let dpr = 1;
+
+    if (mode === 'retro240') {
+      targetH = 240;
+      targetW = Math.max(240, Math.round(240 * aspect));
+      dpr = 1;
+      this.canvas.style.imageRendering = 'pixelated';
+    } else if (mode === 'retro320') {
+      targetH = 320;
+      targetW = Math.max(320, Math.round(320 * aspect));
+      dpr = 1;
+      this.canvas.style.imageRendering = 'pixelated';
+    } else {
+      dpr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 2);
+      targetW = cssW;
+      targetH = cssH;
+      this.canvas.style.imageRendering = 'auto';
+    }
+
+    if (
+      mode !== this.activeResMode ||
+      this.bufferWidth !== targetW ||
+      this.bufferHeight !== targetH ||
+      this.renderer.getPixelRatio() !== dpr
+    ) {
+      this.activeResMode = mode;
+      this.bufferWidth = targetW;
+      this.bufferHeight = targetH;
+      this.renderer.setPixelRatio(dpr);
+      this.renderer.setSize(targetW, targetH, false);
+    }
+  }
+
+  private computeSplitViewports(playerCount: number, w: number, h: number): number {
+    if (playerCount <= 1) {
+      this.viewports[0].x = 0;
+      this.viewports[0].y = 0;
+      this.viewports[0].w = w;
+      this.viewports[0].h = h;
+      return 1;
+    }
+
+    if (playerCount === 2) {
+      const halfH = Math.floor(h * 0.5);
+      // WebGL Y=0 is bottom! P1 on top, P2 on bottom
+      this.viewports[0].x = 0;
+      this.viewports[0].y = halfH;
+      this.viewports[0].w = w;
+      this.viewports[0].h = h - halfH;
+
+      this.viewports[1].x = 0;
+      this.viewports[1].y = 0;
+      this.viewports[1].w = w;
+      this.viewports[1].h = halfH;
+      return 2;
+    }
+
+    // 3P or 4P: clean 2x2 quad grid
+    const halfW = Math.floor(w * 0.5);
+    const halfH = Math.floor(h * 0.5);
+
+    // P1: Top-Left
+    this.viewports[0].x = 0;
+    this.viewports[0].y = halfH;
+    this.viewports[0].w = halfW;
+    this.viewports[0].h = h - halfH;
+
+    // P2: Top-Right
+    this.viewports[1].x = halfW;
+    this.viewports[1].y = halfH;
+    this.viewports[1].w = w - halfW;
+    this.viewports[1].h = h - halfH;
+
+    // P3: Bottom-Left
+    this.viewports[2].x = 0;
+    this.viewports[2].y = 0;
+    this.viewports[2].w = halfW;
+    this.viewports[2].h = halfH;
+
+    // P4 (or live spectator slot for 3P): Bottom-Right
+    this.viewports[3].x = halfW;
+    this.viewports[3].y = 0;
+    this.viewports[3].w = w - halfW;
+    this.viewports[3].h = halfH;
+
+    return playerCount === 3 ? 3 : 4;
+  }
+
+  private processShakeEvents(state: SimState): void {
+    if (state.tick === this.lastShakeTick) return;
+    this.lastShakeTick = state.tick;
+
+    for (let i = 0; i < state.events.length; i++) {
+      const ev = state.events[i];
+      if (ev.type === 'wallHit') {
+        const k = state.karts.find((item) => item.id === ev.kartId);
+        if (k && k.isHuman && k.humanIndex >= 0) {
+          this.cameraRig.triggerShake(k.humanIndex, Math.min(0.32, ev.intensity * 0.25));
+        }
+      } else if (ev.type === 'itemHit') {
+        const k = state.karts.find((item) => item.id === ev.victimId);
+        if (k && k.isHuman && k.humanIndex >= 0) {
+          this.cameraRig.triggerShake(k.humanIndex, 0.36);
+        }
+      } else if (ev.type === 'explosion') {
+        for (let j = 0; j < state.karts.length; j++) {
+          const k = state.karts[j];
+          if (!k.isHuman || k.humanIndex < 0) continue;
+          const dist = Math.hypot(k.x - ev.x, k.z - ev.z);
+          if (dist < 26) {
+            this.cameraRig.triggerShake(k.humanIndex, (1 - dist / 26) * 0.38);
+          }
+        }
+      }
+    }
+  }
+
+  renderFrame(
+    state: SimState,
+    characters: Record<string, CharacterDef>,
+    interpAlpha: number,
+    settings: RenderSettings,
+    lookBackMask = 0
+  ): void {
+    this.syncResolution(settings.resolutionMode);
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const dt =
+      this.lastFrameMs > 0
+        ? Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000))
+        : 1 / 60;
+    this.lastFrameMs = nowMs;
+    this.elapsedSec += dt;
+
+    const alpha = settings.classic60Snap ? 1.0 : Math.max(0, Math.min(1, interpAlpha));
+
+    // Update animated world track/arena shaders & props
+    this.activeGeometry?.update(this.elapsedSec, state.colorSwitchPhase);
+
+    // Sync karts, attachments & pooled VFX once per frame
+    this.kartSprites.syncFromState(state, characters, alpha, this.compiledTrack, this.elapsedSec);
+    this.vfxPool.update(state, dt, alpha, this.elapsedSec);
+    this.processShakeEvents(state);
+
+    // Resolve local human karts (1P-4P) without allocations
+    const requestedHumans = Math.max(1, Math.min(MAX_LOCAL_PLAYERS, state.humanCount || 1));
+    for (let p = 0; p < MAX_LOCAL_PLAYERS; p++) {
+      this.humanKartsScratch[p] = null;
+    }
+    for (let i = 0; i < state.karts.length; i++) {
+      const k = state.karts[i];
+      if (k.isHuman && k.humanIndex >= 0 && k.humanIndex < MAX_LOCAL_PLAYERS) {
+        this.humanKartsScratch[k.humanIndex] = k;
+      }
+    }
+    for (let p = 0; p < requestedHumans; p++) {
+      if (!this.humanKartsScratch[p]) {
+        this.humanKartsScratch[p] = state.karts[p] ?? state.karts[0] ?? null;
+      }
+    }
+
+    const w = this.bufferWidth;
+    const h = this.bufferHeight;
+    const activeViews = this.computeSplitViewports(requestedHumans, w, h);
+
+    // Clear entire framebuffer cleanly first (dark divider lines for split-screen!)
+    this.renderer.setScissorTest(false);
+    this.renderer.setClearColor(0x090b16, 1);
+    this.renderer.clear(true, true, true);
+    this.renderer.setScissorTest(true);
+
+    const splitGap = activeViews > 1 ? Math.max(1, Math.round(h / 240)) : 0;
+
+    for (let p = 0; p < activeViews; p++) {
+      const kart = this.humanKartsScratch[p];
+      if (!kart) continue;
+
+      const vp = this.viewports[p];
+      const vx = vp.x + (splitGap > 0 && vp.x > 0 ? splitGap : 0);
+      const vy = vp.y + (splitGap > 0 && vp.y > 0 ? splitGap : 0);
+      const vw = Math.max(1, vp.w - (splitGap > 0 && vp.x > 0 ? splitGap : 0));
+      const vh = Math.max(1, vp.h - (splitGap > 0 && vp.y > 0 ? splitGap : 0));
+      const aspect = vw / vh;
+
+      const lookBack = (lookBackMask & (1 << p)) !== 0;
+      const cam = this.cameraRig.updatePlayerCamera(
+        p,
+        kart,
+        alpha,
+        dt,
+        aspect,
+        settings.cameraMode,
+        lookBack,
+        this.elapsedSec
+      );
+
+      // Orient skybox & every kart billboard for THIS viewport's camera!
+      this.skybox.update(this.elapsedSec, cam.position);
+      const hideOwnSlot = settings.cameraMode === 'cockpit' && !lookBack ? kart.slot : -1;
+      this.kartSprites.orientForCamera(cam.position, hideOwnSlot);
+
+      this.renderer.setViewport(vx, vy, vw, vh);
+      this.renderer.setScissor(vx, vy, vw, vh);
+      this.renderer.clearDepth();
+      this.renderer.render(this.worldScene, cam);
+
+      // Optional 1P Rear-View Mirror inset at top-center
+      if (activeViews === 1 && settings.showRearMirror && !lookBack) {
+        const mw = Math.max(64, Math.floor(vw * 0.24));
+        const mh = Math.max(24, Math.floor(vh * 0.13));
+        const mx = Math.floor((vw - mw) * 0.5);
+        const my = Math.max(0, vh - mh - Math.max(4, Math.floor(vh * 0.025)));
+
+        const fwd = forwardFromYaw(kart.yaw);
+        const kx = kart.prevX + (kart.x - kart.prevX) * alpha;
+        const ky = kart.prevY + (kart.y - kart.prevY) * alpha;
+        const kz = kart.prevZ + (kart.z - kart.prevZ) * alpha;
+
+        this.rearMirrorCam.aspect = mw / mh;
+        this.rearMirrorCam.fov = CAMERA_CONFIG.baseFovDeg + 8;
+        this.rearMirrorCam.updateProjectionMatrix();
+        this.rearMirrorCam.position.set(kx - fwd.x * 1.1, ky + 2.05, kz - fwd.z * 1.1);
+        this.mirrorLookTarget.set(kx - fwd.x * 24, ky + 1.05, kz - fwd.z * 24);
+        this.rearMirrorCam.lookAt(this.mirrorLookTarget);
+
+        this.skybox.update(this.elapsedSec, this.rearMirrorCam.position);
+        this.kartSprites.orientForCamera(this.rearMirrorCam.position, kart.slot);
+
+        this.renderer.setViewport(mx, my, mw, mh);
+        this.renderer.setScissor(mx, my, mw, mh);
+        this.renderer.clearDepth();
+        this.renderer.render(this.worldScene, this.rearMirrorCam);
+      }
+    }
+
+    // 3P 4th quadrant: render live overview/leader chase view so there is no dead black box!
+    if (activeViews === 3) {
+      const leader =
+        state.karts.find((k) => k.rank === 1 && k.alive) ??
+        this.humanKartsScratch[0];
+      if (leader) {
+        const vp = this.viewports[3];
+        const vx = vp.x + splitGap;
+        const vw = Math.max(1, vp.w - splitGap);
+        const vh = Math.max(1, vp.h);
+        const cam = this.cameraRig.updatePlayerCamera(
+          3,
+          leader,
+          alpha,
+          dt,
+          vw / vh,
+          'chase',
+          false,
+          this.elapsedSec
+        );
+        this.skybox.update(this.elapsedSec, cam.position);
+        this.kartSprites.orientForCamera(cam.position, -1);
+        this.renderer.setViewport(vx, vp.y, vw, vh);
+        this.renderer.setScissor(vx, vp.y, vw, vh);
+        this.renderer.clearDepth();
+        this.renderer.render(this.worldScene, cam);
+      }
+    }
+  }
+
+  renderTrophyRoom(
+    timeSec: number,
+    selectedCharacter: CharacterDef,
+    settings: RenderSettings
+  ): void {
+    this.syncResolution(settings.resolutionMode);
+    const w = this.bufferWidth;
+    const h = this.bufferHeight;
+    const aspect = w / Math.max(1, h);
+
+    this.trophyRoom.update(timeSec, selectedCharacter, aspect);
+
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, w, h);
+    this.renderer.clear(true, true, true);
+    this.renderer.render(this.trophyRoom.scene, this.trophyRoom.camera);
+    this.renderer.setScissorTest(true);
+  }
+
+  resize(width: number, height: number): void {
+    this.containerWidth = Math.max(1, Math.floor(width));
+    this.containerHeight = Math.max(1, Math.floor(height));
+    this.syncResolution(this.activeResMode);
+  }
+
+  refreshAssets(): void {
+    this.kartSprites.refreshAssets();
+    this.trophyRoom.refreshAssets();
+  }
+
+  getCanvas(): HTMLCanvasElement {
+    return this.canvas;
+  }
+
+  dispose(): void {
+    this.unsubscribePack();
+    this.clearActiveGeometry();
+    this.skybox.dispose();
+    this.kartSprites.dispose();
+    this.vfxPool.dispose();
+    this.trophyRoom.dispose();
+    this.renderer.dispose();
+    if (this.canvas.parentElement === this.container) {
+      this.container.removeChild(this.canvas);
+    }
+  }
+}
