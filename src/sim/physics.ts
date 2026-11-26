@@ -470,7 +470,7 @@ export function stepKartPhysics(
     if (onRoad) {
       surfaceType = sm.surface;
       if (sm.isColorSwitch) {
-        // Alternating Runbow lane strip driven by state.colorSwitchPhase
+        // Alternating Chroma color-switch lane strip driven by state.colorSwitchPhase
         const activeLane = state.colorSwitchPhase === 0 ? proj.lateral < 0 : proj.lateral >= 0;
         surfaceType = activeLane ? GroundType.BoostZone : GroundType.Sand;
       }
