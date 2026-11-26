@@ -7,14 +7,41 @@ import {
 export type MusicTrackKey =
   | 'title'
   | 'vr'
+  | 'vr_void'
   | 'super16'
+  | 'super16_castle'
+  | 'super16_snow'
   | 'advance'
   | 'ultra64'
+  | 'ultra64_coast'
+  | 'ultra64_star'
   | 'battle'
+  | 'battle_cage'
   | 'mission'
+  | 'boss'
   | 'podium'
   | 'trophy'
   | 'golden';
+
+export const MUSIC_TRACK_KEYS: readonly MusicTrackKey[] = [
+  'title',
+  'vr',
+  'vr_void',
+  'super16',
+  'super16_castle',
+  'super16_snow',
+  'advance',
+  'ultra64',
+  'ultra64_coast',
+  'ultra64_star',
+  'battle',
+  'battle_cage',
+  'mission',
+  'boss',
+  'podium',
+  'trophy',
+  'golden',
+] as const;
 
 export const FINAL_LAP_BPM_MULT = 1.12 as const;
 
@@ -45,18 +72,7 @@ interface MusicPattern {
   drumStyle: DrumKitStyle;
 }
 
-const CANONICAL_TRACK_KEYS = new Set<MusicTrackKey>([
-  'title',
-  'vr',
-  'super16',
-  'advance',
-  'ultra64',
-  'battle',
-  'mission',
-  'podium',
-  'trophy',
-  'golden',
-]);
+const CANONICAL_TRACK_KEYS = new Set<MusicTrackKey>(MUSIC_TRACK_KEYS);
 
 function midiToHz(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
@@ -72,8 +88,11 @@ function hashString(input: string): number {
 }
 
 /**
- * Resolves any game track/arena/screen music ID to one of the 10 distinct procedural tracks
- * plus an optional subtle semitone transposition for track-specific IDs within an era.
+ * Resolves any game track/arena/screen music ID to one of the 17 distinct procedural tracks
+ * plus an optional subtle semitone transposition for non-canonical IDs within an era family.
+ * Supports exact matches (`vr_void`, `super16_castle`, `super16_snow`, `ultra64_coast`,
+ * `ultra64_star`, `battle_cage`, `boss`, etc.) and smart prefix fallback (`vr* -> vr`,
+ * `super16* -> super16`, `ultra64* -> ultra64`, `battle* -> battle`).
  */
 export function resolveMusicTrackKey(trackId: string): {
   key: MusicTrackKey;
@@ -84,16 +103,104 @@ export function resolveMusicTrackKey(trackId: string): {
     return { key: norm as MusicTrackKey, transpose: 0 };
   }
 
+  const normalizedUnderscore = norm.replace(/-/g, '_');
+  if (CANONICAL_TRACK_KEYS.has(normalizedUnderscore as MusicTrackKey)) {
+    return { key: normalizedUnderscore as MusicTrackKey, transpose: 0 };
+  }
+
   let key: MusicTrackKey = 'super16';
-  if (norm.includes('golden') || norm.includes('star') || norm.includes('invinc')) {
+
+  // 1. High-priority exact/prefix routing for specialized tracks & era families
+  if (norm.startsWith('boss') || norm.includes('boss')) {
+    key = 'boss';
+  } else if (
+    norm.startsWith('golden') ||
+    norm.includes('golden') ||
+    norm.includes('invinc') ||
+    norm === 'star' ||
+    norm.startsWith('starpower') ||
+    norm.startsWith('star_power')
+  ) {
     key = 'golden';
+  } else if (
+    normalizedUnderscore.startsWith('vr_void') ||
+    (norm.startsWith('vr') &&
+      (norm.includes('void') || norm.includes('gelato') || norm.includes('loconut')))
+  ) {
+    key = 'vr_void';
+  } else if (norm.startsWith('vr')) {
+    key = 'vr';
+  } else if (
+    normalizedUnderscore.startsWith('super16_castle') ||
+    ((norm.startsWith('super16') || norm.startsWith('s16')) &&
+      (norm.includes('castle') ||
+        norm.includes('lava') ||
+        norm.includes('fortress') ||
+        norm.includes('triangle') ||
+        norm.includes('diamond')))
+  ) {
+    key = 'super16_castle';
+  } else if (
+    normalizedUnderscore.startsWith('super16_snow') ||
+    ((norm.startsWith('super16') || norm.startsWith('s16')) &&
+      (norm.includes('snow') ||
+        norm.includes('ice') ||
+        norm.includes('glacier') ||
+        norm.includes('circle')))
+  ) {
+    key = 'super16_snow';
+  } else if (norm.startsWith('super16') || norm.startsWith('s16')) {
+    key = 'super16';
+  } else if (
+    norm.startsWith('advance') ||
+    norm.startsWith('adv-') ||
+    norm.startsWith('adv_')
+  ) {
+    key = 'advance';
+  } else if (
+    normalizedUnderscore.startsWith('ultra64_coast') ||
+    ((norm.startsWith('ultra64') || norm.startsWith('u64')) &&
+      (norm.includes('coast') || norm.includes('beach') || norm.includes('resort')))
+  ) {
+    key = 'ultra64_coast';
+  } else if (
+    normalizedUnderscore.startsWith('ultra64_star') ||
+    ((norm.startsWith('ultra64') || norm.startsWith('u64')) &&
+      (norm.includes('star') || norm.includes('space') || norm.includes('cosmic')))
+  ) {
+    key = 'ultra64_star';
+  } else if (norm.startsWith('ultra64') || norm.startsWith('u64')) {
+    key = 'ultra64';
+  } else if (
+    normalizedUnderscore.startsWith('battle_cage') ||
+    ((norm.startsWith('battle') || norm.startsWith('arena')) &&
+      (norm.includes('cage') ||
+        norm.includes('sphere') ||
+        norm.includes('cube') ||
+        norm.includes('donut') ||
+        norm.includes('torus') ||
+        norm.includes('manifold')))
+  ) {
+    key = 'battle_cage';
+  } else if (norm.startsWith('battle')) {
+    key = 'battle';
+  } else if (norm.startsWith('mission')) {
+    key = 'mission';
+  } else if (norm.startsWith('trophy')) {
+    key = 'trophy';
+  } else if (norm.startsWith('podium')) {
+    key = 'podium';
+  } else if (norm.startsWith('title')) {
+    key = 'title';
   } else if (norm.includes('trophy') || norm.includes('lounge') || norm.includes('gallery')) {
     key = 'trophy';
   } else if (norm.includes('podium') || norm.includes('victory') || norm.includes('result')) {
     key = 'podium';
-  } else if (norm.includes('battle') || norm.includes('arena') || norm.includes('cage') || norm.includes('relic')) {
+  } else if (norm.includes('cage') || norm.includes('manifold')) {
+    key = 'battle_cage';
+  } else if (norm.includes('battle') || norm.includes('arena') || norm.includes('relic')) {
     key = 'battle';
-  } else if (norm.includes('mission') || norm.includes('boss') || norm.includes('challenge')) {
+  } else if (norm.includes('mission') || norm.includes('challenge')) {
     key = 'mission';
   } else if (norm.includes('ultra64') || norm.includes('ultra') || norm.includes('64')) {
     key = 'ultra64';
@@ -101,7 +208,6 @@ export function resolveMusicTrackKey(trackId: string): {
     norm.includes('advance') ||
     norm.includes('gba') ||
     norm.includes('pocket') ||
-    norm.startsWith('adv-') ||
     norm.includes('/adv-')
   ) {
     key = 'advance';
@@ -116,8 +222,13 @@ export function resolveMusicTrackKey(trackId: string): {
     key = eras[hashString(norm) % eras.length];
   }
 
-  // Give distinct track-specific IDs within the same era a subtle tonal shift without leaving the era identity
-  const isSpecial = key === 'title' || key === 'podium' || key === 'trophy' || key === 'golden';
+  // Give distinct non-canonical track IDs within the same era a subtle tonal shift without leaving the era identity
+  const isSpecial =
+    key === 'title' ||
+    key === 'podium' ||
+    key === 'trophy' ||
+    key === 'golden' ||
+    key === 'boss';
   if (isSpecial) {
     return { key, transpose: 0 };
   }
@@ -125,8 +236,15 @@ export function resolveMusicTrackKey(trackId: string): {
   return { key, transpose: shifts[hashString(norm) % shifts.length] };
 }
 
+/**
+ * Resolves any track/arena/screen music ID to its canonical `MusicTrackKey`.
+ */
+export function resolveTrackKey(trackId: string): MusicTrackKey {
+  return resolveMusicTrackKey(trackId).key;
+}
+
 // ============================================================================
-// 10 DISTINCT MULTI-ERA 64-STEP (4-BAR) SOUNDTRACK COMPOSITIONS
+// 17 DISTINCT MULTI-ERA 64-STEP (4-BAR) SOUNDTRACK COMPOSITIONS
 // ============================================================================
 
 const PATTERNS: Record<MusicTrackKey, MusicPattern> = {
@@ -437,6 +555,223 @@ const PATTERNS: Record<MusicTrackKey, MusicPattern> = {
     leadVoice: { wave: 'square', filterCutoff: 4400, filterEndCutoff: 2400, filterQ: 1.6, attack: 0.003, gateRatio: 0.62, gain: 0.135 },
     bassVoice: { wave: 'triangle', filterCutoff: 1400, filterEndCutoff: 520, filterQ: 2.0, attack: 0.003, gateRatio: 0.68, gain: 0.19 },
     arpVoice: { wave: 'triangle', filterCutoff: 3800, filterEndCutoff: 2200, filterQ: 1.2, attack: 0.002, gateRatio: 0.48, gain: 0.075 },
+    drumStyle: 'frantic',
+  },
+
+  // 11. VR_VOID — Moody high-BPM synthwave void bassline + glassy arpeggios (F# Minor, 144 BPM, F#m - Dmaj7 - Eadd9 - C#7)
+  vr_void: {
+    bpm: 144,
+    swing: 0,
+    lead: [
+      78, 0, 0, 81, 0, 0, 80, 0, 78, 0, 76, 0, 73, 0, 0, 0,
+      74, 0, 0, 78, 0, 0, 81, 0, 85, 0, 81, 0, 78, 0, 0, 0,
+      76, 0, 0, 80, 0, 0, 83, 0, 80, 0, 78, 0, 76, 0, 73, 0,
+      77, 0, 73, 0, 80, 0, 77, 0, 80, 0, 83, 0, 85, 0, 0, 0,
+    ],
+    bass: [
+      42, 42, 54, 42, 42, 42, 54, 42, 42, 42, 54, 42, 42, 52, 54, 42,
+      38, 38, 50, 38, 38, 38, 50, 38, 38, 38, 50, 38, 38, 49, 50, 38,
+      40, 40, 52, 40, 40, 40, 52, 40, 40, 40, 52, 40, 40, 50, 52, 40,
+      37, 37, 49, 37, 37, 37, 49, 37, 37, 41, 44, 49, 37, 44, 47, 49,
+    ],
+    arp: [
+      66, 69, 73, 80, 73, 69, 66, 73, 66, 69, 73, 80, 85, 80, 73, 69,
+      62, 66, 69, 76, 69, 66, 62, 69, 62, 66, 69, 76, 81, 76, 69, 66,
+      64, 68, 71, 78, 71, 68, 64, 71, 64, 68, 71, 78, 83, 78, 71, 68,
+      61, 65, 68, 73, 68, 65, 61, 68, 61, 65, 68, 71, 73, 71, 68, 65,
+    ],
+    kick: [1, 0, 0, 0, 1, 0, 0, 0.45, 1, 0, 0, 0, 1, 0, 0.65, 0],
+    snare: [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0.35],
+    hat: [0.45, 0.3, 0.78, 0.3, 0.45, 0.3, 0.78, 0.35, 0.45, 0.3, 0.78, 0.3, 0.45, 0.35, 0.9, 0.4],
+    leadVoice: { wave: 'sawtooth', filterCutoff: 2900, filterEndCutoff: 1150, filterQ: 2.7, attack: 0.007, gateRatio: 0.88, gain: 0.125 },
+    bassVoice: { wave: 'sawtooth', filterCutoff: 780, filterEndCutoff: 210, filterQ: 3.8, attack: 0.003, gateRatio: 0.70, gain: 0.18 },
+    arpVoice: { wave: 'triangle', filterCutoff: 4000, filterEndCutoff: 2200, filterQ: 1.8, attack: 0.002, gateRatio: 0.55, gain: 0.078 },
+    drumStyle: '80s',
+  },
+
+  // 12. SUPER16_CASTLE — Fiery 16-bit chromatic castle bass + heroic lead (D Harmonic Minor, 150 BPM, Dm - Bb - Gm/Eb - A7)
+  super16_castle: {
+    bpm: 150,
+    swing: 0,
+    lead: [
+      74, 0, 77, 0, 81, 0, 82, 81, 77, 0, 74, 0, 73, 0, 74, 0,
+      82, 0, 81, 0, 77, 0, 74, 0, 77, 0, 82, 0, 86, 0, 0, 0,
+      86, 0, 84, 82, 81, 0, 79, 0, 82, 0, 79, 0, 75, 0, 79, 0,
+      81, 0, 79, 0, 77, 0, 76, 0, 73, 0, 76, 79, 81, 0, 85, 0,
+    ],
+    bass: [
+      38, 38, 50, 38, 39, 38, 37, 38, 38, 41, 45, 46, 45, 44, 43, 41,
+      46, 46, 58, 46, 45, 46, 48, 46, 46, 45, 43, 41, 40, 41, 43, 45,
+      43, 43, 55, 43, 44, 43, 42, 43, 39, 39, 51, 39, 41, 42, 43, 44,
+      45, 45, 57, 45, 46, 45, 44, 45, 45, 43, 41, 40, 39, 38, 37, 45,
+    ],
+    arp: [
+      62, 65, 69, 74, 62, 65, 69, 74, 62, 65, 69, 74, 70, 69, 65, 62,
+      58, 62, 65, 70, 58, 62, 65, 70, 58, 62, 65, 70, 65, 62, 58, 62,
+      55, 58, 62, 67, 55, 58, 62, 67, 55, 58, 63, 67, 63, 58, 55, 58,
+      57, 61, 64, 69, 57, 61, 64, 67, 69, 67, 64, 61, 64, 67, 70, 73,
+    ],
+    kick: [1, 0, 0.75, 0, 0, 0, 1, 0, 1, 0, 0.75, 0, 0, 0.7, 1, 0],
+    snare: [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0.45, 0.65],
+    hat: [0.55, 0.25, 0.75, 0.3, 0.55, 0.25, 0.75, 0.3, 0.55, 0.25, 0.75, 0.3, 0.6, 0.35, 0.85, 0.45],
+    leadVoice: { wave: 'square', filterCutoff: 3800, filterEndCutoff: 1850, filterQ: 1.7, attack: 0.004, gateRatio: 0.80, gain: 0.13 },
+    bassVoice: { wave: 'sawtooth', filterCutoff: 1300, filterEndCutoff: 360, filterQ: 3.2, attack: 0.002, gateRatio: 0.72, gain: 0.185 },
+    arpVoice: { wave: 'square', filterCutoff: 2800, filterEndCutoff: 1300, filterQ: 1.4, attack: 0.002, gateRatio: 0.46, gain: 0.064 },
+    drumStyle: 'chiptune',
+  },
+
+  // 13. SUPER16_SNOW — Sparkling 16-bit crystal bell arps + bouncy slap bass (A Major, 134 BPM, A - E/G# - F#m7 - D/E)
+  super16_snow: {
+    bpm: 134,
+    swing: 0.04,
+    lead: [
+      81, 0, 85, 0, 88, 0, 85, 0, 83, 0, 81, 0, 76, 0, 81, 0,
+      80, 0, 83, 0, 88, 0, 83, 0, 80, 0, 76, 0, 78, 80, 83, 0,
+      81, 0, 78, 0, 76, 0, 73, 0, 76, 0, 78, 0, 81, 0, 85, 0,
+      86, 0, 85, 0, 81, 0, 78, 0, 83, 0, 80, 0, 83, 85, 88, 0,
+    ],
+    bass: [
+      45, 0, 57, 0, 45, 49, 52, 0, 57, 0, 52, 0, 49, 0, 52, 0,
+      44, 0, 56, 0, 44, 47, 52, 0, 56, 0, 52, 0, 47, 0, 49, 52,
+      42, 0, 54, 0, 42, 45, 49, 0, 54, 0, 49, 0, 45, 0, 44, 0,
+      50, 0, 62, 0, 50, 54, 57, 0, 52, 0, 64, 0, 59, 56, 52, 0,
+    ],
+    arp: [
+      69, 73, 76, 81, 85, 81, 76, 73, 69, 73, 76, 81, 88, 85, 81, 0,
+      68, 71, 76, 80, 83, 80, 76, 71, 68, 71, 76, 80, 88, 83, 80, 0,
+      66, 69, 73, 76, 81, 76, 73, 69, 66, 69, 73, 78, 81, 78, 73, 0,
+      66, 69, 74, 78, 81, 78, 74, 69, 68, 71, 76, 80, 83, 80, 76, 0,
+    ],
+    kick: [1, 0, 0, 0.45, 0, 0, 0.9, 0, 1, 0, 0, 0, 0, 0.55, 0, 0],
+    snare: [0, 0, 0, 0, 0.85, 0, 0, 0.3, 0, 0, 0, 0, 0.85, 0, 0, 0.35],
+    hat: [0.65, 0.3, 0.8, 0.35, 0.65, 0.3, 0.8, 0.35, 0.65, 0.3, 0.8, 0.35, 0.65, 0.4, 0.85, 0.4],
+    leadVoice: { wave: 'square', filterCutoff: 3600, filterEndCutoff: 2200, filterQ: 1.2, attack: 0.003, gateRatio: 0.70, gain: 0.12 },
+    bassVoice: { wave: 'triangle', filterCutoff: 1950, filterEndCutoff: 440, filterQ: 4.2, attack: 0.002, gateRatio: 0.62, gain: 0.215 },
+    arpVoice: { wave: 'triangle', filterCutoff: 4200, filterEndCutoff: 2800, filterQ: 1.4, attack: 0.002, gateRatio: 0.50, gain: 0.082 },
+    drumStyle: 'chiptune',
+  },
+
+  // 14. ULTRA64_COAST — Bright sunny arcade brass & syncopated calypso bass (C Major, 130 BPM, C - F - Dm7/G7 - C/G7)
+  ultra64_coast: {
+    bpm: 130,
+    swing: 0.06,
+    lead: [
+      76, 0, 0, 79, 0, 0, 84, 0, 0, 83, 0, 79, 76, 0, 79, 0,
+      81, 0, 0, 84, 0, 0, 88, 0, 0, 86, 0, 84, 81, 0, 77, 0,
+      77, 0, 81, 0, 84, 0, 81, 0, 79, 0, 83, 0, 86, 0, 83, 0,
+      84, 0, 0, 79, 0, 0, 76, 0, 79, 0, 83, 0, 86, 0, 0, 0,
+    ],
+    bass: [
+      48, 0, 0, 55, 0, 0, 52, 0, 48, 0, 0, 55, 0, 0, 57, 55,
+      41, 0, 0, 48, 0, 0, 45, 0, 41, 0, 0, 48, 0, 0, 50, 48,
+      50, 0, 0, 57, 0, 0, 53, 0, 43, 0, 0, 50, 0, 0, 55, 50,
+      48, 0, 0, 55, 0, 0, 52, 0, 43, 0, 0, 47, 0, 0, 50, 55,
+    ],
+    arp: [
+      0, 0, 64, 67, 0, 0, 72, 0, 0, 67, 0, 64, 0, 72, 67, 0,
+      0, 0, 65, 69, 0, 0, 72, 0, 0, 69, 0, 65, 0, 72, 69, 0,
+      0, 0, 62, 65, 0, 0, 69, 0, 0, 67, 0, 71, 0, 74, 71, 0,
+      0, 0, 64, 67, 0, 0, 72, 0, 0, 65, 0, 67, 0, 71, 74, 0,
+    ],
+    kick: [1, 0, 0, 0.7, 0, 0, 1, 0, 1, 0, 0, 0.7, 0, 0, 0.65, 0],
+    snare: [0, 0, 0, 0, 0.9, 0, 0, 0.45, 0, 0, 0.4, 0, 0.9, 0, 0, 0.45],
+    hat: [0.55, 0.25, 0.75, 0.3, 0.55, 0.25, 0.8, 0.35, 0.55, 0.25, 0.75, 0.3, 0.55, 0.3, 0.85, 0.4],
+    leadVoice: { wave: 'sawtooth', filterCutoff: 3600, filterEndCutoff: 1700, filterQ: 1.8, attack: 0.011, gateRatio: 0.80, gain: 0.135 },
+    bassVoice: { wave: 'triangle', filterCutoff: 1200, filterEndCutoff: 450, filterQ: 1.8, attack: 0.004, gateRatio: 0.76, gain: 0.21 },
+    arpVoice: { wave: 'triangle', filterCutoff: 3400, filterEndCutoff: 1850, filterQ: 1.3, attack: 0.003, gateRatio: 0.44, gain: 0.078 },
+    drumStyle: 'funk',
+  },
+
+  // 15. ULTRA64_STAR — Soaring space-highway synth lead + driving octaves (E Major, 148 BPM, E - B/D# - C#m7 - A/B)
+  ultra64_star: {
+    bpm: 148,
+    swing: 0,
+    lead: [
+      76, 0, 0, 80, 0, 0, 83, 0, 88, 0, 0, 87, 83, 0, 0, 0,
+      83, 0, 0, 87, 0, 0, 90, 0, 88, 0, 87, 0, 83, 0, 80, 0,
+      85, 0, 0, 83, 0, 0, 80, 0, 83, 0, 85, 0, 88, 0, 0, 0,
+      88, 0, 85, 0, 81, 0, 85, 0, 87, 0, 83, 0, 90, 0, 0, 0,
+    ],
+    bass: [
+      40, 52, 40, 52, 40, 52, 40, 52, 40, 52, 40, 52, 40, 52, 44, 52,
+      39, 51, 39, 51, 39, 51, 39, 51, 39, 51, 39, 51, 39, 51, 47, 51,
+      37, 49, 37, 49, 37, 49, 37, 49, 37, 49, 37, 49, 37, 49, 44, 49,
+      45, 57, 45, 57, 45, 57, 45, 57, 47, 59, 47, 59, 47, 59, 54, 59,
+    ],
+    arp: [
+      64, 68, 71, 76, 80, 76, 71, 68, 64, 68, 71, 76, 83, 80, 76, 71,
+      63, 66, 71, 75, 78, 75, 71, 66, 63, 66, 71, 75, 83, 78, 75, 71,
+      61, 64, 68, 73, 76, 73, 68, 64, 61, 64, 68, 73, 80, 76, 73, 68,
+      61, 64, 69, 73, 76, 73, 69, 64, 63, 66, 71, 75, 78, 75, 71, 66,
+    ],
+    kick: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0],
+    snare: [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0.3, 1, 0, 0, 0.45],
+    hat: [0.5, 0.3, 0.8, 0.3, 0.5, 0.3, 0.8, 0.3, 0.5, 0.3, 0.8, 0.3, 0.5, 0.35, 0.9, 0.4],
+    leadVoice: { wave: 'sawtooth', filterCutoff: 3900, filterEndCutoff: 1700, filterQ: 2.1, attack: 0.01, gateRatio: 0.92, gain: 0.135 },
+    bassVoice: { wave: 'sawtooth', filterCutoff: 1050, filterEndCutoff: 320, filterQ: 2.6, attack: 0.003, gateRatio: 0.70, gain: 0.175 },
+    arpVoice: { wave: 'triangle', filterCutoff: 4000, filterEndCutoff: 2400, filterQ: 1.2, attack: 0.002, gateRatio: 0.54, gain: 0.072 },
+    drumStyle: 'arcade',
+  },
+
+  // 16. BATTLE_CAGE — Futuristic cyber-gravity pulse electro (G Minor, 154 BPM, Gm - Eb/F - Cm7 - D7)
+  battle_cage: {
+    bpm: 154,
+    swing: 0,
+    lead: [
+      79, 0, 79, 82, 0, 79, 77, 0, 79, 0, 86, 0, 82, 0, 79, 0,
+      75, 0, 79, 82, 0, 79, 0, 0, 77, 0, 81, 84, 0, 81, 79, 0,
+      84, 0, 82, 0, 79, 0, 75, 0, 79, 0, 82, 0, 84, 86, 82, 0,
+      86, 0, 81, 0, 78, 0, 81, 0, 84, 0, 86, 0, 90, 0, 0, 0,
+    ],
+    bass: [
+      43, 0, 43, 55, 43, 0, 50, 43, 43, 0, 55, 43, 46, 0, 50, 43,
+      39, 0, 39, 51, 39, 0, 46, 39, 41, 0, 41, 53, 41, 0, 48, 41,
+      36, 0, 36, 48, 36, 0, 43, 36, 36, 0, 48, 36, 39, 0, 43, 46,
+      38, 0, 38, 50, 38, 0, 45, 38, 38, 42, 45, 50, 38, 45, 48, 50,
+    ],
+    arp: [
+      67, 70, 74, 0, 67, 70, 79, 0, 67, 70, 74, 79, 74, 70, 67, 0,
+      63, 67, 70, 0, 63, 67, 75, 0, 65, 69, 72, 77, 72, 69, 65, 0,
+      60, 63, 67, 0, 60, 63, 72, 0, 60, 63, 67, 70, 72, 70, 67, 0,
+      62, 66, 69, 0, 62, 66, 74, 0, 62, 66, 69, 72, 74, 72, 69, 66,
+    ],
+    kick: [1, 0, 0, 0.75, 0, 0, 1, 0, 1, 0, 0, 0.7, 0, 0, 0.8, 0],
+    snare: [0, 0, 0, 0, 1, 0, 0, 0.35, 0, 0, 0, 0, 1, 0, 0.4, 0.55],
+    hat: [0.6, 0.35, 0.8, 0.35, 0.6, 0.35, 0.85, 0.4, 0.6, 0.35, 0.8, 0.35, 0.6, 0.4, 0.9, 0.45],
+    leadVoice: { wave: 'square', filterCutoff: 3700, filterEndCutoff: 1250, filterQ: 3.0, attack: 0.002, gateRatio: 0.56, gain: 0.13 },
+    bassVoice: { wave: 'sawtooth', filterCutoff: 1100, filterEndCutoff: 240, filterQ: 4.2, attack: 0.002, gateRatio: 0.62, gain: 0.19 },
+    arpVoice: { wave: 'square', filterCutoff: 3100, filterEndCutoff: 1100, filterQ: 2.4, attack: 0.002, gateRatio: 0.40, gain: 0.068 },
+    drumStyle: '80s',
+  },
+
+  // 17. BOSS — Urgent driving minor-key boss riff (B Minor, 164 BPM, Bm - G - Em/C - F#7)
+  boss: {
+    bpm: 164,
+    swing: 0,
+    lead: [
+      71, 71, 74, 0, 78, 0, 76, 74, 73, 0, 71, 0, 74, 76, 78, 0,
+      79, 0, 78, 0, 76, 0, 74, 0, 79, 78, 76, 0, 74, 0, 71, 0,
+      76, 76, 79, 0, 83, 0, 81, 79, 84, 0, 83, 0, 79, 0, 76, 0,
+      78, 0, 82, 0, 85, 0, 83, 82, 78, 0, 76, 74, 73, 0, 78, 0,
+    ],
+    bass: [
+      35, 35, 47, 35, 35, 47, 38, 42, 35, 35, 47, 35, 42, 40, 38, 37,
+      43, 43, 55, 43, 43, 55, 47, 50, 43, 43, 55, 43, 47, 45, 43, 42,
+      40, 40, 52, 40, 40, 52, 43, 47, 36, 36, 48, 36, 36, 40, 43, 48,
+      42, 42, 54, 42, 42, 54, 46, 49, 42, 44, 46, 47, 49, 51, 52, 54,
+    ],
+    arp: [
+      59, 62, 66, 71, 59, 62, 66, 71, 59, 62, 66, 71, 66, 62, 59, 62,
+      55, 59, 62, 67, 55, 59, 62, 67, 55, 59, 62, 67, 62, 59, 55, 59,
+      64, 67, 71, 76, 64, 67, 71, 76, 60, 64, 67, 72, 67, 64, 60, 64,
+      66, 70, 73, 78, 66, 70, 73, 76, 78, 76, 73, 70, 73, 76, 78, 82,
+    ],
+    kick: [1, 0, 0.7, 0, 1, 0, 0.7, 0, 1, 0, 0.75, 0.55, 1, 0, 0.8, 0.6],
+    snare: [0, 0, 0, 0, 1, 0, 0, 0.45, 0, 0, 0, 0, 1, 0, 0.5, 0.7],
+    hat: [0.65, 0.4, 0.85, 0.4, 0.65, 0.4, 0.85, 0.45, 0.65, 0.4, 0.85, 0.45, 0.7, 0.45, 0.95, 0.5],
+    leadVoice: { wave: 'sawtooth', filterCutoff: 4000, filterEndCutoff: 1450, filterQ: 2.8, attack: 0.003, gateRatio: 0.72, gain: 0.135 },
+    bassVoice: { wave: 'sawtooth', filterCutoff: 1450, filterEndCutoff: 340, filterQ: 3.8, attack: 0.002, gateRatio: 0.66, gain: 0.19 },
+    arpVoice: { wave: 'square', filterCutoff: 3000, filterEndCutoff: 1200, filterQ: 2.2, attack: 0.002, gateRatio: 0.44, gain: 0.068 },
     drumStyle: 'frantic',
   },
 };

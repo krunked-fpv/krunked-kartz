@@ -1,10 +1,11 @@
 import type {
   AudioSettings,
   KartState,
+  PackManifest,
   SimEvent,
   SimState,
 } from '../contracts/index.js';
-import type { PackManager } from '../assets/packManager.js';
+import type { PackManager, PackManagerStatus } from '../assets/packManager.js';
 import {
   KartEngineDsp,
   MAX_POLYPHONY,
@@ -15,7 +16,7 @@ import {
   smoothParam,
 } from './engineDsp.js';
 import { SynthSfx, type UiSoundKind } from './synthSfx.js';
-import { SynthMusic } from './synthMusic.js';
+import { SynthMusic, resolveTrackKey, type MusicTrackKey } from './synthMusic.js';
 
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   masterVolume: 0.8,
@@ -114,6 +115,15 @@ export class AudioEngine {
   private explicitGolden = false;
   private appliedFinalLap = false;
   private appliedGolden = false;
+  private appliedBossFight = false;
+
+  // Custom Pack subscription & non-blocking decoded AudioBuffer cache
+  private unsubscribePack: (() => void) | null = null;
+  private readonly customAudioBuffers = new Map<string, AudioBuffer>();
+  private readonly decodingAudioKeys = new Set<string>();
+  private readonly failedAudioKeys = new Set<string>();
+  private customAudioGeneration = 0;
+  private lastCustomManifest: PackManifest | null = null;
 
   // Sim tracking for continuous roulette ticks & melon bounce detection
   private rouletteTickCounter = 0;
@@ -124,6 +134,12 @@ export class AudioEngine {
 
   constructor(packManager?: PackManager) {
     this.packManager = packManager ?? null;
+    if (this.packManager && typeof this.packManager.subscribe === 'function') {
+      this.unsubscribePack = this.packManager.subscribe((status) => {
+        this.handlePackStatusChange(status);
+      });
+      this.handlePackStatusChange(this.packManager.getStatus());
+    }
   }
 
   /**
@@ -172,7 +188,7 @@ export class AudioEngine {
   }
 
   /**
-   * Sets the active music track context (title, era race BGM, battle, mission, podium, trophy, or golden).
+   * Sets the active music track context (title, era race BGM, battle, mission, boss, podium, trophy, or golden).
    */
   setMusicContext(trackId: string, opts?: { finalLap?: boolean; golden?: boolean }): void {
     if (this.disposed) return;
@@ -188,6 +204,9 @@ export class AudioEngine {
     this.explicitGolden = nextExplicitGolden;
     this.appliedFinalLap = nextExplicitFinalLap;
     this.appliedGolden = nextExplicitGolden;
+    if (trackChanged) {
+      this.appliedBossFight = false;
+    }
     this.musicActive = true;
 
     this.syncMusicToSequencer(trackChanged);
@@ -202,7 +221,31 @@ export class AudioEngine {
     this.explicitGolden = false;
     this.appliedFinalLap = false;
     this.appliedGolden = false;
+    this.appliedBossFight = false;
     this.synthMusic?.stop();
+  }
+
+  /**
+   * Returns the resolved canonical MusicTrackKey currently selected by AudioEngine
+   * (including live boss-fight and golden star-power overrides).
+   */
+  getActiveMusicTrackKey(): MusicTrackKey {
+    if (this.appliedGolden) return 'golden';
+    return resolveTrackKey(this.getEffectiveTrackId());
+  }
+
+  /**
+   * Returns a pre-decoded custom pack AudioBuffer for the given manifest audio key, if available.
+   */
+  getCustomAudioBuffer(key: string): AudioBuffer | null {
+    return this.customAudioBuffers.get(key) ?? null;
+  }
+
+  /**
+   * Returns the count of browser-playable custom audio clips currently decoded and cached.
+   */
+  getCustomAudioBufferCount(): number {
+    return this.customAudioBuffers.size;
   }
 
   /**
@@ -260,13 +303,18 @@ export class AudioEngine {
 
     const effectiveFinalLap = this.explicitFinalLap || simFinalLap;
     const effectiveGolden = this.explicitGolden || simGolden;
+    const simBossFight =
+      state.mode === 'mission' && state.missionType === 'bossFight';
 
     if (
       this.musicActive &&
-      (effectiveFinalLap !== this.appliedFinalLap || effectiveGolden !== this.appliedGolden)
+      (effectiveFinalLap !== this.appliedFinalLap ||
+        effectiveGolden !== this.appliedGolden ||
+        simBossFight !== this.appliedBossFight)
     ) {
       this.appliedFinalLap = effectiveFinalLap;
       this.appliedGolden = effectiveGolden;
+      this.appliedBossFight = simBossFight;
       this.syncMusicToSequencer(false);
     }
 
@@ -393,6 +441,17 @@ export class AudioEngine {
     if (this.disposed) return;
     this.disposed = true;
     this.musicActive = false;
+    this.appliedBossFight = false;
+
+    if (this.unsubscribePack) {
+      try {
+        this.unsubscribePack();
+      } catch {
+        // Ignore unsubscribe failures
+      }
+      this.unsubscribePack = null;
+    }
+    this.clearCustomAudioCache();
 
     this.synthMusic?.dispose();
     this.synthMusic = null;
@@ -488,6 +547,10 @@ export class AudioEngine {
       this.synthMusic = new SynthMusic(ctx, musicGain, voiceBudget, noiseBuffer);
 
       this.applyVolumeSettings(0.025);
+
+      if (this.packManager?.getMode() === 'custom') {
+        this.warmCustomAudioBuffers();
+      }
     } catch {
       // Headless or restricted environment: remain silently in no-op mode
       this.ctx = null;
@@ -512,12 +575,111 @@ export class AudioEngine {
     }
   }
 
+  private getEffectiveTrackId(): string {
+    return this.appliedBossFight ? 'boss' : this.desiredTrackId;
+  }
+
   private syncMusicToSequencer(_forceRestart: boolean): void {
     if (!this.synthMusic || !this.musicActive) return;
-    this.synthMusic.setContext(this.desiredTrackId, {
+    this.synthMusic.setContext(this.getEffectiveTrackId(), {
       finalLap: this.appliedFinalLap,
       golden: this.appliedGolden,
     });
+  }
+
+  private handlePackStatusChange(status: PackManagerStatus): void {
+    if (this.disposed) return;
+
+    if (status.mode !== 'custom' || status.loading) {
+      this.clearCustomAudioCache();
+      return;
+    }
+
+    this.warmCustomAudioBuffers();
+  }
+
+  private warmCustomAudioBuffers(): void {
+    if (this.disposed || !this.packManager) return;
+    if (this.packManager.getMode() !== 'custom') return;
+
+    const ctx = this.ctx;
+    if (!ctx || ctx.state === 'closed' || typeof ctx.decodeAudioData !== 'function') {
+      return;
+    }
+
+    const manifest = this.packManager.getManifest();
+    if (!manifest || !manifest.audio) return;
+
+    if (this.lastCustomManifest !== manifest) {
+      this.clearCustomAudioCache();
+      this.lastCustomManifest = manifest;
+    }
+
+    const generation = this.customAudioGeneration;
+    for (const [key, meta] of Object.entries(manifest.audio)) {
+      // Gracefully skip FSB5 / non-browser fallback entries without throwing or blocking
+      if (!meta || meta.fallback || !meta.path) continue;
+      if (
+        this.customAudioBuffers.has(key) ||
+        this.decodingAudioKeys.has(key) ||
+        this.failedAudioKeys.has(key)
+      ) {
+        continue;
+      }
+
+      this.decodingAudioKeys.add(key);
+      void this.decodeCustomAudioClip(key, generation, ctx);
+    }
+  }
+
+  private isCustomDecodeActive(generation: number, ctx: AudioContext): boolean {
+    return (
+      !this.disposed &&
+      this.packManager !== null &&
+      generation === this.customAudioGeneration &&
+      this.ctx === ctx &&
+      ctx.state !== 'closed'
+    );
+  }
+
+  private async decodeCustomAudioClip(
+    key: string,
+    generation: number,
+    ctx: AudioContext
+  ): Promise<void> {
+    try {
+      if (!this.isCustomDecodeActive(generation, ctx) || !this.packManager) {
+        return;
+      }
+
+      const raw = await this.packManager.loadCustomAudioBuffer(key);
+      if (!raw || raw.byteLength === 0 || !this.isCustomDecodeActive(generation, ctx)) {
+        return;
+      }
+
+      // Slice a detached copy so decodeAudioData cannot neuter the loader's cached buffer
+      const decoded = await ctx.decodeAudioData(raw.slice(0));
+      if (!decoded || !this.isCustomDecodeActive(generation, ctx)) {
+        return;
+      }
+
+      this.customAudioBuffers.set(key, decoded);
+    } catch {
+      // Never throw on non-decodable custom clips; fall back cleanly to procedural synth
+      if (!this.disposed && generation === this.customAudioGeneration) {
+        this.failedAudioKeys.add(key);
+      }
+    } finally {
+      this.decodingAudioKeys.delete(key);
+    }
+  }
+
+  private clearCustomAudioCache(): void {
+    this.customAudioGeneration++;
+    this.lastCustomManifest = null;
+    this.customAudioBuffers.clear();
+    this.decodingAudioKeys.clear();
+    this.failedAudioKeys.clear();
   }
 
   private dispatchSimEvent(
