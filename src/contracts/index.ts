@@ -963,6 +963,8 @@ export interface DebugBridge {
   resetSave: () => void;
 }
 
+export * from './splineMath.js';
+
 declare global {
   interface Window {
     __KRUNKED_DEBUG__?: DebugBridge;
