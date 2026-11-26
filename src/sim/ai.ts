@@ -368,19 +368,31 @@ function computeTrackAiInput(
   // Locked convention: negative err means target is to RIGHT -> positive steer!
   const steerGain = kart.driftState !== 'none' ? 1.85 : 2.35;
   input.steer = clamp(-err * steerGain, -1, 1);
-  input.throttle = Math.abs(err) > 1.35 ? 0.45 : 1.0;
+  // Keep full throttle when moving slowly so AI never stalls accelerating out of hairpins/reverse
+  input.throttle = Math.abs(err) > 1.35 && kart.forwardSpeed > 10 ? 0.55 : 1.0;
 
-  // Stuck / wrong-way recovery
-  if (Math.abs(kart.forwardSpeed) < 3.0 && state.raceTicks > 60) {
+  // Stuck / wrong-way recovery with forward-acceleration cooldown (zero reverse oscillation!)
+  if (mem.stuckTicks < 0) {
     mem.stuckTicks++;
-    if (mem.stuckTicks > 35 && mem.stuckTicks < 65) {
+    input.throttle = 1.0;
+    input.brake = 0;
+  } else if (
+    kart.forwardSpeed >= -1.0 &&
+    kart.forwardSpeed < 2.8 &&
+    state.raceTicks > 60 &&
+    kart.spinoutTimer <= 0 &&
+    kart.respawnTimer <= 0
+  ) {
+    mem.stuckTicks++;
+    if (mem.stuckTicks > 40 && mem.stuckTicks <= 64) {
       input.throttle = 0;
       input.brake = 1;
       input.steer = err >= 0 ? 1 : -1;
-    } else if (mem.stuckTicks >= 65) {
-      mem.stuckTicks = 0;
+    } else if (mem.stuckTicks > 64) {
+      // Enter 45-tick forward grace cooldown so kart climbs smoothly back above 5 m/s
+      mem.stuckTicks = -45;
     }
-  } else {
+  } else if (kart.forwardSpeed > 5.0) {
     mem.stuckTicks = 0;
   }
 

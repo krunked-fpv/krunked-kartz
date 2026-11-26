@@ -761,14 +761,13 @@ export function stepKartPhysics(
     kart.pitch += (targetPitch - kart.pitch) * Math.min(1, 10 * SIM_DT);
     kart.roll += (targetRoll - kart.roll) * Math.min(1, 10 * SIM_DT);
 
-    // Record safe respawn point whenever solidly on safe road
+    // Record safe respawn point whenever solidly on any non-hazard primary road surface
     const sm = proj.sample;
     const safeSurface =
-      sm.surface === GroundType.Road ||
-      sm.surface === GroundType.BoostZone ||
-      sm.surface === GroundType.RechargeZone ||
-      sm.surface === GroundType.Ice ||
-      sm.surface === GroundType.Conveyor;
+      sm.surface !== GroundType.Water &&
+      sm.surface !== GroundType.Lava &&
+      sm.surface !== GroundType.Pitfall &&
+      sm.surface !== GroundType.Nothing;
     if (
       kart.grounded &&
       safeSurface &&
