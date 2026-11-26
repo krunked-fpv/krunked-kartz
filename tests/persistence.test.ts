@@ -1,0 +1,374 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  DEFAULT_KEY_BINDINGS,
+  SAVE_KEY,
+  type GhostTape,
+  type PackManifest,
+} from '../src/contracts/index.js';
+import { CHARACTERS, MISSIONS, TRACKS } from '../src/data/index.js';
+import {
+  SaveManager,
+  createDefaultSaveData,
+  sanitizeSaveData,
+} from '../src/app/saveManager.js';
+import { createPackManager, type PackVisualAsset } from '../src/assets/packManager.js';
+
+class MemoryStorage {
+  private readonly store = new Map<string, string>();
+  get length(): number {
+    return this.store.size;
+  }
+  key(index: number): string | null {
+    return Array.from(this.store.keys())[index] ?? null;
+  }
+  getItem(key: string): string | null {
+    return this.store.has(key) ? this.store.get(key)! : null;
+  }
+  setItem(key: string, value: string): void {
+    this.store.set(key, String(value));
+  }
+  removeItem(key: string): void {
+    this.store.delete(key);
+  }
+  clear(): void {
+    this.store.clear();
+  }
+}
+
+const g = globalThis as Record<string, unknown>;
+let origWindow: unknown;
+let origFetch: unknown;
+let origImage: unknown;
+
+describe('Persistence (SaveManager) & Asset Pack Fallback (PackManager)', () => {
+  let storage: MemoryStorage;
+
+  beforeEach(() => {
+    origWindow = g.window;
+    origFetch = g.fetch;
+    origImage = g.Image;
+    storage = new MemoryStorage();
+    g.window = { localStorage: storage };
+  });
+
+  afterEach(() => {
+    if (origWindow === undefined) delete g.window;
+    else g.window = origWindow;
+
+    if (origFetch === undefined) delete g.fetch;
+    else g.fetch = origFetch;
+
+    if (origImage === undefined) delete g.Image;
+    else g.Image = origImage;
+  });
+
+  it('persists round-trip under krunked_kartz_save_v1 and auto-recovers corrupt JSON to safe defaults', () => {
+    expect(SAVE_KEY).toBe('krunked_kartz_save_v1');
+
+    // Empty storage yields safe defaults with 10 default unlocked characters
+    const sm1 = new SaveManager();
+    expect(sm1.getData().version).toBe(1);
+    expect(sm1.getData().unlockedCharacters).toHaveLength(10);
+    expect(sm1.isCharacterUnlocked('racer-01')).toBe(true);
+    expect(sm1.isCharacterUnlocked('racer-11')).toBe(false);
+
+    // Mutate settings and verify round-trip reload from localStorage
+    sm1.setSelectedCharacter('racer-05');
+    sm1.setSelectedSpeedClass(3);
+    sm1.setPreferredPackMode('custom');
+    sm1.updateRenderSettings({ targetFps: 60, resolutionMode: 'retro320', cameraMode: 'cockpit' });
+    sm1.updateAudioSettings({ masterVolume: 0.65, musicVolume: 0.4, sfxVolume: 0.9, muted: true });
+    sm1.updateKeyBindings({ accelerate: 'ArrowUp', hopDrift: 'ShiftLeft' });
+    sm1.recordBattleWin();
+
+    expect(storage.getItem(SAVE_KEY)).not.toBeNull();
+
+    const sm2 = new SaveManager();
+    const loaded = sm2.getData();
+    expect(loaded.selectedCharacterId).toBe('racer-05');
+    expect(loaded.selectedSpeedClass).toBe(3);
+    expect(loaded.preferredPackMode).toBe('custom');
+    expect(loaded.renderSettings.targetFps).toBe(60);
+    expect(loaded.renderSettings.resolutionMode).toBe('retro320');
+    expect(loaded.renderSettings.cameraMode).toBe('cockpit');
+    expect(loaded.audioSettings.masterVolume).toBeCloseTo(0.65, 5);
+    expect(loaded.audioSettings.muted).toBe(true);
+    expect(loaded.keyBindings.accelerate).toBe('ArrowUp');
+    expect(loaded.keyBindings.hopDrift).toBe('ShiftLeft');
+    expect(loaded.keyBindings.brake).toBe(DEFAULT_KEY_BINDINGS.brake);
+    expect(loaded.totalBattleWins).toBe(1);
+
+    // Corrupt JSON auto-recovery
+    storage.setItem(SAVE_KEY, '{corrupt_json:::[[[not_valid');
+    const recovered = new SaveManager();
+    expect(recovered.getData()).toEqual(createDefaultSaveData());
+
+    // Schema sanitization against invalid field values & out-of-range numbers
+    const sanitized = sanitizeSaveData({
+      version: 999,
+      selectedCharacterId: 'racer-invalid',
+      selectedSpeedClass: 99,
+      preferredPackMode: 'bogus',
+      renderSettings: { targetFps: 999, resolutionMode: 'ultra8k', cameraMode: 'orbit' },
+      audioSettings: { masterVolume: 99, musicVolume: -5, sfxVolume: Number.NaN, muted: 'yes' },
+      keyBindings: { accelerate: '', brake: 'KeyX' },
+      cupTrophies: { 'cup-vr-meloon_2_N': 'gold', badKey: 'platinum' },
+      missionMedals: { 'mission-01': 'master', badMission: 'diamond' },
+      ghosts: { broken: { trackId: 't', characterId: 'c', finishTimeSec: 10, frames: [] } },
+      totalRacesCompleted: -10,
+      totalBattleWins: Number.POSITIVE_INFINITY,
+    });
+    expect(sanitized.version).toBe(1);
+    expect(sanitized.selectedCharacterId).toBe(CHARACTERS[0].id);
+    expect(sanitized.selectedSpeedClass).toBe(2);
+    expect(sanitized.preferredPackMode).toBe('builtin');
+    expect(sanitized.renderSettings.targetFps).toBe(120);
+    expect(sanitized.audioSettings.masterVolume).toBe(1);
+    expect(sanitized.audioSettings.musicVolume).toBe(0);
+    expect(sanitized.keyBindings.accelerate).toBe(DEFAULT_KEY_BINDINGS.accelerate);
+    expect(sanitized.keyBindings.brake).toBe('KeyX');
+    expect(sanitized.cupTrophies['cup-vr-meloon_2_N']).toBe('gold');
+    expect(sanitized.cupTrophies['badKey']).toBeUndefined();
+    expect(sanitized.missionMedals['mission-01']).toBe('master');
+    expect(sanitized.missionMedals['badMission']).toBeUndefined();
+    expect(Object.keys(sanitized.ghosts)).toHaveLength(0);
+    expect(sanitized.totalRacesCompleted).toBe(0);
+    expect(sanitized.totalBattleWins).toBe(0);
+  });
+
+  it('tracks cup trophies, track records, mission medals, ghost storage, and character unlocks', () => {
+    const sm = new SaveManager();
+
+    // 1. Cup trophies never downgrade and trigger cup-specific unlocks
+    expect(sm.getCupTrophy('cup-vr-meloon', 2, false)).toBe('none');
+    const cupUnlocks = sm.recordCupTrophy('cup-vr-meloon', 2, false, 'gold');
+    expect(sm.getCupTrophy('cup-vr-meloon', 2, false)).toBe('gold');
+    expect(cupUnlocks).toContain('racer-11'); // Josh 2 unlocked by cup-vr-meloon!
+    expect(sm.isCharacterUnlocked('racer-11')).toBe(true);
+
+    // Lower trophy must NOT overwrite higher trophy; higher trophy DOES upgrade
+    sm.recordCupTrophy('cup-vr-meloon', 2, false, 'bronze');
+    expect(sm.getCupTrophy('cup-vr-meloon', 2, false)).toBe('gold');
+    sm.recordCupTrophy('cup-vr-meloon', 2, false, 'master');
+    expect(sm.getCupTrophy('cup-vr-meloon', 2, false)).toBe('master');
+    // Mirror mode has separate trophy key
+    expect(sm.getCupTrophy('cup-vr-meloon', 2, true)).toBe('none');
+
+    // 2. Mission medals unlock mission-count gated racers (2 missions -> racer-23)
+    sm.recordMissionMedal(MISSIONS[0].id, 'silver');
+    expect(sm.isCharacterUnlocked('racer-23')).toBe(false);
+    const missionUnlocks = sm.recordMissionMedal(MISSIONS[1].id, 'gold');
+    expect(missionUnlocks).toContain('racer-23');
+    expect(sm.isCharacterUnlocked('racer-23')).toBe(true);
+
+    // 3. Trophy count milestone unlock (8 trophies -> racer-27)
+    for (let i = 0; i < 7; i++) {
+      sm.recordCupTrophy(`cup-vr-pangapple`, (i % 4) as 0 | 1 | 2 | 3, i >= 4, 'gold');
+    }
+    expect(sm.isCharacterUnlocked('racer-27')).toBe(true);
+
+    // 4. Track records keep best race/lap times and sticky milestone flags
+    const trackId = TRACKS[0].id;
+    const r1 = sm.recordTrackResult({
+      trackId,
+      mirror: false,
+      characterId: 'racer-01',
+      finishTimeSec: 72.5,
+      bestLapSec: 23.8,
+      rank: 2,
+      rings: 12,
+      ringQuota: 10,
+      goldenShrooms: 0,
+      shroomQuota: 1,
+    });
+    expect(r1).toEqual({ isNewBestRace: true, isNewBestLap: true });
+
+    const r2 = sm.recordTrackResult({
+      trackId,
+      mirror: false,
+      characterId: 'racer-02',
+      finishTimeSec: 78.0, // slower race
+      bestLapSec: 22.1, // faster lap!
+      rank: 1,
+      rings: 0,
+      ringQuota: 10,
+      goldenShrooms: 1,
+      shroomQuota: 1,
+    });
+    expect(r2).toEqual({ isNewBestRace: false, isNewBestLap: true });
+
+    const rec = sm.getTrackRecord(trackId, false)!;
+    expect(rec.bestRaceSec).toBe(72.5);
+    expect(rec.bestLapSec).toBe(22.1);
+    expect(rec.bestCharacterId).toBe('racer-01');
+    expect(rec.ringGoalMet).toBe(true);
+    expect(rec.shroomGoalMet).toBe(true);
+    expect(rec.firstPlaceMet).toBe(true);
+    expect(sm.getData().totalRacesCompleted).toBe(2);
+
+    // 5. Ghost storage saves faster tapes and rejects slower tapes, surviving reload
+    const makeTape = (finishTimeSec: number): GhostTape => ({
+      trackId,
+      mirror: false,
+      characterId: 'racer-01',
+      finishTimeSec,
+      bestLapSec: finishTimeSec / 3,
+      sampleIntervalTicks: 3,
+      frames: [
+        { tick: 0, x: 0, y: 0, z: 0, yaw: 0, driftTier: 0, boostTier: 0 },
+        { tick: 3, x: 0, y: 0, z: 4, yaw: 0, driftTier: 1, boostTier: 0 },
+      ],
+    });
+    expect(sm.saveGhost(makeTape(70.0))).toBe(true);
+    expect(sm.saveGhost(makeTape(74.0))).toBe(false);
+    expect(sm.saveGhost(makeTape(66.5))).toBe(true);
+
+    const reloaded = new SaveManager();
+    const persistedGhost = reloaded.getGhost(trackId, false);
+    expect(persistedGhost).not.toBeNull();
+    expect(persistedGhost!.finishTimeSec).toBe(66.5);
+    expect(persistedGhost!.frames).toHaveLength(2);
+
+    // 6. Reset clears progress cleanly
+    reloaded.reset();
+    expect(reloaded.getGhost(trackId, false)).toBeNull();
+    expect(reloaded.getTrackRecord(trackId, false)).toBeNull();
+    expect(reloaded.getCupTrophy('cup-vr-meloon', 2, false)).toBe('none');
+  });
+
+  it('falls back cleanly to Built-In provider in PackManager when Custom Pack is missing or partial', async () => {
+    const builtinSprite1 = { id: 'builtin-sprite-1' } as unknown as PackVisualAsset;
+    const builtinSprite2 = { id: 'builtin-sprite-2' } as unknown as PackVisualAsset;
+    const builtinPal1 = { id: 'builtin-pal-1' } as unknown as PackVisualAsset;
+    const builtinPal2 = { id: 'builtin-pal-2' } as unknown as PackVisualAsset;
+    const builtinManifest: PackManifest = {
+      version: 1,
+      mode: 'builtin',
+      generatedAt: '2026-01-01T00:00:00Z',
+      sprites: {},
+      palettes: {},
+      audio: {},
+    };
+
+    // 1. Missing Custom Pack -> setMode('custom') falls back to 'builtin' cleanly
+    g.fetch = async () => ({
+      ok: false,
+      headers: { get: () => 'text/plain' },
+      json: async () => ({}),
+    });
+
+    const pmMissing = createPackManager({ fresh: true });
+    pmMissing.registerBuiltinProvider({
+      getSprite: (k) => (k === 'kart/racer-01' ? builtinSprite1 : builtinSprite2),
+      getPalette: (k) => (k === 'palette/racer-01' ? builtinPal1 : builtinPal2),
+      getAudioUrl: (k) => `builtin://${k}`,
+      getManifest: () => builtinManifest,
+    });
+
+    const probe = await pmMissing.probeCustomPack();
+    expect(probe.customAvailable).toBe(false);
+    expect(probe.customSource).toBe('none');
+
+    const modeAfterFail = await pmMissing.setMode('custom');
+    expect(modeAfterFail).toBe('builtin');
+    expect(pmMissing.getStatus().error).toBeTruthy();
+    expect(pmMissing.getSpriteCanvasOrImage('kart/racer-01')).toBe(builtinSprite1);
+    expect(pmMissing.getPaletteCanvasOrImage('palette/racer-01')).toBe(builtinPal1);
+    expect(pmMissing.getAudioUrl('sfx/hop')).toBe('builtin://sfx/hop');
+    pmMissing.dispose();
+
+    // 2. Partial Custom Pack via dev middleware -> uses custom where present & falls back to Built-In for absent/fallback keys
+    const partialManifest: PackManifest = {
+      version: 1,
+      mode: 'custom',
+      generatedAt: '2026-01-01T00:00:00Z',
+      sprites: {
+        'kart/racer-01': { path: 'sprites/racer-01.png', width: 512, height: 512 },
+      },
+      palettes: {
+        'palette/racer-01': { path: 'palettes/racer-01.png', width: 8, height: 8 },
+      },
+      audio: {
+        'sfx/boost': { path: 'audio/boost.wav', format: 'wav', fallback: false },
+        'sfx/legacy': { path: 'audio/legacy.fsb', format: 'fsb5', fallback: true },
+      },
+    };
+
+    class MockImage {
+      complete = false;
+      naturalWidth = 0;
+      crossOrigin = '';
+      decoding = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private _src = '';
+      get src(): string {
+        return this._src;
+      }
+      set src(val: string) {
+        this._src = val;
+        this.complete = true;
+        this.naturalWidth = 512;
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    g.Image = MockImage;
+    g.fetch = async (url: string) => {
+      if (url === '/__custom_pack__/status') {
+        return {
+          ok: true,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ available: true, manifestUrl: '/__custom_pack__/manifest.json' }),
+        };
+      }
+      if (url === '/__custom_pack__/manifest.json') {
+        return {
+          ok: true,
+          headers: { get: () => 'application/json' },
+          json: async () => partialManifest,
+        };
+      }
+      return { ok: false, headers: { get: () => '' }, json: async () => ({}) };
+    };
+
+    const pmPartial = createPackManager({ fresh: true });
+    pmPartial.registerBuiltinProvider({
+      getSprite: (k) => (k === 'kart/racer-01' ? builtinSprite1 : builtinSprite2),
+      getPalette: (k) => (k === 'palette/racer-01' ? builtinPal1 : builtinPal2),
+      getAudioUrl: (k) => `builtin://${k}`,
+      getManifest: () => builtinManifest,
+    });
+
+    const notifications: string[] = [];
+    const unsubscribe = pmPartial.subscribe((st) => notifications.push(st.mode));
+
+    const modeCustom = await pmPartial.setMode('custom');
+    expect(modeCustom).toBe('custom');
+    expect(pmPartial.getMode()).toBe('custom');
+    expect(pmPartial.getStatus().customAvailable).toBe(true);
+    expect(pmPartial.getStatus().customSource).toBe('dev-middleware');
+
+    // Present keys resolve from Custom Pack
+    expect(pmPartial.getSpriteCanvasOrImage('kart/racer-01')).not.toBe(builtinSprite1);
+    expect(pmPartial.getPaletteCanvasOrImage('palette/racer-01')).not.toBe(builtinPal1);
+    expect(pmPartial.getAudioUrl('sfx/boost')).toBe('/__custom_pack__/audio/boost.wav');
+
+    // Missing or fallback:true keys resolve cleanly from Built-In provider
+    expect(pmPartial.getSpriteCanvasOrImage('kart/racer-02')).toBe(builtinSprite2);
+    expect(pmPartial.getPaletteCanvasOrImage('palette/racer-02')).toBe(builtinPal2);
+    expect(pmPartial.getAudioUrl('sfx/legacy')).toBe('builtin://sfx/legacy');
+    expect(pmPartial.getAudioUrl('sfx/missing')).toBe('builtin://sfx/missing');
+
+    // Toggle cleanly back to Built-In
+    const modeBuiltin = await pmPartial.setMode('builtin');
+    expect(modeBuiltin).toBe('builtin');
+    expect(pmPartial.getSpriteCanvasOrImage('kart/racer-01')).toBe(builtinSprite1);
+    expect(pmPartial.getPaletteCanvasOrImage('palette/racer-01')).toBe(builtinPal1);
+    expect(pmPartial.getAudioUrl('sfx/boost')).toBe('builtin://sfx/boost');
+    expect(notifications).toContain('custom');
+    expect(notifications).toContain('builtin');
+
+    unsubscribe();
+    pmPartial.dispose();
+  });
+});
