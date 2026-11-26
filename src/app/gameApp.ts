@@ -861,11 +861,16 @@ export class GameApp {
       }
     }
 
+    const effectiveRenderSettings: RenderSettings =
+      screen === 'racing' && !this.isAttractMode
+        ? renderSettings
+        : { ...renderSettings, showRearMirror: false };
+
     this.renderer.renderFrame(
       this.world.state,
       CHARACTER_BY_ID,
       interpAlpha,
-      renderSettings,
+      effectiveRenderSettings,
       lookBackMask
     );
 

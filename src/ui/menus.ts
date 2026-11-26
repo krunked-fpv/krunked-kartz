@@ -205,15 +205,24 @@ export function renderCharacterPreviewCanvas(
                 const rawIdx = (d[i] / 255) * meta.pmapScale;
                 lutIdx = Math.max(0, Math.min(63, Math.floor(rawIdx + 0.25)));
               } else {
-                const cIdx = Math.max(0, Math.min(7, Math.floor((d[i] / 255) * 7.99)));
-                const rIdx = Math.max(0, Math.min(7, Math.floor((d[i + 1] / 255) * 7.99)));
+                // Retail RG pmap: R = col 0..7, G = OpenGL bottom-up row (239/255 -> top PNG row 0)
+                const cIdx = Math.max(0, Math.min(7, Math.floor((d[i] / 255) * 7.999)));
+                const rIdx = 7 - Math.max(0, Math.min(7, Math.floor((d[i + 1] / 255) * 7.999)));
                 lutIdx = rIdx * 8 + cIdx;
               }
               const pOff = lutIdx * 4;
-              d[i] = palData[pOff];
-              d[i + 1] = palData[pOff + 1];
-              d[i + 2] = palData[pOff + 2];
-              d[i + 3] = 255;
+              const palAlpha = palData[pOff + 3];
+              if (palAlpha < 128) {
+                d[i] = 0;
+                d[i + 1] = 0;
+                d[i + 2] = 0;
+                d[i + 3] = 0;
+              } else {
+                d[i] = palData[pOff];
+                d[i + 1] = palData[pOff + 1];
+                d[i + 2] = palData[pOff + 2];
+                d[i + 3] = 255;
+              }
             }
             ctx.putImageData(imgData, 0, 0);
           } catch {
@@ -1137,9 +1146,9 @@ export class MenusManager {
           <div>Laps: <strong>${tr.laps}</strong> • Par: <strong>${formatRaceTime(tr.parTimeSec)}</strong></div>
           <div>Best Race: <strong>${rec?.bestRaceSec ? formatRaceTime(rec.bestRaceSec) : '--:--.--'}</strong> • Best Lap: <strong>${rec?.bestLapSec ? formatRaceTime(rec.bestLapSec) : '--:--.--'}</strong></div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
-            <span class="kk-pill${rec?.firstPlaceMet ? ' kk-medal-gold' : ''}">1ST ${rec?.firstPlaceMet ? '✓' : '·'}</span>
-            <span class="kk-pill${rec?.ringGoalMet ? ' kk-medal-gold' : ''}">RINGS ${tr.ringQuota} ${rec?.ringGoalMet ? '✓' : '·'}</span>
-            <span class="kk-pill${rec?.shroomGoalMet ? ' kk-medal-gold' : ''}">SHROOMS ${tr.goldenShroomQuota} ${rec?.shroomGoalMet ? '✓' : '·'}</span>
+            <span class="kk-pill${rec?.firstPlaceMet ? ' kk-medal-gold' : ' kk-medal-none'}">${rec?.firstPlaceMet ? '1ST ✓' : '1ST'}</span>
+            <span class="kk-pill${rec?.ringGoalMet ? ' kk-medal-gold' : ' kk-medal-none'}">RINGS ${tr.ringQuota}${rec?.ringGoalMet ? ' ✓' : ''}</span>
+            <span class="kk-pill${rec?.shroomGoalMet ? ' kk-medal-gold' : ' kk-medal-none'}">SHROOMS ${tr.goldenShroomQuota}${rec?.shroomGoalMet ? ' ✓' : ''}</span>
           </div>
         </div>
       `;

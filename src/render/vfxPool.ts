@@ -152,7 +152,7 @@ export class VfxAndEntityPool {
         b: 1,
       });
     }
-    this.particleGeo = new THREE.OctahedronGeometry(0.32, 0);
+    this.particleGeo = new THREE.OctahedronGeometry(0.16, 0);
     this.particleMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
     this.particleMesh = new THREE.InstancedMesh(this.particleGeo, this.particleMat, MAX_PARTICLES);
     this.particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -279,9 +279,29 @@ export class VfxAndEntityPool {
     this.bossGroup.visible = false;
     this.root.add(this.bossGroup);
 
-    // 11. 3D Projectiles (Orbs + Shards)
-    this.projOrbGeo = new THREE.SphereGeometry(0.62, 10, 8);
-    this.projOrbMat = new THREE.MeshLambertMaterial({ color: '#ffffff' });
+    // 11. 3D Projectiles (Pixel-striped Orbs + Shards)
+    const projTexCanvas = document.createElement('canvas');
+    projTexCanvas.width = 32;
+    projTexCanvas.height = 16;
+    const pCtx = projTexCanvas.getContext('2d');
+    if (pCtx) {
+      pCtx.fillStyle = '#ffffff';
+      pCtx.fillRect(0, 0, 32, 16);
+      pCtx.fillStyle = '#a4b0b8';
+      for (let x = 0; x < 32; x += 4) {
+        pCtx.fillRect(x, 0, 2, 16);
+      }
+      pCtx.fillStyle = '#ffffff';
+      pCtx.fillRect(0, 3, 32, 2);
+    }
+    const projOrbTex = new THREE.CanvasTexture(projTexCanvas);
+    projOrbTex.magFilter = THREE.NearestFilter;
+    projOrbTex.minFilter = THREE.NearestFilter;
+    projOrbTex.generateMipmaps = false;
+    projOrbTex.needsUpdate = true;
+
+    this.projOrbGeo = new THREE.SphereGeometry(0.58, 10, 8);
+    this.projOrbMat = new THREE.MeshLambertMaterial({ color: '#ffffff', map: projOrbTex });
     this.projOrbMesh = new THREE.InstancedMesh(this.projOrbGeo, this.projOrbMat, MAX_PROJECTILES);
     this.projOrbMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.projOrbMesh.count = 0;
@@ -447,28 +467,28 @@ export class VfxAndEntityPool {
         }
       }
 
-      // Turbo boost & Golden exhaust flames
+      // Turbo boost & Golden exhaust flames (crisp, sleek dual-pipe pixel flames!)
       if (k.boostTimer > 0 || k.goldenTimer > 0) {
         const isGold = k.goldenTimer > 0;
         const r = isGold ? 1.0 : k.boostTier >= 3 ? 1.0 : k.boostTier === 2 ? 1.0 : 0.15;
-        const g = isGold ? 0.88 : k.boostTier >= 3 ? 0.25 : k.boostTier === 2 ? 0.62 : 0.88;
+        const g = isGold ? 0.86 : k.boostTier >= 3 ? 0.25 : k.boostTier === 2 ? 0.62 : 0.88;
         const b = isGold ? 0.2 : k.boostTier >= 3 ? 0.72 : k.boostTier === 2 ? 0.08 : 1.0;
 
-        for (const pipe of [-0.32, 0.32]) {
+        for (const pipe of [-0.34, 0.34]) {
           this.spawnParticle(
-            k.x - fwd.x * 1.25 + right.x * pipe,
-            k.y + 0.52,
-            k.z - fwd.z * 1.25 + right.z * pipe,
-            -fwd.x * (9 + this.rand() * 5) + (this.rand() - 0.5) * 1.5,
-            0.8 + this.rand() * 1.2,
-            -fwd.z * (9 + this.rand() * 5) + (this.rand() - 0.5) * 1.5,
-            0.16 + this.rand() * 0.08,
-            0.95 + this.rand() * 0.35,
+            k.x - fwd.x * 1.15 + right.x * pipe,
+            k.y + 0.44,
+            k.z - fwd.z * 1.15 + right.z * pipe,
+            -fwd.x * (7 + this.rand() * 4) + (this.rand() - 0.5) * 1.0,
+            0.35 + this.rand() * 0.7,
+            -fwd.z * (7 + this.rand() * 4) + (this.rand() - 0.5) * 1.0,
+            0.12 + this.rand() * 0.06,
+            0.62 + this.rand() * 0.22,
             r,
             g,
             b,
-            1.5,
-            1.6
+            0.6,
+            2.2
           );
         }
       }

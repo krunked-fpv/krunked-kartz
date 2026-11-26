@@ -34,16 +34,22 @@ export function updateKartRaceProgress(
 ): void {
   const s = proj.s;
 
-  // Wrong-way detection (dot between kart forward and track tangent)
+  // Wrong-way detection: requires genuine reverse heading (>120° off track tangent),
+  // not active sideways hop-drifting, and actually losing forward spline progress.
   const fwd = forwardFromYaw(kart.yaw);
   const alignDot = fwd.x * proj.sample.tx + fwd.z * proj.sample.tz;
+  const wrappedDelta = s - prevS;
+  const movingBackwardAlongTrack =
+    (wrappedDelta < -0.0003 && wrappedDelta > -0.5) || wrappedDelta > 0.5;
   kart.wrongWay =
     state.phase === 'racing' &&
     !kart.finished &&
     kart.respawnTimer <= 0 &&
     kart.cannonTimer <= 0 &&
-    alignDot < -0.35 &&
-    kart.forwardSpeed > 3.5;
+    kart.driftState === 'none' &&
+    alignDot < -0.52 &&
+    kart.forwardSpeed > 5.0 &&
+    movingBackwardAlongTrack;
 
   if (state.phase !== 'racing' || kart.finished) {
     if (kart.finished) {

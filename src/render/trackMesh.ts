@@ -732,20 +732,61 @@ function buildSceneryProps(
     );
   }
 
-  // --- GRANDSTAND ---
+  // --- GRANDSTAND (grounded concrete base + stepped spectator tiers + 4 roof columns + canopy!) ---
   const stands = byKind.get('grandstand');
   if (stands && stands.length > 0) {
-    const baseGeo = tracker.trackGeo(new THREE.BoxGeometry(4.6, 4.8, 12.0));
+    const baseGeo = tracker.trackGeo(new THREE.BoxGeometry(4.8, 3.6, 12.2));
     const baseMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#39405e' }));
-    const canopyGeo = tracker.trackGeo(new THREE.BoxGeometry(5.8, 0.5, 12.6));
+    const tier1Geo = tracker.trackGeo(new THREE.BoxGeometry(1.4, 1.0, 11.4));
+    const tier1Mat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#e6eefc' }));
+    const tier2Mat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: track.theme.curbA }));
+    const tier3Mat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: track.theme.wallAccent }));
+    const colGeo = tracker.trackGeo(new THREE.BoxGeometry(0.45, 3.0, 0.45));
+    const colMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#9aa8c7' }));
+    const canopyGeo = tracker.trackGeo(new THREE.BoxGeometry(6.0, 0.55, 12.8));
     const canopyMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: track.theme.curbA }));
+
     makeInstanced(baseGeo, baseMat, stands, (it, _, o) => {
-      o.position.set(it.x, it.y + 2.4 * it.scale, it.z);
+      o.position.set(it.x, it.y + 1.8 * it.scale, it.z);
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
     });
+    // 3 Stepped bleacher rows on top of base
+    makeInstanced(tier1Geo, tier1Mat, stands, (it, _, o) => {
+      o.position.set(it.x, it.y + 3.9 * it.scale, it.z);
+      o.rotation.set(0, it.yaw, 0);
+      o.scale.setScalar(it.scale);
+    });
+    makeInstanced(tier1Geo, tier2Mat, stands, (it, _, o) => {
+      o.position.set(it.x + Math.cos(it.yaw) * 0.9 * it.scale, it.y + 4.4 * it.scale, it.z - Math.sin(it.yaw) * 0.9 * it.scale);
+      o.rotation.set(0, it.yaw, 0);
+      o.scale.setScalar(it.scale);
+    });
+    makeInstanced(tier1Geo, tier3Mat, stands, (it, _, o) => {
+      o.position.set(it.x - Math.cos(it.yaw) * 0.9 * it.scale, it.y + 4.4 * it.scale, it.z + Math.sin(it.yaw) * 0.9 * it.scale);
+      o.rotation.set(0, it.yaw, 0);
+      o.scale.setScalar(it.scale);
+    });
+    // 4 Corner Support Columns connecting base solidly to canopy
+    const colOffsets: Array<[number, number]> = [
+      [-2.1, -5.6],
+      [2.1, -5.6],
+      [-2.1, 5.6],
+      [2.1, 5.6],
+    ];
+    for (const [lx, lz] of colOffsets) {
+      makeInstanced(colGeo, colMat, stands, (it, _, o) => {
+        const c = Math.cos(it.yaw);
+        const s = Math.sin(it.yaw);
+        const wx = it.x + (lx * c + lz * s) * it.scale;
+        const wz = it.z + (-lx * s + lz * c) * it.scale;
+        o.position.set(wx, it.y + 5.0 * it.scale, wz);
+        o.rotation.set(0, it.yaw, 0);
+        o.scale.setScalar(it.scale);
+      });
+    }
     makeInstanced(canopyGeo, canopyMat, stands, (it, _, o) => {
-      o.position.set(it.x, it.y + 6.4 * it.scale, it.z);
+      o.position.set(it.x, it.y + 6.5 * it.scale, it.z);
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
     });
@@ -1295,24 +1336,32 @@ export function buildArenaScene(arena: ArenaDef): SceneGeometryHandle {
       const padGeo = tracker.trackGeo(new THREE.PlaneGeometry(obs.hw * 2, obs.hd * 2));
       padGeo.rotateX(-Math.PI / 2);
       const pad = new THREE.Mesh(padGeo, boostMat);
-      pad.position.set(obs.x, obs.y + 0.06, obs.z);
+      pad.position.set(obs.x, Math.max(0.06, obs.y + obs.hh + 0.04), obs.z);
       root.add(pad);
     } else if (obs.isRamp) {
       const wGeo = tracker.trackGeo(createWedgeRampGeometry(obs.hw * 2, Math.max(1.2, obs.hh * 2), obs.hd * 2));
       const ramp = new THREE.Mesh(wGeo, rampMat);
-      ramp.position.set(obs.x, obs.y, obs.z);
+      // obs.y is vertical center (obs.y - obs.hh = ground base!)
+      ramp.position.set(obs.x, Math.max(0, obs.y - obs.hh), obs.z);
       root.add(ramp);
     } else {
+      // obs.y is AABB center matching src/sim/collision.ts (top = obs.y + obs.hh, bottom = obs.y - obs.hh = 0)
+      const centerY = Math.max(obs.hh, obs.y);
       const boxGeo = tracker.trackGeo(new THREE.BoxGeometry(obs.hw * 2, obs.hh * 2, obs.hd * 2));
       const boxMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: obs.color }));
       const mesh = new THREE.Mesh(boxGeo, boxMat);
-      mesh.position.set(obs.x, obs.y + obs.hh, obs.z);
+      mesh.position.set(obs.x, centerY, obs.z);
       root.add(mesh);
 
-      // Crisp luminous trim cap on top of obstacle
+      // Grounded plinth base strip + crisp luminous trim cap on top of obstacle
+      const plinthGeo = tracker.trackGeo(new THREE.BoxGeometry(obs.hw * 2 + 0.3, 0.36, obs.hd * 2 + 0.3));
+      const plinth = new THREE.Mesh(plinthGeo, wallMat);
+      plinth.position.set(obs.x, Math.max(0.18, centerY - obs.hh + 0.18), obs.z);
+      root.add(plinth);
+
       const capGeo = tracker.trackGeo(new THREE.BoxGeometry(obs.hw * 2 + 0.14, 0.24, obs.hd * 2 + 0.14));
       const cap = new THREE.Mesh(capGeo, wallEdgeMat);
-      cap.position.set(obs.x, obs.y + obs.hh * 2 + 0.06, obs.z);
+      cap.position.set(obs.x, centerY + obs.hh + 0.12, obs.z);
       root.add(cap);
     }
   }

@@ -180,6 +180,8 @@ body,
   font-weight: 800;
   letter-spacing: 0.06em;
   text-transform: uppercase;
+  white-space: nowrap;
+  flex-shrink: 0;
   border: 1px solid rgba(255, 255, 255, 0.22);
   background: rgba(8, 14, 32, 0.85);
   color: var(--kk-text);
@@ -1524,10 +1526,10 @@ body,
 
 .kk-drawer {
   position: absolute;
-  top: 10px;
-  right: 10px;
-  bottom: 10px;
-  width: 320px;
+  top: 8px;
+  right: 8px;
+  max-height: calc(100vh - 16px);
+  width: 316px;
   max-width: 92vw;
   border-radius: 12px;
   background: rgba(8, 12, 26, 0.95);
@@ -1548,11 +1550,11 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 9px 12px;
+  padding: 6px 10px;
   background: rgba(255, 43, 214, 0.16);
   border-bottom: 1px solid rgba(255, 43, 214, 0.4);
   font-weight: 900;
-  font-size: 12px;
+  font-size: 11px;
   letter-spacing: 0.08em;
   color: #ff94ec;
 }
@@ -1560,20 +1562,20 @@ body,
 .kk-drawer-body {
   flex: 1;
   overflow-y: auto;
-  padding: 10px 12px;
+  padding: 7px 10px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
 }
 
 .kk-drawer-stats {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 5px;
+  gap: 3px 6px;
   font-family: var(--kk-font-mono);
-  font-size: 11px;
-  padding: 7px;
-  border-radius: 8px;
+  font-size: 10px;
+  padding: 5px 7px;
+  border-radius: 7px;
   background: rgba(0, 0, 0, 0.45);
   border: 1px solid rgba(0, 229, 255, 0.25);
 }
@@ -1581,13 +1583,13 @@ body,
 .kk-drawer-sec {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-top: 6px;
+  gap: 4px;
+  padding-top: 5px;
   border-top: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 .kk-drawer-sec-title {
-  font-size: 10px;
+  font-size: 9px;
   font-weight: 900;
   letter-spacing: 0.1em;
   color: var(--kk-cyan);
@@ -1596,31 +1598,31 @@ body,
 
 .kk-drawer-row {
   display: flex;
-  gap: 5px;
+  gap: 4px;
   flex-wrap: wrap;
 }
 
 .kk-select {
   flex: 1;
   min-width: 0;
-  padding: 6px 8px;
+  padding: 4px 7px;
   border-radius: 6px;
   border: 1px solid rgba(0, 229, 255, 0.42);
   background: #0d1530;
   color: var(--kk-text);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
 }
 
 .kk-powerup-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
 }
 
 .kk-powerup-grid .kk-btn {
-  padding: 5px 4px;
-  font-size: 10px;
+  padding: 4px 3px;
+  font-size: 9px;
 }
 
 @keyframes kk-pop {

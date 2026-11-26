@@ -277,11 +277,11 @@ function getSurfaceProfile(groundType: GroundTypeId): SurfacePhysicsProfile {
     case GroundType.Road:
       return { speedCapMult: 1.0, grip: 1.0, isOffroad: false, isHazard: false, isBoost: false, isRecharge: false, isConveyor: false };
     case GroundType.Grass:
-      return { speedCapMult: 0.62, grip: 0.85, isOffroad: true, isHazard: false, isBoost: false, isRecharge: false, isConveyor: false };
+      return { speedCapMult: 0.52, grip: 0.85, isOffroad: true, isHazard: false, isBoost: false, isRecharge: false, isConveyor: false };
     case GroundType.Sand:
-      return { speedCapMult: 0.58, grip: 0.80, isOffroad: true, isHazard: false, isBoost: false, isRecharge: false, isConveyor: false };
+      return { speedCapMult: 0.48, grip: 0.80, isOffroad: true, isHazard: false, isBoost: false, isRecharge: false, isConveyor: false };
     case GroundType.Snow:
-      return { speedCapMult: 0.68, grip: 0.65, isOffroad: true, isHazard: false, isBoost: false, isRecharge: false, isConveyor: false };
+      return { speedCapMult: 0.56, grip: 0.65, isOffroad: true, isHazard: false, isBoost: false, isRecharge: false, isConveyor: false };
     case GroundType.Ice:
       return { speedCapMult: 0.96, grip: 0.22, isOffroad: false, isHazard: false, isBoost: false, isRecharge: false, isConveyor: false };
     case GroundType.ShallowWater:
@@ -609,9 +609,9 @@ export function stepKartPhysics(
           kart.speedToMove + baseInc * accelStarMult * boostAccelMult * effectiveThrottle * SIM_DT
         );
       } else {
-        // Smooth bleed down when exiting boost or entering offroad
+        // Crisp off-road drag slowdown (bypassed when boosting/Super Golden!)
         const bleedRate = surfaceProfile.isOffroad && !boostImmune
-          ? gearSpec.speedSlowdown * 6.5 + 85
+          ? gearSpec.speedSlowdown * 12.0 + 210
           : gearSpec.speedSlowdown * 3.0 + 30;
         kart.speedToMove = Math.max(
           effectiveMaxSpeedToMove,

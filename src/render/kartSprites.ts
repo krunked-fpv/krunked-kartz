@@ -84,11 +84,22 @@ void main() {
     float idx = raw.r * uPmapScale;
     float clamped = clamp(floor(idx + 0.25), 0.0, 63.0);
     pmapLutUv = vec2((mod(clamped, 8.0) + 0.5) / 8.0, 1.0 - (floor(clamped / 8.0) + 0.5) / 8.0);
-    col = texture2D(uPaletteTex, pmapLutUv).rgb;
+    vec4 lutSample = texture2D(uPaletteTex, pmapLutUv);
+    if (lutSample.a < 0.5) {
+      discard;
+    }
+    col = lutSample.rgb;
   } else {
-    // RG-UV 8x8 pmap
-    pmapLutUv = vec2((floor(raw.r * 7.99) + 0.5) / 8.0, 1.0 - (floor(raw.g * 7.99) + 0.5) / 8.0);
-    col = texture2D(uPaletteTex, pmapLutUv).rgb;
+    // RG-UV 8x8 pmap (OpenGL flipY=true matches PNG row 0 at v=7.5/8 directly!)
+    pmapLutUv = vec2(
+      (floor(raw.r * 7.999) + 0.5) / 8.0,
+      (floor(raw.g * 7.999) + 0.5) / 8.0
+    );
+    vec4 lutSample = texture2D(uPaletteTex, pmapLutUv);
+    if (lutSample.a < 0.5) {
+      discard;
+    }
+    col = lutSample.rgb;
   }
 
   // Golden Invincibility LUT swap + shimmering sunburst sheen
@@ -154,41 +165,36 @@ export function inspectSpritesheetAsset(asset: PackVisualAsset): {
   pmapScale: number;
   flickerCellOffset: number;
 } {
-  let ctx: CanvasRenderingContext2D | null = null;
-  let w = 512;
-  let h = 512;
-
-  if (typeof HTMLCanvasElement !== 'undefined' && asset instanceof HTMLCanvasElement) {
-    w = asset.width || 512;
-    h = asset.height || 512;
-    ctx = asset.getContext('2d');
-  } else if (typeof document !== 'undefined') {
-    const img = asset as HTMLImageElement;
-    w = img.naturalWidth || img.width || 512;
-    h = img.naturalHeight || img.height || 512;
-    const tmp = document.createElement('canvas');
-    tmp.width = w;
-    tmp.height = h;
-    ctx = tmp.getContext('2d');
-    if (ctx) {
-      ctx.drawImage(img, 0, 0, w, h);
-    }
-  }
-
-  if (!ctx) {
-    return { spriteMode: 0, pmapScale: 63.5, flickerCellOffset: 32 };
-  }
-
+  const isCanvas = typeof HTMLCanvasElement !== 'undefined' && asset instanceof HTMLCanvasElement;
+  const w = isCanvas ? asset.width || 512 : (asset as HTMLImageElement).naturalWidth || asset.width || 512;
+  const h = isCanvas ? asset.height || 512 : (asset as HTMLImageElement).naturalHeight || asset.height || 512;
   const cellW = Math.max(1, Math.floor(w / SPRITESHEET_CONFIG.gridCols));
   const cellH = Math.max(1, Math.floor(h / SPRITESHEET_CONFIG.gridRows));
 
-  // Sample center back-view cell (index 12: col 4, row 1)
+  // Fast 1-cell scratch readback (64x64 instead of full 512x512 -> zero frame hitch on pack hot-swap!)
+  let tmpCanvas: HTMLCanvasElement | null = null;
+  let tmpCtx: CanvasRenderingContext2D | null = null;
+  const srcCtx = isCanvas ? asset.getContext('2d') : null;
+
   const sampleCell = (cellIdx: number): ImageData | null => {
     const col = cellIdx % SPRITESHEET_CONFIG.gridCols;
     const row = Math.floor(cellIdx / SPRITESHEET_CONFIG.gridCols);
     if ((row + 1) * cellH > h || (col + 1) * cellW > w) return null;
     try {
-      return ctx!.getImageData(col * cellW, row * cellH, cellW, cellH);
+      if (srcCtx) {
+        return srcCtx.getImageData(col * cellW, row * cellH, cellW, cellH);
+      }
+      if (typeof document === 'undefined') return null;
+      if (!tmpCanvas) {
+        tmpCanvas = document.createElement('canvas');
+        tmpCanvas.width = cellW;
+        tmpCanvas.height = cellH;
+        tmpCtx = tmpCanvas.getContext('2d', { willReadFrequently: true });
+      }
+      if (!tmpCtx) return null;
+      tmpCtx.clearRect(0, 0, cellW, cellH);
+      tmpCtx.drawImage(asset, col * cellW, row * cellH, cellW, cellH, 0, 0, cellW, cellH);
+      return tmpCtx.getImageData(0, 0, cellW, cellH);
     } catch {
       return null;
     }
@@ -225,31 +231,46 @@ export function inspectSpritesheetAsset(asset: PackVisualAsset): {
   let pmapScale = 63.5;
 
   if (opaqueCount > 16) {
-    if (grayOrRedCount / opaqueCount >= 0.92) {
+    if (rgOnlyCount / opaqueCount >= 0.95 && rgDiffCount > 4) {
+      spriteMode = 2;
+    } else if (grayOrRedCount / opaqueCount >= 0.92) {
       spriteMode = 1;
       pmapScale = maxR <= 64 ? 255.0 : 63.5;
-    } else if (rgOnlyCount / opaqueCount >= 0.95 && rgDiffCount > 4) {
-      spriteMode = 2;
     }
   }
 
-  // Detect second tire-flicker frame at offset 32 (row 4) or 25
-  const hasOpaque = (cellIdx: number): boolean => {
-    const img = sampleCell(cellIdx);
-    if (!img) return false;
-    const d = img.data;
-    let count = 0;
-    for (let i = 3; i < d.length; i += 16) {
-      if (d[i] >= 128) count++;
-    }
-    return count > 16;
-  };
-
+  // Detect second tire-flicker frame:
+  // - Retail RG pmap sheets pack 0..24 (frame 0) + 25..49 (frame 1)
+  // - Built-In RGBA sheets pack 0..24 (frame 0) + 32..56 (frame 1)
   let flickerCellOffset = 0;
-  if (hasOpaque(44)) {
-    flickerCellOffset = 32;
-  } else if (hasOpaque(37)) {
-    flickerCellOffset = 25;
+  if (spriteMode === 2) {
+    const c37 = sampleCell(37);
+    if (c37 && cell12) {
+      // Confirm cell 37 has real non-background pixel variation
+      const bgR = c37.data[0];
+      const bgG = c37.data[1];
+      let fg = 0;
+      for (let i = 0; i < c37.data.length; i += 16) {
+        if (c37.data[i] !== bgR || c37.data[i + 1] !== bgG) fg++;
+      }
+      flickerCellOffset = fg > 16 ? 25 : 0;
+    }
+  } else {
+    const hasOpaque = (cellIdx: number): boolean => {
+      const img = sampleCell(cellIdx);
+      if (!img) return false;
+      const d = img.data;
+      let count = 0;
+      for (let i = 3; i < d.length; i += 16) {
+        if (d[i] >= 128) count++;
+      }
+      return count > 16;
+    };
+    if (hasOpaque(44)) {
+      flickerCellOffset = 32;
+    } else if (hasOpaque(37)) {
+      flickerCellOffset = 25;
+    }
   }
 
   return { spriteMode, pmapScale, flickerCellOffset };
@@ -363,6 +384,60 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function createMelonStripeTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 32;
+  c.height = 16;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#2bd45a';
+    ctx.fillRect(0, 0, 32, 16);
+    ctx.fillStyle = '#0f6e2c';
+    for (let x = 0; x < 32; x += 4) {
+      ctx.fillRect(x, 0, 2, 16);
+      ctx.fillStyle = '#18913d';
+      ctx.fillRect((x + 1) % 32, 2, 1, 12);
+      ctx.fillStyle = '#0f6e2c';
+    }
+    // Pixel specular highlight band
+    ctx.fillStyle = '#9dffb0';
+    ctx.fillRect(4, 3, 5, 2);
+    ctx.fillRect(20, 3, 4, 2);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createBalloonGlossTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 16;
+  c.height = 16;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#e8e8e8';
+    ctx.fillRect(0, 0, 16, 16);
+    ctx.fillStyle = '#b8b8c4';
+    ctx.fillRect(0, 11, 16, 5);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(3, 3, 4, 3);
+    ctx.fillRect(4, 2, 2, 1);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 const BALLOON_COLORS = ['#ff2e55', '#29d8ff', '#ffe033', '#39e668', '#c84bff'];
 
 interface KartRenderSlot {
@@ -441,8 +516,10 @@ export class KartSpriteManager {
       polygonOffsetUnits: -5,
     });
 
+    const melonTex = createMelonStripeTexture();
+    const balloonTex = createBalloonGlossTexture();
     this.melonGeo = new THREE.SphereGeometry(0.32, 10, 8);
-    this.melonMat = new THREE.MeshLambertMaterial({ color: '#27c952' });
+    this.melonMat = new THREE.MeshLambertMaterial({ map: melonTex });
     this.trailGeo = new THREE.SphereGeometry(0.38, 10, 8);
 
     this.shieldGeo = new THREE.IcosahedronGeometry(1.55, 1);
@@ -460,7 +537,7 @@ export class KartSpriteManager {
 
     this.balloonGeo = new THREE.SphereGeometry(0.24, 8, 6);
     this.balloonMats = BALLOON_COLORS.map(
-      (hex) => new THREE.MeshLambertMaterial({ color: hex })
+      (hex) => new THREE.MeshLambertMaterial({ color: hex, map: balloonTex })
     );
 
     for (let i = 0; i < MAX_KARTS; i++) {

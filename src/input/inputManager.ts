@@ -130,8 +130,10 @@ export class InputManager {
   private pendingCameraToggle = false;
   private pendingPlaytestToggle = false;
 
-  // Per-player previous button states for clean rising-edge detection
+  // Per-player previous button states + sub-tick tap latches (prevents dropped quick taps!)
   private readonly prevUseItemHeld: boolean[] = [false, false, false, false];
+  private readonly pendingUseItemTap: boolean[] = [false, false, false, false];
+  private readonly pendingHopTap: boolean[] = [false, false, false, false];
   private readonly prevGamepadPause: boolean[] = [false, false, false, false];
   private readonly prevGamepadCam: boolean[] = [false, false, false, false];
 
@@ -232,10 +234,14 @@ export class InputManager {
       const steer = Math.max(-1, Math.min(1, kb.steer + pad.steer));
       const throttle = Math.max(kb.throttle, pad.throttle);
       const brake = Math.max(kb.brake, pad.brake);
-      const hopDrift = kb.hopDrift || pad.hopDrift;
-      const useItemHeld = kb.useItemHeld || pad.useItemHeld;
-      const useItem = useItemHeld && !this.prevUseItemHeld[p];
-      this.prevUseItemHeld[p] = useItemHeld;
+      const hopTap = this.pendingHopTap[p];
+      this.pendingHopTap[p] = false;
+      const hopDrift = kb.hopDrift || pad.hopDrift || hopTap;
+      const itemTap = this.pendingUseItemTap[p];
+      this.pendingUseItemTap[p] = false;
+      const useItemHeld = kb.useItemHeld || pad.useItemHeld || itemTap;
+      const useItem = (useItemHeld && !this.prevUseItemHeld[p]) || itemTap;
+      this.prevUseItemHeld[p] = kb.useItemHeld || pad.useItemHeld;
 
       frames[p] = {
         steer,
@@ -314,6 +320,29 @@ export class InputManager {
       if (code === this.bindings.cameraToggle) {
         this.pendingCameraToggle = true;
       }
+      // Sub-tick action latches so quick key taps between 60 Hz steps NEVER drop!
+      if (
+        code === this.bindings.useItem ||
+        code === 'KeyJ' ||
+        code === 'Enter' ||
+        code === 'KeyX'
+      ) {
+        this.pendingUseItemTap[0] = true;
+      }
+      if (
+        code === this.bindings.hopDrift ||
+        code === 'ShiftLeft' ||
+        code === 'ShiftRight' ||
+        code === 'KeyZ'
+      ) {
+        this.pendingHopTap[0] = true;
+      }
+      if (P2_KEYMAP.useItem.includes(code)) this.pendingUseItemTap[1] = true;
+      if (P2_KEYMAP.hopDrift.includes(code)) this.pendingHopTap[1] = true;
+      if (P3_KEYMAP.useItem.includes(code)) this.pendingUseItemTap[2] = true;
+      if (P3_KEYMAP.hopDrift.includes(code)) this.pendingHopTap[2] = true;
+      if (P4_KEYMAP.useItem.includes(code)) this.pendingUseItemTap[3] = true;
+      if (P4_KEYMAP.hopDrift.includes(code)) this.pendingHopTap[3] = true;
     }
 
     this.keysDown.add(code);
@@ -332,8 +361,14 @@ export class InputManager {
     if (target && target.closest('button, input, select, .kk-drawer, .kk-menu-overlay')) {
       return;
     }
-    if (e.button === 0) this.mouseLeftDown = true;
-    if (e.button === 2) this.mouseRightDown = true;
+    if (e.button === 0) {
+      this.mouseLeftDown = true;
+      this.pendingUseItemTap[0] = true;
+    }
+    if (e.button === 2) {
+      this.mouseRightDown = true;
+      this.pendingHopTap[0] = true;
+    }
   }
 
   private handleMouseUp(e: MouseEvent): void {
