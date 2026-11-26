@@ -10,12 +10,14 @@ import {
   SIM_HZ,
   type AssetPackMode,
   type BattleModeType,
+  type ControllerSettings,
   type DebugBridge,
   type GameMode,
   type GhostTape,
   type GrandPrixSession,
   type InputFrame,
   type KeyBindings,
+  type MenuNavAction,
   type PowerupId,
   type RenderSettings,
   type SpeedClassId,
@@ -58,6 +60,7 @@ import { SaveManager } from './saveManager.js';
 import { UiManager } from '../ui/uiManager.js';
 import type { MenuCallbacks, RaceFinishSummary } from '../ui/menus.js';
 import type { PlaytestDrawerCallbacks } from '../ui/playtestDrawer.js';
+import type { TouchControlsCallbacks } from '../ui/touchControls.js';
 
 interface ActiveLaunchContext {
   mode: GameMode;
@@ -83,6 +86,7 @@ export class GameApp {
   private readonly ui: UiManager;
 
   private readonly unsubscribePack: () => void;
+  private readonly unsubscribeControllerToast: () => void;
   private readonly devGhostCache = new Map<string, GhostTape>();
 
   private world: SimWorld | null = null;
@@ -107,11 +111,15 @@ export class GameApp {
   private fpsFrameCount = 0;
   private fpsWindowStartMs = 0;
   private currentFps = 60;
+  private suppressNextPauseEdge = false;
+  private audioUnlocked = false;
   private disposed = false;
 
   private resizeObserver: ResizeObserver | null = null;
   private readonly onWindowResizeBound: () => void;
   private readonly onFirstGestureBound: () => void;
+  private readonly onMenuKeyDownBound: (e: KeyboardEvent) => void;
+  private readonly onFullscreenChangeBound: () => void;
 
   constructor(mountEl: HTMLElement) {
     this.mountEl = mountEl;
@@ -133,23 +141,30 @@ export class GameApp {
     this.renderer = new GameRenderer(this.canvasHost, this.packManager);
     this.audio = new AudioEngine(this.packManager);
     this.audio.setSettings(initialSave.audioSettings);
-    this.input = new InputManager(initialSave.keyBindings);
+    this.input = new InputManager(initialSave.keyBindings, initialSave.controllerSettings);
 
-    // 3. UI Shell (HUD + Menus + F9 Playtest Drawer)
+    // 3. UI Shell (HUD + Touch Controls + Menus + Toasts + F9 Playtest Drawer)
     this.ui = new UiManager(
       this.mountEl,
       this.packManager,
       this.builtinPack,
       this.buildMenuCallbacks(),
-      this.buildPlaytestCallbacks()
+      this.buildPlaytestCallbacks(),
+      this.buildTouchCallbacks()
     );
+    this.ui.setControllerSettings(initialSave.controllerSettings);
+
+    this.unsubscribeControllerToast = this.input.onControllerToast((message, family) => {
+      this.ui.showControllerToast(message, family);
+      this.audio.playUiSound('toggle');
+    });
 
     this.unsubscribePack = this.packManager.subscribe((status) => {
       this.ui.refreshMenus(this.saveManager.getData(), status);
       this.forceRenderNext = true;
     });
 
-    // 4. Resize handling
+    // 4. Resize & Fullscreen handling
     this.onWindowResizeBound = () => this.handleResize();
     window.addEventListener('resize', this.onWindowResizeBound);
     if (typeof ResizeObserver !== 'undefined') {
@@ -158,19 +173,36 @@ export class GameApp {
     }
     this.handleResize();
 
+    this.onFullscreenChangeBound = () => {
+      this.ui.updateFullscreenState(this.isFullscreen());
+      this.handleResize();
+    };
+    document.addEventListener('fullscreenchange', this.onFullscreenChangeBound);
+    document.addEventListener('webkitfullscreenchange', this.onFullscreenChangeBound as EventListener);
+
     // 5. Gesture audio unlock
     this.onFirstGestureBound = () => {
       this.audio.unlock();
-      this.syncMusicForCurrentContext();
+      if (!this.audioUnlocked) {
+        this.audioUnlocked = true;
+        this.syncMusicForCurrentContext();
+      }
       window.removeEventListener('pointerdown', this.onFirstGestureBound);
       window.removeEventListener('keydown', this.onFirstGestureBound);
     };
     window.addEventListener('pointerdown', this.onFirstGestureBound, { passive: true });
     window.addEventListener('keydown', this.onFirstGestureBound, { passive: true });
 
+    // 5b. Keyboard menu navigation (Arrows / Enter / Escape / [ ])
+    this.onMenuKeyDownBound = (e: KeyboardEvent) => this.handleMenuKeyDown(e);
+    window.addEventListener('keydown', this.onMenuKeyDownBound);
+
     // 6. Boot live AI attract race behind Title screen
     this.startAttractRace();
     this.ui.showScreen('title', this.saveManager.getData(), this.packManager.getStatus());
+    const initStatus = this.input.getInputStatus();
+    this.ui.updateInputStatus(initStatus, initialSave.controllerSettings.autoAccelerate);
+    this.input.setTouchOverlayActive(this.ui.isTouchOverlayVisible());
 
     // 7. Auto-probe Custom Pack & restore saved preference
     void this.probeAndRestorePackMode();
@@ -195,9 +227,13 @@ export class GameApp {
     window.removeEventListener('resize', this.onWindowResizeBound);
     window.removeEventListener('pointerdown', this.onFirstGestureBound);
     window.removeEventListener('keydown', this.onFirstGestureBound);
+    window.removeEventListener('keydown', this.onMenuKeyDownBound);
+    document.removeEventListener('fullscreenchange', this.onFullscreenChangeBound);
+    document.removeEventListener('webkitfullscreenchange', this.onFullscreenChangeBound as EventListener);
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
 
+    this.unsubscribeControllerToast();
     this.unsubscribePack();
     this.input.dispose();
     this.audio.dispose();
@@ -706,6 +742,13 @@ export class GameApp {
     const frameDt = Math.min(0.1, Math.max(0, (nowMs - this.lastRafMs) / 1000));
     this.lastRafMs = nowMs;
 
+    // 0. Gamepad / controller audio unlock on first button/axis activity (one-shot)
+    if (this.input.consumeAudioUnlockActivity() && !this.audioUnlocked) {
+      this.audioUnlocked = true;
+      this.audio.unlock();
+      this.syncMusicForCurrentContext();
+    }
+
     // 1. Edge-triggered global actions (F9 drawer, Pause, Camera toggle)
     const edges = this.input.consumeEdgeActions();
     if (edges.playtestToggle) {
@@ -713,13 +756,18 @@ export class GameApp {
     }
 
     const screen = this.ui.getScreen();
-    if (edges.pause) {
+    let pauseTransitioned = false;
+    const pauseEdge = edges.pause && !this.suppressNextPauseEdge;
+    this.suppressNextPauseEdge = false;
+    if (pauseEdge) {
       if (screen === 'racing') {
         this.audio.playUiSound('toggle');
         this.openScreen('paused');
+        pauseTransitioned = true;
       } else if (screen === 'paused') {
         this.audio.playUiSound('confirm');
         this.openScreen('racing');
+        pauseTransitioned = true;
       }
     }
     if (edges.cameraToggle && screen === 'racing') {
@@ -729,6 +777,26 @@ export class GameApp {
       });
       this.audio.playUiSound('toggle');
     }
+
+    // 1b. Gamepad menu navigation on all non-racing screens
+    const screenAfterEdges = this.ui.getScreen();
+    if (screenAfterEdges !== 'racing') {
+      const navActions = this.input.consumeMenuNavActions(nowMs);
+      if (
+        navActions.length > 0 &&
+        !pauseTransitioned &&
+        !this.ui.isKeyRebinding() &&
+        !this.ui.isPlaytestDrawerOpen()
+      ) {
+        this.applyControllerMenuActions(navActions, screenAfterEdges);
+      }
+    }
+
+    // 1c. Sync live input status & touch overlay visibility (dirty-tracked in UI)
+    const inputStatus = this.input.getInputStatus();
+    const ctrlSettings = this.saveManager.getData().controllerSettings;
+    this.ui.updateInputStatus(inputStatus, ctrlSettings.autoAccelerate);
+    this.input.setTouchOverlayActive(this.ui.isTouchOverlayVisible());
 
     // 2. Fixed-step 60 Hz simulation accumulator (max 4 substeps)
     const liveScreen = this.ui.getScreen();
@@ -810,7 +878,7 @@ export class GameApp {
     const inputs = overrideInputs
       ? overrideInputs
       : !this.isAttractMode && humanCount > 0
-        ? this.input.pollInputs(humanCount)
+        ? this.input.pollInputs(humanCount, world.state.phase === 'countdown')
         : [];
 
     if (!overrideInputs) {
@@ -821,6 +889,15 @@ export class GameApp {
 
     if (!this.isAttractMode) {
       this.audio.updateFromSim(world.state, events);
+      if (events.length > 0) {
+        const humanKartIds: number[] = [];
+        for (let i = 0; i < world.state.karts.length; i++) {
+          if (world.state.karts[i].isHuman) {
+            humanKartIds.push(world.state.karts[i].id);
+          }
+        }
+        this.input.triggerHapticsForEvents(events, humanKartIds);
+      }
 
       if (world.state.phase === 'finished' && !this.finishProcessed) {
         if (this.finishDelayTicks < 0) {
@@ -881,6 +958,20 @@ export class GameApp {
         renderSettings,
         this.latestHumanInputs
       );
+      if (screen === 'racing') {
+        const p1 =
+          this.world.state.karts.find((k) => k.isHuman && k.humanIndex === 0) ??
+          this.world.state.karts[0];
+        const status = this.input.getInputStatus();
+        const ctrl = this.saveManager.getData().controllerSettings;
+        this.ui.updateTouchFeedback({
+          driftTier: p1?.driftTier ?? 0,
+          heldItem: p1 ? (p1.trailingItem ?? p1.heldItem) : null,
+          autoAccelerateActive: ctrl.autoAccelerate,
+          isFullscreen: this.isFullscreen(),
+          touchpadSteer: status.touchpadSteerValue,
+        });
+      }
     }
   }
 
@@ -889,6 +980,174 @@ export class GameApp {
     const h = this.canvasHost.clientHeight || window.innerHeight || 720;
     this.renderer.resize(w, h);
     this.forceRenderNext = true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Fullscreen & Menu Navigation Helpers
+  // ---------------------------------------------------------------------------
+
+  private isFullscreen(): boolean {
+    if (typeof document === 'undefined') return false;
+    const doc = document as Document & { webkitFullscreenElement?: Element | null };
+    return Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+  }
+
+  private toggleFullscreen(): void {
+    if (typeof document === 'undefined') return;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const host = (this.mountEl || document.documentElement) as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+
+    try {
+      if (this.isFullscreen()) {
+        const exitFn = doc.exitFullscreen?.bind(doc) ?? doc.webkitExitFullscreen?.bind(doc);
+        const res = exitFn?.();
+        if (res && typeof (res as Promise<void>).catch === 'function') {
+          (res as Promise<void>).catch(() => {});
+        }
+      } else {
+        const reqFn =
+          host.requestFullscreen?.bind(host) ??
+          host.webkitRequestFullscreen?.bind(host) ??
+          document.documentElement.requestFullscreen?.bind(document.documentElement);
+        const res = reqFn?.();
+        if (res && typeof (res as Promise<void>).catch === 'function') {
+          (res as Promise<void>).catch(() => {});
+        }
+      }
+    } catch {
+      // Gracefully ignore fullscreen errors on restricted browsers (e.g. iOS Safari)
+    }
+
+    this.ui.updateFullscreenState(this.isFullscreen());
+  }
+
+  private applyControllerMenuActions(
+    actions: readonly MenuNavAction[],
+    currentScreen: UiScreenId
+  ): void {
+    for (let i = 0; i < actions.length; i++) {
+      const action = actions[i];
+      if (action === 'back' && currentScreen === 'paused') {
+        this.audio.playUiSound('confirm');
+        this.openScreen('racing');
+        return;
+      }
+      if (action === 'start' && currentScreen === 'paused') {
+        this.audio.playUiSound('confirm');
+        this.openScreen('racing');
+        return;
+      }
+      this.ui.applyMenuNavActions([action]);
+      if (this.ui.getScreen() !== currentScreen) {
+        return;
+      }
+    }
+  }
+
+  private handleMenuKeyDown(e: KeyboardEvent): void {
+    if (this.disposed) return;
+    const screen = this.ui.getScreen();
+    if (screen === 'racing') return;
+    if (this.ui.isKeyRebinding() || this.ui.isPlaytestDrawerOpen()) return;
+
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'TEXTAREA' ||
+        (target instanceof HTMLInputElement &&
+          target.type !== 'range' &&
+          target.type !== 'checkbox' &&
+          target.type !== 'button' &&
+          target.type !== 'submit'))
+    ) {
+      return;
+    }
+
+    let action: MenuNavAction | null = null;
+    switch (e.code) {
+      case 'ArrowUp':
+        action = 'up';
+        break;
+      case 'ArrowDown':
+        action = 'down';
+        break;
+      case 'ArrowLeft':
+        action = 'left';
+        break;
+      case 'ArrowRight':
+        action = 'right';
+        break;
+      case 'Enter':
+        if (e.repeat) return;
+        action = 'confirm';
+        break;
+      case 'Escape':
+        if (e.repeat) return;
+        // On paused screen, Escape is handled by InputManager edges.pause to resume cleanly once
+        if (screen === 'paused') return;
+        this.suppressNextPauseEdge = true;
+        action = 'back';
+        break;
+      case 'BracketLeft':
+        if (e.repeat) return;
+        action = 'tabPrev';
+        break;
+      case 'BracketRight':
+        if (e.repeat) return;
+        action = 'tabNext';
+        break;
+      default:
+        return;
+    }
+
+    e.preventDefault();
+    this.ui.applyMenuNavActions([action]);
+  }
+
+  private buildTouchCallbacks(): TouchControlsCallbacks {
+    return {
+      onTouchStateChange: (snapshot) => {
+        this.input.setTouchInputState(snapshot);
+      },
+      onUseItemTap: () => {
+        this.input.triggerTouchUseItemTap();
+      },
+      onHopTap: () => {
+        this.input.triggerTouchHopTap();
+      },
+      onPauseTap: () => {
+        if (this.ui.getScreen() === 'racing') {
+          this.audio.playUiSound('toggle');
+          this.openScreen('paused');
+        }
+      },
+      onCameraToggleTap: () => {
+        if (this.ui.getScreen() === 'racing') {
+          const cur = this.saveManager.getData().renderSettings.cameraMode;
+          this.saveManager.updateRenderSettings({
+            cameraMode: cur === 'chase' ? 'cockpit' : 'chase',
+          });
+          this.audio.playUiSound('toggle');
+        }
+      },
+      onFullscreenTap: () => {
+        this.audio.playUiSound('toggle');
+        this.toggleFullscreen();
+      },
+      onTouchActivity: () => {
+        if (!this.audioUnlocked) {
+          this.audioUnlocked = true;
+          this.audio.unlock();
+          this.syncMusicForCurrentContext();
+        }
+        this.input.notifyTouchActivity();
+      },
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -949,11 +1208,36 @@ export class GameApp {
         this.ui.refreshMenus(this.saveManager.getData(), this.packManager.getStatus());
         this.forceRenderNext = true;
       },
-      updateAudioSettings: (patch) => {
+      updateAudioSettings: (patch, opts) => {
         const next = this.saveManager.updateAudioSettings(patch);
         this.audio.setSettings(next);
+        if (opts?.skipRefresh) {
+          this.ui.syncSavedDataOnly(this.saveManager.getData());
+        } else {
+          this.ui.refreshMenus(this.saveManager.getData(), this.packManager.getStatus());
+        }
+      },
+      onUpdateControllerSettings: (patch: Partial<ControllerSettings>, opts) => {
+        const next = this.saveManager.updateControllerSettings(patch);
+        this.input.setControllerSettings(next);
+        this.ui.setControllerSettings(next);
+        if (opts?.skipRefresh) {
+          this.ui.syncSavedDataOnly(this.saveManager.getData());
+        } else {
+          this.ui.refreshMenus(this.saveManager.getData(), this.packManager.getStatus());
+        }
+      },
+      onResetControllerSettings: () => {
+        const reset = this.saveManager.resetControllerSettings();
+        this.input.setControllerSettings(reset);
+        this.ui.setControllerSettings(reset);
         this.ui.refreshMenus(this.saveManager.getData(), this.packManager.getStatus());
       },
+      onToggleFullscreen: () => {
+        this.toggleFullscreen();
+      },
+      isFullscreen: () => this.isFullscreen(),
+      onUiNavSound: (kind) => this.audio.playUiSound(kind),
       startKeyRebind: (action: keyof KeyBindings, onCaptured: () => void) => {
         this.input.startKeyCapture((code) => {
           const updated = this.saveManager.updateKeyBindings({ [action]: code });
@@ -992,6 +1276,8 @@ export class GameApp {
       resetSave: () => {
         const fresh = this.saveManager.reset();
         this.input.setKeyBindings(fresh.keyBindings);
+        this.input.setControllerSettings(fresh.controllerSettings);
+        this.ui.setControllerSettings(fresh.controllerSettings);
         this.audio.setSettings(fresh.audioSettings);
         this.ui.refreshMenus(fresh, this.packManager.getStatus());
       },
@@ -1261,9 +1547,18 @@ export class GameApp {
         this.ui.refreshMenus(this.saveManager.getData(), this.packManager.getStatus());
         this.forceRenderNext = true;
       },
+      getInputStatus: () => this.input.getInputStatus(),
+      setControllerSettings: (patch: Partial<ControllerSettings>) => {
+        const next = this.saveManager.updateControllerSettings(patch);
+        this.input.setControllerSettings(next);
+        this.ui.setControllerSettings(next);
+        this.ui.refreshMenus(this.saveManager.getData(), this.packManager.getStatus());
+      },
       resetSave: () => {
         const fresh = this.saveManager.reset();
         this.input.setKeyBindings(fresh.keyBindings);
+        this.input.setControllerSettings(fresh.controllerSettings);
+        this.ui.setControllerSettings(fresh.controllerSettings);
         this.audio.setSettings(fresh.audioSettings);
         this.ui.refreshMenus(fresh, this.packManager.getStatus());
       },

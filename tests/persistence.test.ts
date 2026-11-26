@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  DEFAULT_CONTROLLER_SETTINGS,
   DEFAULT_KEY_BINDINGS,
   SAVE_KEY,
   type GhostTape,
@@ -9,6 +10,7 @@ import { CHARACTERS, MISSIONS, TRACKS } from '../src/data/index.js';
 import {
   SaveManager,
   createDefaultSaveData,
+  sanitizeControllerSettings,
   sanitizeSaveData,
 } from '../src/app/saveManager.js';
 import { createPackManager, type PackVisualAsset } from '../src/assets/packManager.js';
@@ -79,6 +81,16 @@ describe('Persistence (SaveManager) & Asset Pack Fallback (PackManager)', () => 
     sm1.updateRenderSettings({ targetFps: 60, resolutionMode: 'retro320', cameraMode: 'cockpit' });
     sm1.updateAudioSettings({ masterVolume: 0.65, musicVolume: 0.4, sfxVolume: 0.9, muted: true });
     sm1.updateKeyBindings({ accelerate: 'ArrowUp', hopDrift: 'ShiftLeft' });
+    sm1.updateControllerSettings({
+      gamepadPreset: 'classic',
+      stickDeadzone: 0.25,
+      steeringSensitivity: 1.4,
+      autoAccelerate: true,
+      rumbleEnabled: false,
+      touchControlsMode: 'on',
+      touchLayout: 'buttons',
+      touchpadSteer: 'off',
+    });
     sm1.recordBattleWin();
 
     expect(storage.getItem(SAVE_KEY)).not.toBeNull();
@@ -96,7 +108,27 @@ describe('Persistence (SaveManager) & Asset Pack Fallback (PackManager)', () => 
     expect(loaded.keyBindings.accelerate).toBe('ArrowUp');
     expect(loaded.keyBindings.hopDrift).toBe('ShiftLeft');
     expect(loaded.keyBindings.brake).toBe(DEFAULT_KEY_BINDINGS.brake);
+    expect(loaded.controllerSettings).toEqual({
+      gamepadPreset: 'classic',
+      stickDeadzone: 0.25,
+      steeringSensitivity: 1.4,
+      autoAccelerate: true,
+      rumbleEnabled: false,
+      touchControlsMode: 'on',
+      touchLayout: 'buttons',
+      touchpadSteer: 'off',
+    });
     expect(loaded.totalBattleWins).toBe(1);
+
+    // Reset controller settings restores defaults and persists
+    sm2.resetControllerSettings();
+    expect(new SaveManager().getData().controllerSettings).toEqual(DEFAULT_CONTROLLER_SETTINGS);
+
+    // Backward compatibility: older v1 save lacking controllerSettings loads defaults cleanly
+    const legacySave = { ...createDefaultSaveData() } as Record<string, unknown>;
+    delete legacySave.controllerSettings;
+    storage.setItem(SAVE_KEY, JSON.stringify(legacySave));
+    expect(new SaveManager().getData().controllerSettings).toEqual(DEFAULT_CONTROLLER_SETTINGS);
 
     // Corrupt JSON auto-recovery
     storage.setItem(SAVE_KEY, '{corrupt_json:::[[[not_valid');
@@ -112,6 +144,16 @@ describe('Persistence (SaveManager) & Asset Pack Fallback (PackManager)', () => 
       renderSettings: { targetFps: 999, resolutionMode: 'ultra8k', cameraMode: 'orbit' },
       audioSettings: { masterVolume: 99, musicVolume: -5, sfxVolume: Number.NaN, muted: 'yes' },
       keyBindings: { accelerate: '', brake: 'KeyX' },
+      controllerSettings: {
+        gamepadPreset: 'invalidPreset',
+        stickDeadzone: 0.99,
+        steeringSensitivity: 0.01,
+        autoAccelerate: 'true',
+        rumbleEnabled: 0,
+        touchControlsMode: 'sometimes',
+        touchLayout: 'wheel',
+        touchpadSteer: 'always',
+      },
       cupTrophies: { 'cup-vr-meloon_2_N': 'gold', badKey: 'platinum' },
       missionMedals: { 'mission-01': 'master', badMission: 'diamond' },
       ghosts: { broken: { trackId: 't', characterId: 'c', finishTimeSec: 10, frames: [] } },
@@ -127,6 +169,23 @@ describe('Persistence (SaveManager) & Asset Pack Fallback (PackManager)', () => 
     expect(sanitized.audioSettings.musicVolume).toBe(0);
     expect(sanitized.keyBindings.accelerate).toBe(DEFAULT_KEY_BINDINGS.accelerate);
     expect(sanitized.keyBindings.brake).toBe('KeyX');
+    expect(sanitized.controllerSettings.gamepadPreset).toBe(DEFAULT_CONTROLLER_SETTINGS.gamepadPreset);
+    expect(sanitized.controllerSettings.stickDeadzone).toBe(0.45);
+    expect(sanitized.controllerSettings.steeringSensitivity).toBe(0.5);
+    expect(sanitized.controllerSettings.autoAccelerate).toBe(false);
+    expect(sanitized.controllerSettings.rumbleEnabled).toBe(true);
+    expect(sanitized.controllerSettings.touchControlsMode).toBe('auto');
+    expect(sanitized.controllerSettings.touchLayout).toBe('stick');
+    expect(sanitized.controllerSettings.touchpadSteer).toBe('auto');
+    expect(
+      sanitizeControllerSettings({ stickDeadzone: 0.001, steeringSensitivity: 9.5 })
+    ).toMatchObject({
+      stickDeadzone: 0.05,
+      steeringSensitivity: 2.0,
+    });
+    expect(
+      sanitizeControllerSettings({ stickDeadzone: Number.NaN, steeringSensitivity: Infinity })
+    ).toEqual(DEFAULT_CONTROLLER_SETTINGS);
     expect(sanitized.cupTrophies['cup-vr-meloon_2_N']).toBe('gold');
     expect(sanitized.cupTrophies['badKey']).toBeUndefined();
     expect(sanitized.missionMedals['mission-01']).toBe('master');

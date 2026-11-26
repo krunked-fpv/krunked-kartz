@@ -4,12 +4,15 @@
 // ============================================================================
 
 import {
+  DEFAULT_CONTROLLER_SETTINGS,
   DEFAULT_KEY_BINDINGS,
   SAVE_KEY,
   type AssetPackMode,
   type AudioSettings,
   type CameraViewMode,
   type CharacterDef,
+  type ControllerSettings,
+  type GamepadPreset,
   type GhostTape,
   type KeyBindings,
   type RenderSettings,
@@ -17,11 +20,16 @@ import {
   type SaveData,
   type SpeedClassId,
   type TargetFps,
+  type TouchControlsMode,
+  type TouchLayoutStyle,
+  type TouchpadSteerMode,
   type TrackRecord,
   type TrophyRank,
 } from '../contracts/index.js';
 import { CHARACTERS } from '../data/index.js';
 import { DEFAULT_AUDIO_SETTINGS } from '../audio/index.js';
+
+export { DEFAULT_CONTROLLER_SETTINGS };
 
 export const SAVE_VERSION = 1 as const;
 
@@ -47,6 +55,10 @@ const VALID_TARGET_FPS: readonly TargetFps[] = [30, 60, 120];
 const VALID_RES_MODES: readonly ResolutionMode[] = ['native', 'retro320', 'retro240'];
 const VALID_CAM_MODES: readonly CameraViewMode[] = ['chase', 'cockpit'];
 const VALID_PACK_MODES: readonly AssetPackMode[] = ['builtin', 'custom'];
+const VALID_GAMEPAD_PRESETS: readonly GamepadPreset[] = ['arcade', 'classic', 'onehand'];
+const VALID_TOUCH_MODES: readonly TouchControlsMode[] = ['auto', 'on', 'off'];
+const VALID_TOUCH_LAYOUTS: readonly TouchLayoutStyle[] = ['stick', 'buttons'];
+const VALID_TOUCHPAD_MODES: readonly TouchpadSteerMode[] = ['auto', 'on', 'off'];
 
 export function getDefaultUnlockedCharacterIds(): string[] {
   const defaults = CHARACTERS.filter((c) => c.unlockCondition.type === 'default').map((c) => c.id);
@@ -64,6 +76,7 @@ export function createDefaultSaveData(): SaveData {
     renderSettings: { ...DEFAULT_RENDER_SETTINGS },
     audioSettings: { ...DEFAULT_AUDIO_SETTINGS },
     keyBindings: { ...DEFAULT_KEY_BINDINGS },
+    controllerSettings: { ...DEFAULT_CONTROLLER_SETTINGS },
     cupTrophies: {},
     trackRecords: {},
     missionMedals: {},
@@ -81,6 +94,11 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 function clamp01(v: unknown, fallback: number): number {
   if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
   return Math.max(0, Math.min(1, v));
+}
+
+function clampRange(v: unknown, min: number, max: number, fallback: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
+  return Math.max(min, Math.min(max, v));
 }
 
 function sanitizeSpeedClass(v: unknown, fallback: SpeedClassId): SpeedClassId {
@@ -150,6 +168,39 @@ function sanitizeKeyBindings(raw: unknown): KeyBindings {
     lookBack: pick('lookBack'),
     cameraToggle: pick('cameraToggle'),
     pause: pick('pause'),
+  };
+}
+
+export function sanitizeControllerSettings(raw: unknown): ControllerSettings {
+  const def = DEFAULT_CONTROLLER_SETTINGS;
+  if (!isPlainObject(raw)) return { ...def };
+  return {
+    gamepadPreset:
+      typeof raw.gamepadPreset === 'string' &&
+      (VALID_GAMEPAD_PRESETS as readonly string[]).includes(raw.gamepadPreset)
+        ? (raw.gamepadPreset as GamepadPreset)
+        : def.gamepadPreset,
+    stickDeadzone: clampRange(raw.stickDeadzone, 0.05, 0.45, def.stickDeadzone),
+    steeringSensitivity: clampRange(raw.steeringSensitivity, 0.5, 2.0, def.steeringSensitivity),
+    autoAccelerate:
+      typeof raw.autoAccelerate === 'boolean' ? raw.autoAccelerate : def.autoAccelerate,
+    rumbleEnabled:
+      typeof raw.rumbleEnabled === 'boolean' ? raw.rumbleEnabled : def.rumbleEnabled,
+    touchControlsMode:
+      typeof raw.touchControlsMode === 'string' &&
+      (VALID_TOUCH_MODES as readonly string[]).includes(raw.touchControlsMode)
+        ? (raw.touchControlsMode as TouchControlsMode)
+        : def.touchControlsMode,
+    touchLayout:
+      typeof raw.touchLayout === 'string' &&
+      (VALID_TOUCH_LAYOUTS as readonly string[]).includes(raw.touchLayout)
+        ? (raw.touchLayout as TouchLayoutStyle)
+        : def.touchLayout,
+    touchpadSteer:
+      typeof raw.touchpadSteer === 'string' &&
+      (VALID_TOUCHPAD_MODES as readonly string[]).includes(raw.touchpadSteer)
+        ? (raw.touchpadSteer as TouchpadSteerMode)
+        : def.touchpadSteer,
   };
 }
 
@@ -281,6 +332,7 @@ export function sanitizeSaveData(raw: unknown): SaveData {
     renderSettings: sanitizeRenderSettings(raw.renderSettings),
     audioSettings: sanitizeAudioSettings(raw.audioSettings),
     keyBindings: sanitizeKeyBindings(raw.keyBindings),
+    controllerSettings: sanitizeControllerSettings(raw.controllerSettings),
     cupTrophies,
     trackRecords: sanitizeTrackRecords(raw.trackRecords),
     missionMedals,
@@ -405,6 +457,21 @@ export class SaveManager {
     this.data.keyBindings = { ...DEFAULT_KEY_BINDINGS };
     this.save();
     return this.data.keyBindings;
+  }
+
+  updateControllerSettings(patch: Partial<ControllerSettings>): ControllerSettings {
+    this.data.controllerSettings = sanitizeControllerSettings({
+      ...this.data.controllerSettings,
+      ...patch,
+    });
+    this.save();
+    return this.data.controllerSettings;
+  }
+
+  resetControllerSettings(): ControllerSettings {
+    this.data.controllerSettings = { ...DEFAULT_CONTROLLER_SETTINGS };
+    this.save();
+    return this.data.controllerSettings;
   }
 
   getTrackRecord(trackId: string, mirror: boolean): TrackRecord | null {

@@ -31,6 +31,8 @@ const CSS_TEXT = /* css */ `
   box-sizing: border-box;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html,
@@ -40,7 +42,13 @@ body,
   padding: 0;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
   background: var(--kk-bg);
   color: var(--kk-text);
   font-family: var(--kk-font-ui);
@@ -58,6 +66,11 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
   background: #050814;
   z-index: 1;
 }
@@ -1651,6 +1664,1484 @@ body,
   }
   .kk-options-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+/* ================= SCROLLABLE MENU PANELS & TOUCH TARGETS ================= */
+
+.kk-screen-body,
+.kk-char-grid,
+.kk-char-detail,
+.kk-drawer-body,
+.kk-menu-panel,
+.kk-grid {
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.kk-trophy-strip {
+  touch-action: pan-x;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+input[type='range'],
+.kk-range {
+  touch-action: pan-x;
+}
+
+input[type='text'],
+textarea,
+select {
+  user-select: auto;
+  -webkit-user-select: auto;
+}
+
+.kk-opt-section--wide {
+  grid-column: 1 / -1;
+}
+
+/* ================= GAMEPAD / KEYBOARD FOCUS RING ================= */
+
+.kk-gp-focus {
+  position: relative;
+  z-index: 4;
+  outline: 3px solid var(--kk-gold) !important;
+  outline-offset: 2px;
+  border-color: #ffffff !important;
+  box-shadow:
+    0 0 0 2px rgba(6, 10, 24, 0.92),
+    0 0 18px rgba(0, 229, 255, 0.72),
+    0 0 28px rgba(255, 212, 59, 0.55),
+    inset 0 0 12px rgba(0, 229, 255, 0.24) !important;
+  transform: translateY(-1px) scale(1.02);
+  animation: kk-gp-pulse 1.15s ease-in-out infinite alternate;
+}
+
+.kk-btn-primary.kk-gp-focus {
+  outline-color: var(--kk-cyan) !important;
+  box-shadow:
+    0 0 0 2px rgba(6, 10, 24, 0.92),
+    0 0 24px rgba(255, 212, 59, 0.85),
+    0 0 32px rgba(0, 229, 255, 0.65) !important;
+}
+
+.kk-range.kk-gp-focus,
+input[type='checkbox'].kk-gp-focus {
+  border-radius: 6px;
+  outline-offset: 4px;
+}
+
+@keyframes kk-gp-pulse {
+  0% {
+    outline-color: var(--kk-gold);
+    box-shadow:
+      0 0 0 2px rgba(6, 10, 24, 0.92),
+      0 0 14px rgba(0, 229, 255, 0.65),
+      0 0 22px rgba(255, 212, 59, 0.45),
+      inset 0 0 10px rgba(0, 229, 255, 0.2);
+  }
+  100% {
+    outline-color: var(--kk-cyan);
+    box-shadow:
+      0 0 0 2px rgba(6, 10, 24, 0.92),
+      0 0 22px rgba(0, 229, 255, 0.9),
+      0 0 32px rgba(255, 212, 59, 0.7),
+      inset 0 0 14px rgba(255, 212, 59, 0.25);
+  }
+}
+
+/* ================= CONTROLLER PROMPT BAR & GLYPHS ================= */
+
+.kk-prompt-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 7px 14px;
+  border-radius: 10px;
+  background: rgba(6, 10, 26, 0.88);
+  border: 1.5px solid rgba(0, 229, 255, 0.34);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: var(--kk-muted);
+  flex-shrink: 0;
+}
+
+.kk-prompt-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.kk-prompt-label {
+  color: var(--kk-text);
+  text-transform: uppercase;
+}
+
+.kk-prompt-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(8, 22, 46, 0.9);
+  border: 1.5px solid rgba(0, 229, 255, 0.55);
+  color: var(--kk-cyan);
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.kk-prompt-badge.is-connected {
+  border-color: var(--kk-green);
+  color: #a8ffc5;
+  background: rgba(8, 38, 22, 0.9);
+}
+
+.kk-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(0, 229, 255, 0.6);
+  background: linear-gradient(180deg, rgba(24, 42, 86, 0.96), rgba(10, 18, 42, 0.98));
+  color: #f3f7ff;
+  font-family: var(--kk-font-mono);
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 2px 0 rgba(0, 0, 0, 0.6);
+  white-space: nowrap;
+}
+
+.kk-glyph--xbox {
+  border-color: #38ff7a;
+  background: linear-gradient(180deg, #1b5c30 0%, #0d321a 100%);
+  color: #c8ffda;
+}
+
+.kk-glyph--ps,
+.kk-glyph--playstation {
+  border-color: #63abff;
+  background: linear-gradient(180deg, #1e3b82 0%, #0e1d47 100%);
+  color: #dceeff;
+}
+
+.kk-glyph--nintendo {
+  border-color: #ff5c7c;
+  background: linear-gradient(180deg, #7d1d32 0%, #440d1a 100%);
+  color: #ffd9e1;
+}
+
+.kk-glyph--generic {
+  border-color: var(--kk-cyan);
+  background: linear-gradient(180deg, #124861 0%, #082334 100%);
+  color: #c2f8ff;
+}
+
+.kk-glyph--key,
+.kk-glyph--touch {
+  border-radius: 5px;
+  border-color: rgba(168, 188, 226, 0.65);
+  background: linear-gradient(180deg, #25345c 0%, #131c36 100%);
+  color: #f3f7ff;
+}
+
+/* ================= CONTROLLER HOT-PLUG TOAST ================= */
+
+.kk-controller-toast-host {
+  position: absolute;
+  top: max(14px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 50;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.kk-controller-toast {
+  position: absolute;
+  top: max(14px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translate(-50%, -18px) scale(0.95);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 50;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(460px, calc(100vw - 28px));
+  padding: 9px 16px;
+  border-radius: 999px;
+  background: rgba(8, 14, 34, 0.95);
+  border: 2px solid var(--kk-cyan);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.68), 0 0 20px rgba(0, 229, 255, 0.36);
+  color: var(--kk-text);
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.kk-controller-toast.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+}
+
+.kk-controller-toast-host .kk-controller-toast {
+  position: relative;
+  top: auto;
+  left: auto;
+  transform: translateY(-10px) scale(0.96);
+}
+
+.kk-controller-toast-host .kk-controller-toast.is-visible {
+  transform: translateY(0) scale(1);
+}
+
+.kk-controller-toast--xbox {
+  border-color: var(--kk-green);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.68), 0 0 20px rgba(56, 255, 122, 0.38);
+}
+
+.kk-controller-toast--ps,
+.kk-controller-toast--playstation {
+  border-color: #63abff;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.68), 0 0 20px rgba(99, 171, 255, 0.4);
+}
+
+.kk-controller-toast--nintendo {
+  border-color: #ff5c7c;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.68), 0 0 20px rgba(255, 92, 124, 0.4);
+}
+
+.kk-controller-toast--touch {
+  border-color: var(--kk-gold);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.68), 0 0 20px rgba(255, 212, 59, 0.38);
+}
+
+/* ================= LIVE CONTROLLER DIAGNOSTIC TESTER ================= */
+
+.kk-ctrl-tester {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(6, 10, 24, 0.84);
+  border: 1.5px solid rgba(0, 229, 255, 0.34);
+}
+
+.kk-ctrl-device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kk-ctrl-device-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: rgba(14, 22, 48, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.kk-ctrl-led {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(158, 176, 214, 0.35);
+  margin-right: 6px;
+  flex-shrink: 0;
+}
+
+.kk-ctrl-led.is-connected {
+  background: var(--kk-green);
+  box-shadow: 0 0 8px rgba(56, 255, 122, 0.85);
+}
+
+.kk-ctrl-tester-grid {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.kk-ctrl-stick-pad {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 50%, rgba(0, 229, 255, 0.14), rgba(4, 8, 20, 0.94));
+  border: 2px solid rgba(0, 229, 255, 0.5);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.kk-ctrl-stick-pad::before,
+.kk-ctrl-stick-pad::after {
+  content: '';
+  position: absolute;
+  background: rgba(0, 229, 255, 0.24);
+  pointer-events: none;
+}
+
+.kk-ctrl-stick-pad::before {
+  left: 50%;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  transform: translateX(-50%);
+}
+
+.kk-ctrl-stick-pad::after {
+  top: 50%;
+  left: 6px;
+  right: 6px;
+  height: 1px;
+  transform: translateY(-50%);
+}
+
+.kk-ctrl-stick-deadzone {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  border-radius: 50%;
+  border: 1px dashed rgba(255, 212, 59, 0.45);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.kk-ctrl-stick-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: var(--kk-gold);
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 10px rgba(255, 212, 59, 0.9);
+  will-change: transform;
+}
+
+.kk-ctrl-meters {
+  flex: 1;
+  min-width: 140px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kk-ctrl-meter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--kk-font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--kk-muted);
+}
+
+.kk-ctrl-meter-label {
+  width: 44px;
+  flex-shrink: 0;
+  text-transform: uppercase;
+}
+
+.kk-ctrl-meter-track {
+  position: relative;
+  flex: 1;
+  height: 8px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.kk-ctrl-meter-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--kk-cyan), var(--kk-gold));
+}
+
+.kk-ctrl-buttons-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.kk-ctrl-btn-chip {
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: rgba(16, 24, 52, 0.85);
+  border: 1px solid rgba(158, 176, 214, 0.3);
+  color: var(--kk-muted);
+  font-family: var(--kk-font-mono);
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.kk-ctrl-btn-chip.is-pressed {
+  border-color: var(--kk-gold);
+  background: rgba(255, 212, 59, 0.24);
+  color: var(--kk-gold);
+  box-shadow: 0 0 10px rgba(255, 212, 59, 0.45);
+}
+
+/* ================= ON-SCREEN TOUCH CONTROLS OVERLAY ================= */
+
+.kk-touch-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 16;
+  display: none;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.kk-touch-overlay.is-visible {
+  display: block;
+}
+
+/* Top-Center Compact Utility Bar (positioned right under Rear-View Mirror bezel!) */
+.kk-touch-topbar {
+  position: absolute;
+  top: calc(15.5% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  background: rgba(7, 11, 26, 0.78);
+  border: 1.5px solid rgba(0, 229, 255, 0.42);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.kk-touch-util-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(0, 229, 255, 0.35);
+  background: rgba(16, 26, 58, 0.88);
+  color: var(--kk-text);
+  font-family: var(--kk-font-ui);
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: none;
+  transition: transform 0.06s ease, border-color 0.1s ease, background 0.1s ease;
+}
+
+.kk-touch-util-btn:active,
+.kk-touch-util-btn.is-active {
+  border-color: var(--kk-gold);
+  background: rgba(76, 58, 14, 0.92);
+  color: var(--kk-gold);
+  transform: scale(0.95);
+}
+
+.kk-touch-util-icon {
+  font-size: 12px;
+  line-height: 1;
+}
+
+/* Left-Bottom Steering Zone */
+.kk-touch-left {
+  position: absolute;
+  left: max(18px, env(safe-area-inset-left));
+  bottom: max(18px, env(safe-area-inset-bottom));
+  pointer-events: none;
+  touch-action: none;
+}
+
+/* Virtual Analog Thumbstick */
+.kk-touch-stick-zone {
+  width: 188px;
+  height: 188px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  touch-action: none;
+  border-radius: 50%;
+}
+
+.kk-touch-stick-base {
+  position: relative;
+  width: 162px;
+  height: 162px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 50%, rgba(12, 24, 56, 0.72) 0%, rgba(6, 10, 24, 0.84) 72%, rgba(0, 229, 255, 0.14) 100%);
+  border: 2.5px solid rgba(0, 229, 255, 0.62);
+  box-shadow: 0 0 22px rgba(0, 229, 255, 0.24), inset 0 0 18px rgba(0, 0, 0, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  transition: border-color 0.1s ease, box-shadow 0.1s ease;
+}
+
+.kk-touch-stick-zone.is-active .kk-touch-stick-base {
+  border-color: var(--kk-gold);
+  box-shadow: 0 0 28px rgba(255, 212, 59, 0.42), inset 0 0 18px rgba(0, 229, 255, 0.18);
+}
+
+.kk-touch-stick-ring {
+  position: absolute;
+  inset: 14px;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(0, 229, 255, 0.34);
+}
+
+.kk-touch-stick-cross-h {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  top: 50%;
+  height: 1px;
+  background: rgba(0, 229, 255, 0.28);
+}
+
+.kk-touch-stick-cross-v {
+  position: absolute;
+  top: 26px;
+  bottom: 26px;
+  left: 50%;
+  width: 1px;
+  background: rgba(0, 229, 255, 0.2);
+}
+
+.kk-touch-stick-arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 13px;
+  font-weight: 900;
+  color: rgba(0, 229, 255, 0.62);
+}
+
+.kk-touch-stick-arrow--l { left: 10px; }
+.kk-touch-stick-arrow--r { right: 10px; }
+
+.kk-touch-stick-puck {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #7ff8ff 0%, #00b8e6 50%, #09355c 100%);
+  border: 3px solid #ffffff;
+  box-shadow: 0 0 18px rgba(0, 229, 255, 0.72), 0 4px 12px rgba(0, 0, 0, 0.65);
+  transform: translate3d(0px, 0px, 0px);
+  transition: transform 0.09s ease-out, background 0.1s ease, box-shadow 0.1s ease;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.kk-touch-stick-zone.is-active .kk-touch-stick-puck {
+  transition: none;
+  background: radial-gradient(circle at 35% 30%, #fff6a8 0%, #ffd43b 52%, #b85c00 100%);
+  box-shadow: 0 0 24px rgba(255, 212, 59, 0.9), 0 4px 12px rgba(0, 0, 0, 0.65);
+}
+
+/* Arcade Steer Pads (◀ / ▶) */
+.kk-touch-steer-pads {
+  display: none;
+  align-items: stretch;
+  gap: 12px;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.kk-touch-steer-pad {
+  width: 108px;
+  height: 112px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 18px;
+  border: 2.5px solid rgba(0, 229, 255, 0.64);
+  background: linear-gradient(180deg, rgba(16, 30, 68, 0.84) 0%, rgba(7, 12, 30, 0.9) 100%);
+  color: var(--kk-cyan);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  pointer-events: auto;
+  touch-action: none;
+  cursor: pointer;
+  transition: transform 0.06s ease, border-color 0.08s ease, background 0.08s ease, box-shadow 0.08s ease;
+}
+
+.kk-touch-steer-left {
+  border-top-left-radius: 26px;
+  border-bottom-left-radius: 26px;
+}
+
+.kk-touch-steer-right {
+  border-top-right-radius: 26px;
+  border-bottom-right-radius: 26px;
+}
+
+.kk-touch-steer-glyph {
+  font-size: 32px;
+  line-height: 1;
+  font-weight: 900;
+}
+
+.kk-touch-steer-sub {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  color: var(--kk-muted);
+}
+
+.kk-touch-steer-pad.is-active {
+  border-color: var(--kk-gold);
+  background: linear-gradient(180deg, rgba(78, 62, 14, 0.92) 0%, rgba(36, 26, 8, 0.94) 100%);
+  color: var(--kk-gold);
+  box-shadow: 0 0 24px rgba(255, 212, 59, 0.65), inset 0 0 14px rgba(255, 212, 59, 0.28);
+  transform: scale(0.95);
+}
+
+.kk-touch-steer-pad.is-active .kk-touch-steer-sub {
+  color: #fff3b0;
+}
+
+/* Right-Bottom Arcade Action Cluster */
+.kk-touch-right {
+  position: absolute;
+  right: max(18px, env(safe-area-inset-right));
+  bottom: max(18px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  pointer-events: none;
+  touch-action: none;
+}
+
+.kk-touch-action-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.kk-touch-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border-radius: 18px;
+  border: 2.5px solid rgba(0, 229, 255, 0.58);
+  background: linear-gradient(180deg, rgba(16, 28, 64, 0.84) 0%, rgba(7, 12, 28, 0.9) 100%);
+  color: var(--kk-text);
+  font-family: var(--kk-font-ui);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  pointer-events: auto;
+  touch-action: none;
+  cursor: pointer;
+  transition: transform 0.06s ease, border-color 0.08s ease, box-shadow 0.08s ease, background 0.08s ease;
+}
+
+.kk-touch-btn-label {
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.07em;
+  line-height: 1.05;
+}
+
+.kk-touch-btn-sub {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  color: var(--kk-muted);
+  line-height: 1.05;
+  max-width: 92%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kk-touch-btn.is-active {
+  transform: scale(0.93);
+}
+
+/* DRIFT / HOP Button */
+.kk-touch-btn--drift {
+  width: 86px;
+  height: 86px;
+  border-radius: 50%;
+  border-color: var(--kk-cyan);
+  background: radial-gradient(circle at 50% 35%, rgba(16, 62, 92, 0.88), rgba(6, 18, 38, 0.92));
+}
+
+.kk-touch-btn--drift.is-active {
+  border-color: #ffffff;
+  box-shadow: 0 0 24px rgba(0, 229, 255, 0.8);
+}
+
+.kk-touch-btn--drift.tier-1 {
+  border-color: #00f5ff;
+  background: radial-gradient(circle at 50% 35%, rgba(0, 168, 224, 0.92), rgba(6, 36, 68, 0.95));
+  box-shadow: 0 0 24px rgba(0, 229, 255, 0.85);
+}
+
+.kk-touch-btn--drift.tier-1 .kk-touch-btn-sub { color: #b8fbff; }
+
+.kk-touch-btn--drift.tier-2 {
+  border-color: #38ff7a;
+  background: radial-gradient(circle at 50% 35%, rgba(22, 168, 78, 0.92), rgba(8, 46, 22, 0.95));
+  box-shadow: 0 0 28px rgba(56, 255, 122, 0.9);
+}
+
+.kk-touch-btn--drift.tier-2 .kk-touch-btn-sub { color: #c7ffd9; }
+
+.kk-touch-btn--drift.tier-3 {
+  border-color: #ffe135;
+  background: radial-gradient(circle at 50% 35%, rgba(242, 152, 0, 0.95), rgba(84, 38, 4, 0.96));
+  box-shadow: 0 0 32px rgba(255, 212, 59, 0.96);
+}
+
+.kk-touch-btn--drift.tier-3 .kk-touch-btn-sub { color: #fff8ba; }
+
+/* ITEM Button */
+.kk-touch-btn--item {
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  border-color: rgba(255, 212, 59, 0.45);
+  background: radial-gradient(circle at 50% 35%, rgba(44, 34, 18, 0.82), rgba(14, 12, 24, 0.9));
+}
+
+.kk-touch-btn--item.has-item {
+  border-color: var(--kk-gold);
+  background: radial-gradient(circle at 50% 35%, rgba(168, 114, 12, 0.92), rgba(48, 28, 6, 0.95));
+  box-shadow: 0 0 24px rgba(255, 212, 59, 0.72);
+  animation: kk-item-ready-pulse 0.9s ease-in-out infinite alternate;
+}
+
+.kk-touch-btn--item.has-item .kk-touch-btn-sub {
+  color: #fff3a6;
+}
+
+.kk-touch-btn--item.is-active {
+  border-color: #ffffff;
+  box-shadow: 0 0 28px rgba(255, 212, 59, 0.95);
+}
+
+@keyframes kk-item-ready-pulse {
+  0% { box-shadow: 0 0 14px rgba(255, 212, 59, 0.55); }
+  100% { box-shadow: 0 0 28px rgba(255, 212, 59, 0.95), inset 0 0 14px rgba(255, 212, 59, 0.3); }
+}
+
+/* Compact Secondary REAR Pill */
+.kk-touch-btn--rear {
+  width: 56px;
+  height: 54px;
+  border-radius: 14px;
+  border-color: rgba(255, 140, 36, 0.6);
+  background: linear-gradient(180deg, rgba(58, 30, 12, 0.84), rgba(22, 12, 8, 0.9));
+}
+
+.kk-touch-btn--rear .kk-touch-btn-label {
+  font-size: 11px;
+  color: #ffc285;
+}
+
+.kk-touch-btn--rear.is-active {
+  border-color: var(--kk-orange);
+  background: linear-gradient(180deg, rgba(168, 76, 12, 0.94), rgba(74, 28, 6, 0.96));
+  box-shadow: 0 0 20px rgba(255, 140, 36, 0.8);
+}
+
+/* GAS & BRAKE Pedals */
+.kk-touch-btn--gas {
+  width: 116px;
+  height: 88px;
+  border-radius: 20px;
+  border-color: var(--kk-green);
+  background: linear-gradient(180deg, rgba(16, 108, 52, 0.88) 0%, rgba(6, 42, 20, 0.94) 100%);
+}
+
+.kk-touch-btn--gas .kk-touch-btn-label {
+  font-size: 16px;
+  color: #c8ffda;
+}
+
+.kk-touch-btn--gas.is-active {
+  border-color: #ffffff;
+  background: linear-gradient(180deg, rgba(32, 184, 90, 0.96) 0%, rgba(12, 86, 40, 0.96) 100%);
+  box-shadow: 0 0 26px rgba(56, 255, 122, 0.88);
+}
+
+.kk-touch-btn--gas.is-auto {
+  border-style: dashed;
+  box-shadow: 0 0 16px rgba(56, 255, 122, 0.42), inset 0 0 12px rgba(56, 255, 122, 0.18);
+}
+
+.kk-touch-auto-tag {
+  display: none;
+  position: absolute;
+  top: 5px;
+  right: 7px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--kk-green);
+  color: #041d0d;
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+}
+
+.kk-touch-btn--brake {
+  width: 84px;
+  height: 76px;
+  border-radius: 18px;
+  border-color: rgba(255, 59, 92, 0.78);
+  background: linear-gradient(180deg, rgba(118, 18, 42, 0.86) 0%, rgba(48, 8, 18, 0.92) 100%);
+}
+
+.kk-touch-btn--brake .kk-touch-btn-label {
+  font-size: 12px;
+  color: #ffc2ce;
+}
+
+.kk-touch-btn--brake.is-active {
+  border-color: #ffffff;
+  background: linear-gradient(180deg, rgba(204, 32, 68, 0.96) 0%, rgba(96, 12, 32, 0.96) 100%);
+  box-shadow: 0 0 24px rgba(255, 59, 92, 0.85);
+}
+
+/* ================= SUBTLE TOUCHPAD STEER ARC INDICATOR ================= */
+
+.kk-touchpad-arc {
+  position: absolute;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%) translateY(8px);
+  width: 172px;
+  padding: 5px 10px 7px;
+  border-radius: 999px;
+  background: rgba(6, 10, 26, 0.84);
+  border: 1.5px solid rgba(0, 229, 255, 0.48);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5), 0 0 14px rgba(0, 229, 255, 0.25);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 15;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+@media (min-width: 820px) and (min-height: 500px) {
+  .kk-ui-root:not(.kk-has-touch-controls) .kk-touchpad-arc {
+    bottom: 48px;
+  }
+}
+
+.kk-touchpad-arc.is-active {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.kk-touchpad-arc-label {
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  color: var(--kk-cyan);
+  line-height: 1;
+}
+
+.kk-touchpad-arc-track {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: visible;
+}
+
+.kk-touchpad-arc-center {
+  position: absolute;
+  left: 50%;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  transform: translateX(-50%);
+  background: rgba(255, 255, 255, 0.5);
+  border-radius: 1px;
+}
+
+.kk-touchpad-arc-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--kk-cyan), var(--kk-gold));
+  box-shadow: 0 0 10px rgba(0, 229, 255, 0.8);
+}
+
+.kk-touchpad-arc-needle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--kk-gold);
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 10px rgba(255, 212, 59, 0.9);
+  transform: translate(-50%, -50%);
+}
+
+/* ================= HUD CLEARANCE WHEN TOUCH OVERLAY IS ACTIVE ================= */
+
+.kk-has-touch-controls .kk-minimap-box:not(.is-split) {
+  top: 132px;
+  left: max(14px, env(safe-area-inset-left));
+  bottom: auto;
+  width: 122px;
+  height: 122px;
+}
+
+.kk-has-touch-controls .kk-hud-grid.players-1 .kk-hud-br {
+  top: 130px;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: auto;
+  transform: scale(0.86);
+  transform-origin: top right;
+}
+
+.kk-has-touch-controls .kk-hud-grid.players-1 .kk-hud-tc {
+  top: calc(15.5% + 52px);
+}
+
+/* ================= RESPONSIVE: TABLET & TESLA WIDE TOUCHSCREEN ================= */
+
+@media (pointer: coarse) and (min-width: 900px), (min-width: 1280px) and (min-height: 760px) {
+  .kk-touch-stick-zone {
+    width: 204px;
+    height: 204px;
+  }
+  .kk-touch-stick-base {
+    width: 176px;
+    height: 176px;
+  }
+  .kk-touch-stick-puck {
+    width: 68px;
+    height: 68px;
+  }
+  .kk-touch-steer-pad {
+    width: 118px;
+    height: 116px;
+  }
+  .kk-touch-btn--drift {
+    width: 92px;
+    height: 92px;
+  }
+  .kk-touch-btn--item {
+    width: 82px;
+    height: 82px;
+  }
+  .kk-touch-btn--gas {
+    width: 124px;
+    height: 92px;
+  }
+  .kk-touch-btn--brake {
+    width: 90px;
+    height: 80px;
+  }
+}
+
+@media (pointer: coarse) {
+  .kk-btn {
+    min-height: 44px;
+  }
+  .kk-btn-sm {
+    min-height: 36px;
+  }
+  .kk-select {
+    min-height: 38px;
+    font-size: 12px;
+  }
+  .kk-opt-row {
+    min-height: 40px;
+  }
+}
+
+/* ================= RESPONSIVE: PHONE PORTRAIT (max-width: 640px) ================= */
+
+@media (max-width: 640px) {
+  .kk-title-layout {
+    padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+    overflow-y: auto;
+    touch-action: pan-y;
+    gap: 12px;
+  }
+
+  .kk-title-top {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .kk-logo-title {
+    font-size: clamp(32px, 10vw, 48px);
+  }
+
+  .kk-title-center {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 6px 0;
+  }
+
+  .kk-title-nav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    gap: 8px;
+  }
+
+  .kk-title-nav .kk-btn {
+    padding: 11px 10px;
+    font-size: 11px;
+    min-height: 44px;
+  }
+
+  .kk-screen-shell {
+    padding: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    gap: 8px;
+  }
+
+  .kk-screen-header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .kk-screen-footer {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .kk-char-layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+    overflow-y: auto;
+    touch-action: pan-y;
+  }
+
+  .kk-char-grid {
+    grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+    max-height: 44vh;
+  }
+
+  .kk-cards-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .kk-keybind-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .kk-opt-row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .kk-range {
+    width: 132px;
+  }
+
+  .kk-prompt-bar {
+    padding: 6px 10px;
+    gap: 6px 10px;
+    font-size: 10px;
+  }
+
+  /* Compact Racing HUD on Phone Portrait */
+  .kk-hud-grid.players-1 .kk-hud-tl {
+    top: max(8px, env(safe-area-inset-top));
+    left: 8px;
+    transform: scale(0.7);
+    transform-origin: top left;
+  }
+
+  .kk-hud-grid.players-1 .kk-hud-tr {
+    top: max(8px, env(safe-area-inset-top));
+    right: 8px;
+    transform: scale(0.7);
+    transform-origin: top right;
+  }
+
+  .kk-has-touch-controls .kk-minimap-box:not(.is-split) {
+    top: 94px;
+    left: 8px;
+    bottom: auto;
+    width: 80px;
+    height: 80px;
+  }
+
+  .kk-has-touch-controls .kk-hud-grid.players-1 .kk-hud-br {
+    top: auto;
+    bottom: calc(184px + env(safe-area-inset-bottom));
+    right: 8px;
+    transform: scale(0.76);
+    transform-origin: bottom right;
+  }
+
+  .kk-has-touch-controls .kk-hud-grid.players-1 .kk-hud-tc {
+    top: calc(15.5% + 48px);
+    transform: translateX(-50%) scale(0.84);
+    transform-origin: top center;
+  }
+
+  /* Compact Portrait Touch Controls (zero collision even at 375px wide!) */
+  .kk-touch-topbar {
+    top: calc(15.5% + 6px);
+    gap: 4px;
+    padding: 3px 5px;
+  }
+
+  .kk-touch-util-btn {
+    min-height: 28px;
+    padding: 3px 8px;
+    font-size: 9px;
+  }
+
+  .kk-touch-left {
+    left: max(10px, env(safe-area-inset-left));
+    bottom: max(14px, env(safe-area-inset-bottom));
+  }
+
+  .kk-touch-stick-zone {
+    width: 144px;
+    height: 144px;
+  }
+
+  .kk-touch-stick-base {
+    width: 128px;
+    height: 128px;
+  }
+
+  .kk-touch-stick-puck {
+    width: 50px;
+    height: 50px;
+  }
+
+  .kk-touch-steer-pads {
+    gap: 6px;
+  }
+
+  .kk-touch-steer-pad {
+    width: 72px;
+    height: 88px;
+    border-radius: 14px;
+  }
+
+  .kk-touch-steer-glyph {
+    font-size: 24px;
+  }
+
+  .kk-touch-right {
+    right: max(10px, env(safe-area-inset-right));
+    bottom: max(14px, env(safe-area-inset-bottom));
+    gap: 8px;
+  }
+
+  .kk-touch-action-row {
+    gap: 6px;
+  }
+
+  .kk-touch-btn--drift {
+    width: 68px;
+    height: 68px;
+  }
+
+  .kk-touch-btn--item {
+    width: 62px;
+    height: 62px;
+  }
+
+  .kk-touch-btn--rear {
+    width: 46px;
+    height: 44px;
+    border-radius: 11px;
+  }
+
+  .kk-touch-btn--gas {
+    width: 96px;
+    height: 76px;
+    border-radius: 16px;
+  }
+
+  .kk-touch-btn--brake {
+    width: 72px;
+    height: 68px;
+    border-radius: 15px;
+  }
+
+  .kk-touch-btn-label {
+    font-size: 11px;
+  }
+
+  .kk-touch-btn--gas .kk-touch-btn-label {
+    font-size: 14px;
+  }
+
+  .kk-touch-btn-sub {
+    font-size: 9px;
+  }
+}
+
+/* ================= RESPONSIVE: PHONE LANDSCAPE (max-height: 500px) ================= */
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .kk-title-layout {
+    padding: 8px max(16px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left));
+    overflow-y: auto;
+    touch-action: pan-y;
+    gap: 6px;
+  }
+
+  .kk-logo-title {
+    font-size: clamp(26px, 5vw, 40px);
+  }
+
+  .kk-logo-sub {
+    font-size: 11px;
+  }
+
+  .kk-title-center {
+    padding: 4px 0;
+  }
+
+  .kk-title-nav {
+    grid-template-columns: repeat(3, minmax(145px, 1fr));
+    gap: 6px;
+  }
+
+  .kk-title-nav .kk-btn {
+    padding: 8px 10px;
+    font-size: 11px;
+    min-height: 38px;
+  }
+
+  .kk-pack-bar {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  .kk-screen-shell {
+    padding: 8px max(14px, env(safe-area-inset-right)) 8px max(14px, env(safe-area-inset-left));
+    gap: 6px;
+  }
+
+  .kk-screen-title {
+    font-size: 20px;
+  }
+
+  .kk-char-layout {
+    grid-template-columns: 1fr 220px;
+    gap: 10px;
+  }
+
+  .kk-char-showcase canvas {
+    width: 72px;
+    height: 72px;
+  }
+
+  .kk-prompt-bar {
+    padding: 4px 10px;
+    gap: 6px 10px;
+    font-size: 10px;
+  }
+
+  /* Compact Landscape Racing HUD (Zero Overlap at 844x390 & 667x375!) */
+  .kk-hud-grid.players-1 .kk-hud-tl {
+    top: 6px;
+    left: max(10px, env(safe-area-inset-left));
+    transform: scale(0.68);
+    transform-origin: top left;
+  }
+
+  .kk-hud-grid.players-1 .kk-hud-tr {
+    top: 6px;
+    right: max(10px, env(safe-area-inset-right));
+    transform: scale(0.7);
+    transform-origin: top right;
+  }
+
+  .kk-has-touch-controls .kk-minimap-box:not(.is-split) {
+    top: 88px;
+    left: max(10px, env(safe-area-inset-left));
+    bottom: auto;
+    width: 82px;
+    height: 82px;
+  }
+
+  .kk-has-touch-controls .kk-hud-grid.players-1 .kk-hud-br {
+    top: 88px;
+    right: max(10px, env(safe-area-inset-right));
+    bottom: auto;
+    transform: scale(0.66);
+    transform-origin: top right;
+  }
+
+  .kk-has-touch-controls .kk-hud-grid.players-1 .kk-hud-tc {
+    top: calc(15.5% + 38px);
+    transform: translateX(-50%) scale(0.78);
+    transform-origin: top center;
+  }
+
+  /* Compact Landscape Touch Controls */
+  .kk-touch-topbar {
+    top: calc(15.5% + 4px);
+    gap: 4px;
+    padding: 2px 5px;
+  }
+
+  .kk-touch-util-btn {
+    min-height: 26px;
+    padding: 2px 8px;
+    font-size: 9px;
+  }
+
+  .kk-touch-left {
+    left: max(12px, env(safe-area-inset-left));
+    bottom: max(10px, env(safe-area-inset-bottom));
+  }
+
+  .kk-touch-stick-zone {
+    width: 138px;
+    height: 138px;
+  }
+
+  .kk-touch-stick-base {
+    width: 122px;
+    height: 122px;
+  }
+
+  .kk-touch-stick-puck {
+    width: 48px;
+    height: 48px;
+  }
+
+  .kk-touch-steer-pads {
+    gap: 8px;
+  }
+
+  .kk-touch-steer-pad {
+    width: 84px;
+    height: 84px;
+    border-radius: 14px;
+  }
+
+  .kk-touch-steer-glyph {
+    font-size: 24px;
+  }
+
+  .kk-touch-right {
+    right: max(12px, env(safe-area-inset-right));
+    bottom: max(10px, env(safe-area-inset-bottom));
+    gap: 6px;
+  }
+
+  .kk-touch-action-row {
+    gap: 7px;
+  }
+
+  .kk-touch-btn--drift {
+    width: 62px;
+    height: 62px;
+  }
+
+  .kk-touch-btn--item {
+    width: 58px;
+    height: 58px;
+  }
+
+  .kk-touch-btn--rear {
+    width: 46px;
+    height: 44px;
+    border-radius: 11px;
+  }
+
+  .kk-touch-btn--gas {
+    width: 92px;
+    height: 68px;
+    border-radius: 15px;
+  }
+
+  .kk-touch-btn--brake {
+    width: 68px;
+    height: 60px;
+    border-radius: 14px;
+  }
+
+  .kk-touch-btn-label {
+    font-size: 11px;
+  }
+
+  .kk-touch-btn--gas .kk-touch-btn-label {
+    font-size: 13px;
+  }
+
+  .kk-touch-btn-sub {
+    font-size: 8px;
+  }
+
+  .kk-touchpad-arc {
+    bottom: 8px;
+    width: 144px;
+    padding: 4px 8px 5px;
   }
 }
 `;

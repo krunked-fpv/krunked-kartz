@@ -1,16 +1,41 @@
 // ============================================================================
-// KRUNKED KARTZ — INPUT MANAGER
+// KRUNKED KARTZ — UNIVERSAL INPUT MANAGER
 // Rebindable P1 Keyboard + 1P Ergonomic Aliases + Local 2P-4P Keyboard
-// + Full Standard Gamepad API (Players 1-4) + One-Shot Edge Actions.
+// + Universal Gamepad API (Xbox / PlayStation / Nintendo / Generic / Tesla HID)
+// + Laptop Touchpad & Pointer-Drag Steering + Virtual Touch Overlay Merge
+// + Menu Navigation Repeater + Auto-Accelerate + SimEvent Haptics.
 // ============================================================================
 
 import {
+  DEFAULT_CONTROLLER_SETTINGS,
   DEFAULT_KEY_BINDINGS,
   MAX_LOCAL_PLAYERS,
+  SIM_DT,
   createEmptyInput,
+  type ActiveInputDevice,
+  type ControllerSettings,
+  type GamepadGlyphFamily,
+  type InputDeviceStatus,
   type InputFrame,
   type KeyBindings,
+  type MenuNavAction,
+  type SimEvent,
+  type TouchInputSnapshot,
 } from '../contracts/index.js';
+import {
+  GamepadCalibrationCache,
+  GamepadMenuNavState,
+  buildConnectedControllerInfos,
+  compactConnectedGamepads,
+  detectActiveGamepad,
+  detectGamepadFamily,
+  formatFriendlyGamepadName,
+  mapGamepadToInputFrame,
+  normalizeGamepad,
+  triggerGamepadRumble,
+  type GamepadLike,
+} from './gamepadMapper.js';
+import { TouchpadDriver } from './touchpadDriver.js';
 
 export interface EdgeActions {
   pause: boolean;
@@ -27,6 +52,13 @@ interface PlayerKeyMap {
   useItem: readonly string[];
   aimBackward: readonly string[];
   lookBack: readonly string[];
+}
+
+interface KnownControllerRecord {
+  id: string;
+  label: string;
+  family: GamepadGlyphFamily;
+  slot: number;
 }
 
 const P2_KEYMAP: PlayerKeyMap = {
@@ -71,7 +103,42 @@ const GAME_PREVENT_CODES = new Set<string>([
   'Tab',
 ]);
 
-const STICK_DEADZONE = 0.18;
+const EMPTY_TOUCH_SNAPSHOT: TouchInputSnapshot = {
+  steer: 0,
+  throttle: 0,
+  brake: 0,
+  hopDrift: false,
+  useItemHeld: false,
+  aimBackward: false,
+  lookBack: false,
+};
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function detectTouchCapability(): boolean {
+  if (typeof navigator !== 'undefined' && typeof navigator.maxTouchPoints === 'number') {
+    if (navigator.maxTouchPoints > 0) return true;
+  }
+  if (typeof window !== 'undefined') {
+    if (typeof window.matchMedia === 'function') {
+      try {
+        if (window.matchMedia('(pointer: coarse)').matches) return true;
+      } catch {
+        // Ignore matchMedia errors in headless environments
+      }
+    }
+    if ('ontouchstart' in window) return true;
+  }
+  return false;
+}
+
+function detectTeslaBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = typeof navigator.userAgent === 'string' ? navigator.userAgent : '';
+  return /\bTesla\b|QtCarBrowser/i.test(ua);
+}
 
 export function formatKeyCodeLabel(code: string): string {
   if (code.startsWith('Key')) return code.slice(3);
@@ -117,13 +184,33 @@ export function formatKeyCodeLabel(code: string): string {
 
 export class InputManager {
   private bindings: KeyBindings;
+  private controllerSettings: ControllerSettings;
   private readonly keysDown = new Set<string>();
-  private mouseLeftDown = false;
-  private mouseRightDown = false;
 
   private captureMode = false;
   private racingMode = false;
+  private countdownActive = false;
   private keyCaptureCallback: ((code: string) => void) | null = null;
+
+  // Device capability & live status
+  private isTouchCapable: boolean;
+  private readonly isTeslaBrowser: boolean;
+  private activeDevice: ActiveInputDevice;
+  private activeGlyphFamily: GamepadGlyphFamily = 'xbox';
+  private touchOverlayActive = false;
+  private pendingAudioUnlock = false;
+
+  // Virtual touch state (Player 1)
+  private touchState: TouchInputSnapshot = { ...EMPTY_TOUCH_SNAPSHOT };
+
+  // Universal gamepad calibration, menu nav & hot-plug registry
+  private readonly calibration = new GamepadCalibrationCache();
+  private readonly menuNav = new GamepadMenuNavState();
+  private readonly knownControllers = new Map<number, KnownControllerRecord>();
+  private readonly toastListeners = new Set<(message: string, family: GamepadGlyphFamily) => void>();
+
+  // Laptop trackpad & pointer-drag steering driver
+  private readonly touchpad: TouchpadDriver;
 
   // Edge latches consumed once per simulation/frame cycle
   private pendingPause = false;
@@ -134,35 +221,141 @@ export class InputManager {
   private readonly prevUseItemHeld: boolean[] = [false, false, false, false];
   private readonly pendingUseItemTap: boolean[] = [false, false, false, false];
   private readonly pendingHopTap: boolean[] = [false, false, false, false];
+  private readonly pendingPadUseItemTap: boolean[] = [false, false, false, false];
+  private readonly pendingPadHopTap: boolean[] = [false, false, false, false];
+  private readonly prevGamepadHopHeld: boolean[] = [false, false, false, false];
+  private readonly prevGamepadItemHeld: boolean[] = [false, false, false, false];
   private readonly prevGamepadPause: boolean[] = [false, false, false, false];
   private readonly prevGamepadCam: boolean[] = [false, false, false, false];
 
+  // Haptics throttle
+  private lastRumbleAtMs = 0;
+  private lastRumbleStrength = 0;
+
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onKeyUpBound: (e: KeyboardEvent) => void;
+  private readonly onWheelBound: (e: WheelEvent) => void;
+  private readonly onPointerDownBound: (e: PointerEvent) => void;
+  private readonly onPointerMoveBound: (e: PointerEvent) => void;
+  private readonly onPointerUpBound: (e: PointerEvent) => void;
   private readonly onMouseDownBound: (e: MouseEvent) => void;
   private readonly onMouseUpBound: (e: MouseEvent) => void;
   private readonly onContextMenuBound: (e: MouseEvent) => void;
   private readonly onBlurBound: () => void;
+  private readonly onGamepadConnectedBound: (e: Event) => void;
+  private readonly onGamepadDisconnectedBound: (e: Event) => void;
+  private readonly usesPointerEvents: boolean;
 
-  constructor(initialBindings: KeyBindings = DEFAULT_KEY_BINDINGS) {
+  constructor(
+    initialBindings: KeyBindings = DEFAULT_KEY_BINDINGS,
+    initialControllerSettings: ControllerSettings = DEFAULT_CONTROLLER_SETTINGS
+  ) {
     this.bindings = { ...initialBindings };
+    this.controllerSettings = { ...DEFAULT_CONTROLLER_SETTINGS, ...initialControllerSettings };
+    this.isTouchCapable = detectTouchCapability();
+    this.isTeslaBrowser = detectTeslaBrowser();
+    this.activeDevice = this.isTouchCapable || this.isTeslaBrowser ? 'touch' : 'keyboard';
+
+    this.touchpad = new TouchpadDriver(
+      this.controllerSettings.touchpadSteer,
+      this.controllerSettings.steeringSensitivity,
+      {
+        onQuickLeftTap: () => {
+          this.pendingUseItemTap[0] = true;
+          this.pendingAudioUnlock = true;
+        },
+        onRightHopPress: () => {
+          this.pendingHopTap[0] = true;
+          this.pendingAudioUnlock = true;
+        },
+        onTouchpadActivity: () => {
+          this.activeDevice = 'touchpad';
+          this.pendingAudioUnlock = true;
+        },
+      }
+    );
 
     this.onKeyDownBound = (e) => this.handleKeyDown(e);
     this.onKeyUpBound = (e) => this.handleKeyUp(e);
-    this.onMouseDownBound = (e) => this.handleMouseDown(e);
-    this.onMouseUpBound = (e) => this.handleMouseUp(e);
+    this.onWheelBound = (e) => {
+      if (!this.captureMode) {
+        this.touchpad.handleWheel(e);
+      }
+    };
+    this.onPointerDownBound = (e) => {
+      if (!this.captureMode) {
+        this.touchpad.handlePointerDown(e);
+      }
+    };
+    this.onPointerMoveBound = (e) => {
+      if (!this.captureMode) {
+        this.touchpad.handlePointerMove(e);
+      }
+    };
+    this.onPointerUpBound = (e) => {
+      this.touchpad.handlePointerUp(e);
+    };
+    this.onMouseDownBound = (e) => {
+      if (!this.captureMode) {
+        this.touchpad.handlePointerDown(e);
+      }
+    };
+    this.onMouseUpBound = (e) => {
+      this.touchpad.handlePointerUp(e);
+    };
     this.onContextMenuBound = (e) => {
       if (this.racingMode) e.preventDefault();
     };
     this.onBlurBound = () => this.clearAllHeld();
+    this.onGamepadConnectedBound = (e) => {
+      const gp = (e as GamepadEvent).gamepad as GamepadLike | undefined;
+      if (gp) {
+        this.registerConnectedGamepad(gp);
+      }
+    };
+    this.onGamepadDisconnectedBound = (e) => {
+      const gp = (e as GamepadEvent).gamepad as GamepadLike | undefined;
+      if (gp) {
+        this.unregisterDisconnectedGamepad(gp.index, gp.id);
+      }
+    };
+
+    this.usesPointerEvents = typeof window !== 'undefined' && 'PointerEvent' in window;
 
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this.onKeyDownBound, { passive: false });
       window.addEventListener('keyup', this.onKeyUpBound);
-      window.addEventListener('mousedown', this.onMouseDownBound);
-      window.addEventListener('mouseup', this.onMouseUpBound);
+      window.addEventListener('wheel', this.onWheelBound, { passive: false });
+      if (this.usesPointerEvents) {
+        window.addEventListener('pointerdown', this.onPointerDownBound);
+        window.addEventListener('pointermove', this.onPointerMoveBound, { passive: false });
+        window.addEventListener('pointerup', this.onPointerUpBound);
+        window.addEventListener('pointercancel', this.onPointerUpBound);
+      } else {
+        window.addEventListener('mousedown', this.onMouseDownBound);
+        window.addEventListener('mouseup', this.onMouseUpBound);
+      }
       window.addEventListener('contextmenu', this.onContextMenuBound);
       window.addEventListener('blur', this.onBlurBound);
+      window.addEventListener('gamepadconnected', this.onGamepadConnectedBound);
+      window.addEventListener('gamepaddisconnected', this.onGamepadDisconnectedBound);
+    }
+
+    // Seed any already-connected gamepads silently on boot
+    const initialPads = this.getConnectedGamepads();
+    for (let slot = 0; slot < initialPads.length; slot++) {
+      const pad = initialPads[slot];
+      const family = detectGamepadFamily(pad.id);
+      this.calibration.observe(pad);
+      this.knownControllers.set(pad.index, {
+        id: pad.id,
+        label: formatFriendlyGamepadName(pad.id, family),
+        family,
+        slot,
+      });
+      if (slot === 0) {
+        this.activeGlyphFamily = family;
+      }
     }
   }
 
@@ -174,12 +367,87 @@ export class InputManager {
     return { ...this.bindings };
   }
 
+  setControllerSettings(settings: ControllerSettings): void {
+    this.controllerSettings = { ...DEFAULT_CONTROLLER_SETTINGS, ...settings };
+    this.touchpad.setMode(this.controllerSettings.touchpadSteer);
+    this.touchpad.setSensitivity(this.controllerSettings.steeringSensitivity);
+  }
+
+  getControllerSettings(): ControllerSettings {
+    return { ...this.controllerSettings };
+  }
+
   setRacingMode(isRacing: boolean): void {
+    const wasRacing = this.racingMode;
     this.racingMode = isRacing;
+    this.touchpad.setRacingMode(isRacing);
+
     if (!isRacing) {
-      this.mouseLeftDown = false;
-      this.mouseRightDown = false;
+      this.countdownActive = false;
+      this.touchState = { ...EMPTY_TOUCH_SNAPSHOT };
+      if (wasRacing) {
+        // Prime menuNav latches with currently held buttons so Start/B/A used during
+        // racing doesn't immediately trigger a menu click on the first pause frame!
+        const pads = this.getConnectedGamepads();
+        this.menuNav.syncHeldFromPads(pads, this.calibration, this.controllerSettings.stickDeadzone);
+      }
+    } else {
+      this.menuNav.reset();
     }
+  }
+
+  setCountdownActive(active: boolean): void {
+    this.countdownActive = active;
+  }
+
+  setTouchInputState(snapshot: TouchInputSnapshot): void {
+    this.touchState = {
+      steer: clamp(Number.isFinite(snapshot.steer) ? snapshot.steer : 0, -1, 1),
+      throttle: clamp(Number.isFinite(snapshot.throttle) ? snapshot.throttle : 0, 0, 1),
+      brake: clamp(Number.isFinite(snapshot.brake) ? snapshot.brake : 0, 0, 1),
+      hopDrift: Boolean(snapshot.hopDrift),
+      useItemHeld: Boolean(snapshot.useItemHeld),
+      aimBackward: Boolean(snapshot.aimBackward),
+      lookBack: Boolean(snapshot.lookBack),
+    };
+    if (
+      Math.abs(this.touchState.steer) > 0.05 ||
+      this.touchState.throttle > 0.05 ||
+      this.touchState.brake > 0.05 ||
+      this.touchState.hopDrift ||
+      this.touchState.useItemHeld ||
+      this.touchState.aimBackward ||
+      this.touchState.lookBack
+    ) {
+      this.notifyTouchActivity();
+    }
+  }
+
+  triggerTouchUseItemTap(): void {
+    this.pendingUseItemTap[0] = true;
+    this.notifyTouchActivity();
+  }
+
+  triggerTouchHopTap(): void {
+    this.pendingHopTap[0] = true;
+    this.notifyTouchActivity();
+  }
+
+  notifyTouchActivity(): void {
+    this.isTouchCapable = true;
+    this.activeDevice = 'touch';
+    this.pendingAudioUnlock = true;
+  }
+
+  setTouchOverlayActive(active: boolean): void {
+    this.touchOverlayActive = Boolean(active);
+  }
+
+  onControllerToast(cb: (message: string, family: GamepadGlyphFamily) => void): () => void {
+    this.toastListeners.add(cb);
+    return () => {
+      this.toastListeners.delete(cb);
+    };
   }
 
   startKeyCapture(callback: (code: string) => void): void {
@@ -195,12 +463,88 @@ export class InputManager {
 
   clearAllHeld(): void {
     this.keysDown.clear();
-    this.mouseLeftDown = false;
-    this.mouseRightDown = false;
+    this.touchpad.reset();
+    this.touchState = { ...EMPTY_TOUCH_SNAPSHOT };
+  }
+
+  consumeAudioUnlockActivity(): boolean {
+    const pads = this.getConnectedGamepads();
+    this.syncConnectedControllers(pads);
+    const activePad = detectActiveGamepad(
+      pads,
+      this.calibration,
+      this.controllerSettings.stickDeadzone
+    );
+    if (activePad) {
+      this.activeDevice = 'gamepad';
+      this.activeGlyphFamily = detectGamepadFamily(activePad.id);
+      this.pendingAudioUnlock = true;
+    }
+
+    const hadActivity = this.pendingAudioUnlock;
+    this.pendingAudioUnlock = false;
+    return hadActivity;
+  }
+
+  consumeMenuNavActions(nowMs: number = Date.now()): MenuNavAction[] {
+    if (this.captureMode) return [];
+    const pads = this.getConnectedGamepads();
+    this.syncConnectedControllers(pads);
+    const actions = this.menuNav.poll(
+      pads,
+      nowMs,
+      this.calibration,
+      this.controllerSettings.stickDeadzone
+    );
+    if (actions.length > 0) {
+      const activePad =
+        detectActiveGamepad(pads, this.calibration, this.controllerSettings.stickDeadzone) ??
+        pads[0];
+      this.activeDevice = 'gamepad';
+      if (activePad) {
+        this.activeGlyphFamily = detectGamepadFamily(activePad.id);
+      }
+      this.pendingAudioUnlock = true;
+    }
+    return actions;
+  }
+
+  getInputStatus(): InputDeviceStatus {
+    const pads = this.getConnectedGamepads();
+    this.syncConnectedControllers(pads);
+    const connectedControllers = buildConnectedControllerInfos(pads, this.calibration);
+
+    const activePad = detectActiveGamepad(
+      pads,
+      this.calibration,
+      this.controllerSettings.stickDeadzone
+    );
+    if (activePad) {
+      this.activeDevice = 'gamepad';
+      this.activeGlyphFamily = detectGamepadFamily(activePad.id);
+    } else if (connectedControllers.length > 0 && this.activeDevice === 'gamepad') {
+      this.activeGlyphFamily = connectedControllers[0].family;
+    }
+
+    return {
+      activeDevice: this.activeDevice,
+      activeGlyphFamily: this.activeGlyphFamily,
+      isTouchCapable: this.isTouchCapable,
+      isTeslaBrowser: this.isTeslaBrowser,
+      connectedControllers,
+      touchOverlayActive: this.touchOverlayActive,
+      touchpadSteerValue: this.touchpad.getSteer(),
+    };
   }
 
   consumeEdgeActions(): EdgeActions {
-    this.pollGamepadMetaEdges();
+    const pads = this.getConnectedGamepads();
+    this.syncConnectedControllers(pads);
+    this.pollGamepadMetaEdges(pads);
+    if (this.racingMode && !this.captureMode) {
+      this.captureGamepadSubTickTaps(pads);
+    }
+
     const out: EdgeActions = {
       pause: this.pendingPause,
       cameraToggle: this.pendingCameraToggle,
@@ -216,32 +560,99 @@ export class InputManager {
    * Polls live InputFrames for local human players (1..4).
    * Call once per fixed 60 Hz sim tick.
    */
-  pollInputs(humanCount: number): InputFrame[] {
+  pollInputs(humanCount: number, isCountdown?: boolean): InputFrame[] {
     const count = Math.max(0, Math.min(MAX_LOCAL_PLAYERS, humanCount));
     const frames: InputFrame[] = new Array(count);
     const pads = this.getConnectedGamepads();
+    this.syncConnectedControllers(pads);
+
+    // Advance touchpad spring-return cleanly at fixed 60 Hz cadence
+    this.touchpad.update(SIM_DT);
+
+    const activePad = detectActiveGamepad(
+      pads,
+      this.calibration,
+      this.controllerSettings.stickDeadzone
+    );
+    if (activePad) {
+      this.activeDevice = 'gamepad';
+      this.activeGlyphFamily = detectGamepadFamily(activePad.id);
+      this.pendingAudioUnlock = true;
+    }
+
+    const effectiveCountdown = isCountdown ?? this.countdownActive;
 
     for (let p = 0; p < count; p++) {
       if (this.captureMode) {
         frames[p] = createEmptyInput();
         this.prevUseItemHeld[p] = false;
+        this.prevGamepadHopHeld[p] = false;
+        this.prevGamepadItemHeld[p] = false;
         continue;
       }
 
       const kb = this.pollKeyboardForPlayer(p, count);
       const pad = count === 1 ? this.pollAnyGamepad(pads) : this.pollGamepad(pads[p] ?? null);
 
-      const steer = Math.max(-1, Math.min(1, kb.steer + pad.steer));
-      const throttle = Math.max(kb.throttle, pad.throttle);
-      const brake = Math.max(kb.brake, pad.brake);
-      const hopTap = this.pendingHopTap[p];
+      // Consume gamepad sub-tick tap latches (in 1P mode any connected pad can drive P1)
+      let padHopTap = false;
+      let padItemTap = false;
+      if (count === 1) {
+        for (let i = 0; i < MAX_LOCAL_PLAYERS; i++) {
+          if (this.pendingPadHopTap[i]) padHopTap = true;
+          if (this.pendingPadUseItemTap[i]) padItemTap = true;
+          this.pendingPadHopTap[i] = false;
+          this.pendingPadUseItemTap[i] = false;
+        }
+      } else {
+        padHopTap = this.pendingPadHopTap[p];
+        padItemTap = this.pendingPadUseItemTap[p];
+        this.pendingPadHopTap[p] = false;
+        this.pendingPadUseItemTap[p] = false;
+      }
+
+      // Update gamepad held state for next sub-tick edge detection
+      if (count === 1) {
+        for (let i = 0; i < MAX_LOCAL_PLAYERS; i++) {
+          const g = pads[i];
+          if (!g) {
+            this.prevGamepadHopHeld[i] = false;
+            this.prevGamepadItemHeld[i] = false;
+          } else {
+            const gf = this.pollGamepad(g);
+            this.prevGamepadHopHeld[i] = gf.hopDrift;
+            this.prevGamepadItemHeld[i] = gf.useItemHeld;
+          }
+        }
+      } else {
+        this.prevGamepadHopHeld[p] = pad.hopDrift;
+        this.prevGamepadItemHeld[p] = pad.useItemHeld;
+      }
+
+      const touch = p === 0 ? this.touchState : EMPTY_TOUCH_SNAPSHOT;
+      const touchpadSteer = p === 0 ? this.touchpad.getSteer() : 0;
+      const touchpadRightHop = p === 0 && count === 1 && this.touchpad.isRightHopHeld();
+      const touchpadLeftItem = p === 0 && count === 1 && this.touchpad.isLeftItemHeld();
+
+      const steer = clamp(kb.steer + pad.steer + touch.steer + touchpadSteer, -1, 1);
+      const brake = clamp(Math.max(kb.brake, pad.brake, touch.brake), 0, 1);
+      let throttle = clamp(Math.max(kb.throttle, pad.throttle, touch.throttle), 0, 1);
+
+      // Auto-accelerate engages cleanly once race is underway (never stalls during countdown!)
+      if (this.controllerSettings.autoAccelerate && !effectiveCountdown && brake < 0.15) {
+        throttle = Math.max(throttle, 1);
+      }
+
+      const hopTap = this.pendingHopTap[p] || padHopTap;
       this.pendingHopTap[p] = false;
-      const hopDrift = kb.hopDrift || pad.hopDrift || hopTap;
-      const itemTap = this.pendingUseItemTap[p];
+      const hopDrift = kb.hopDrift || pad.hopDrift || touch.hopDrift || touchpadRightHop || hopTap;
+
+      const itemTap = this.pendingUseItemTap[p] || padItemTap;
       this.pendingUseItemTap[p] = false;
-      const useItemHeld = kb.useItemHeld || pad.useItemHeld || itemTap;
+      const rawItemHeld = kb.useItemHeld || pad.useItemHeld || touch.useItemHeld || touchpadLeftItem;
+      const useItemHeld = rawItemHeld || itemTap;
       const useItem = (useItemHeld && !this.prevUseItemHeld[p]) || itemTap;
-      this.prevUseItemHeld[p] = kb.useItemHeld || pad.useItemHeld;
+      this.prevUseItemHeld[p] = rawItemHeld;
 
       frames[p] = {
         steer,
@@ -250,8 +661,8 @@ export class InputManager {
         hopDrift,
         useItem,
         useItemHeld,
-        aimBackward: kb.aimBackward || pad.aimBackward,
-        lookBack: kb.lookBack || pad.lookBack,
+        aimBackward: kb.aimBackward || pad.aimBackward || touch.aimBackward,
+        lookBack: kb.lookBack || pad.lookBack || touch.lookBack,
         cameraToggle: false,
       };
     }
@@ -259,16 +670,273 @@ export class InputManager {
     return frames;
   }
 
+  /**
+   * Maps deterministic SimEvents into crisp gamepad rumble / mobile vibration pulses,
+   * and tracks countdown phase transitions so auto-accelerate never causes over-rev stall.
+   */
+  triggerHapticsForEvents(
+    events: readonly SimEvent[],
+    humanKartIds: readonly number[]
+  ): void {
+    if (!events || events.length === 0) return;
+
+    // Always track countdown state even when rumble is disabled!
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (ev.type === 'countdownTick') {
+        this.countdownActive = true;
+      } else if (ev.type === 'raceGo') {
+        this.countdownActive = false;
+      }
+    }
+
+    if (!this.controllerSettings.rumbleEnabled) return;
+
+    const pads = this.getConnectedGamepads();
+    const allowMobileVibrate = this.activeDevice === 'touch' || this.touchOverlayActive;
+    if (pads.length === 0 && !allowMobileVibrate) return;
+
+    // Pick highest-priority pulse per player slot (or global = -1)
+    let bestStrong = 0;
+    let bestWeak = 0;
+    let bestDuration = 0;
+    let targetHumanSlot: number | null = null; // null = all connected pads
+
+    const consider = (
+      strong: number,
+      weak: number,
+      durationMs: number,
+      slot: number | null
+    ): void => {
+      const score = strong * 1.2 + weak * 0.8;
+      const bestScore = bestStrong * 1.2 + bestWeak * 0.8;
+      if (score > bestScore) {
+        bestStrong = strong;
+        bestWeak = weak;
+        bestDuration = durationMs;
+        targetHumanSlot = slot;
+      }
+    };
+
+    const humanSlotOf = (kartId: number): number => humanKartIds.indexOf(kartId);
+
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      switch (ev.type) {
+        case 'countdownTick':
+          consider(0.12, 0.25, 55, null);
+          break;
+        case 'raceGo':
+          consider(0.45, 0.55, 130, null);
+          break;
+        case 'driftTierUp': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            consider(0.1 + ev.tier * 0.1, 0.25 + ev.tier * 0.15, 50 + ev.tier * 15, slot);
+          }
+          break;
+        }
+        case 'driftRelease': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            consider(0.28 + ev.tier * 0.12, 0.4 + ev.tier * 0.14, 95 + ev.tier * 25, slot);
+          }
+          break;
+        }
+        case 'boostTrigger': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            consider(0.24 + ev.tier * 0.12, 0.36 + ev.tier * 0.15, 100 + ev.tier * 25, slot);
+          }
+          break;
+        }
+        case 'wallHit': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            const intensity = clamp(ev.intensity, 0.1, 1);
+            consider(0.25 + intensity * 0.55, 0.35 + intensity * 0.35, 95, slot);
+          }
+          break;
+        }
+        case 'kartBump': {
+          const slotA = humanSlotOf(ev.kartA);
+          const slotB = humanSlotOf(ev.kartB);
+          if (slotA >= 0 && slotB >= 0) {
+            consider(0.35, 0.45, 75, null);
+          } else if (slotA >= 0) {
+            consider(0.35, 0.45, 75, slotA);
+          } else if (slotB >= 0) {
+            consider(0.35, 0.45, 75, slotB);
+          }
+          break;
+        }
+        case 'itemHit': {
+          const victimSlot = humanSlotOf(ev.victimId);
+          const attackerSlot = humanSlotOf(ev.attackerId);
+          if (victimSlot >= 0) {
+            consider(0.9, 0.8, 240, victimSlot);
+          } else if (attackerSlot >= 0) {
+            consider(0.25, 0.45, 80, attackerSlot);
+          }
+          break;
+        }
+        case 'shieldBlock': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            consider(0.35, 0.55, 90, slot);
+          }
+          break;
+        }
+        case 'explosion':
+          consider(0.78, 0.72, 210, null);
+          break;
+        case 'pitfallRespawn': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            consider(0.65, 0.5, 180, slot);
+          }
+          break;
+        }
+        case 'battleHit': {
+          const victimSlot = humanSlotOf(ev.victimId);
+          const attackerSlot = humanSlotOf(ev.attackerId);
+          if (victimSlot >= 0) {
+            consider(0.75, 0.65, 180, victimSlot);
+          } else if (attackerSlot >= 0) {
+            consider(0.3, 0.5, 90, attackerSlot);
+          }
+          break;
+        }
+        case 'battleKO': {
+          const victimSlot = humanSlotOf(ev.victimId);
+          const attackerSlot = humanSlotOf(ev.attackerId);
+          if (victimSlot >= 0) {
+            consider(0.95, 0.85, 280, victimSlot);
+          } else if (attackerSlot >= 0) {
+            consider(0.45, 0.6, 140, attackerSlot);
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    }
+
+    if (bestStrong <= 0 && bestWeak <= 0) return;
+
+    const nowMs = Date.now();
+    const strength = Math.max(bestStrong, bestWeak);
+    if (nowMs - this.lastRumbleAtMs < 40 && strength <= this.lastRumbleStrength + 0.15) {
+      return;
+    }
+    this.lastRumbleAtMs = nowMs;
+    this.lastRumbleStrength = strength;
+
+    const targetPads =
+      humanKartIds.length > 1 && targetHumanSlot !== null && pads[targetHumanSlot]
+        ? [pads[targetHumanSlot]]
+        : pads;
+
+    triggerGamepadRumble(targetPads, bestStrong, bestWeak, bestDuration, {
+      allowMobileVibrate,
+    });
+  }
+
   dispose(): void {
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this.onKeyDownBound);
       window.removeEventListener('keyup', this.onKeyUpBound);
-      window.removeEventListener('mousedown', this.onMouseDownBound);
-      window.removeEventListener('mouseup', this.onMouseUpBound);
+      window.removeEventListener('wheel', this.onWheelBound);
+      if (this.usesPointerEvents) {
+        window.removeEventListener('pointerdown', this.onPointerDownBound);
+        window.removeEventListener('pointermove', this.onPointerMoveBound);
+        window.removeEventListener('pointerup', this.onPointerUpBound);
+        window.removeEventListener('pointercancel', this.onPointerUpBound);
+      } else {
+        window.removeEventListener('mousedown', this.onMouseDownBound);
+        window.removeEventListener('mouseup', this.onMouseUpBound);
+      }
       window.removeEventListener('contextmenu', this.onContextMenuBound);
       window.removeEventListener('blur', this.onBlurBound);
+      window.removeEventListener('gamepadconnected', this.onGamepadConnectedBound);
+      window.removeEventListener('gamepaddisconnected', this.onGamepadDisconnectedBound);
     }
+    this.toastListeners.clear();
     this.clearAllHeld();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Hot-Plug Registry & Toast Emission
+  // ---------------------------------------------------------------------------
+
+  private emitToast(message: string, family: GamepadGlyphFamily): void {
+    for (const cb of this.toastListeners) {
+      try {
+        cb(message, family);
+      } catch {
+        // Isolate listener failures
+      }
+    }
+  }
+
+  private registerConnectedGamepad(pad: GamepadLike): void {
+    const family = detectGamepadFamily(pad.id);
+    const label = formatFriendlyGamepadName(pad.id, family);
+    this.calibration.observe(pad);
+
+    const existing = this.knownControllers.get(pad.index);
+    if (existing && existing.id === pad.id) return;
+
+    const pads = this.getConnectedGamepads();
+    const slotIdx = pads.findIndex((p) => p.index === pad.index);
+    const slot = slotIdx >= 0 ? slotIdx : this.knownControllers.size;
+
+    this.knownControllers.set(pad.index, { id: pad.id, label, family, slot });
+    this.activeDevice = 'gamepad';
+    this.activeGlyphFamily = family;
+    this.pendingAudioUnlock = true;
+    this.emitToast(`${label} Connected (P${slot + 1})`, family);
+  }
+
+  private unregisterDisconnectedGamepad(index: number, fallbackId = ''): void {
+    this.calibration.clearIndex(index);
+    const existing = this.knownControllers.get(index);
+    if (!existing) {
+      if (!fallbackId) return;
+      const family = detectGamepadFamily(fallbackId);
+      const label = formatFriendlyGamepadName(fallbackId, family);
+      this.emitToast(`${label} Disconnected`, family);
+      return;
+    }
+    this.knownControllers.delete(index);
+    this.emitToast(`${existing.label} Disconnected`, existing.family);
+  }
+
+  private syncConnectedControllers(pads: readonly GamepadLike[]): void {
+    const liveIndices = new Set<number>();
+    for (let slot = 0; slot < pads.length; slot++) {
+      const pad = pads[slot];
+      liveIndices.add(pad.index);
+      const existing = this.knownControllers.get(pad.index);
+      if (!existing || existing.id !== pad.id) {
+        const family = detectGamepadFamily(pad.id);
+        const label = formatFriendlyGamepadName(pad.id, family);
+        this.calibration.observe(pad);
+        this.knownControllers.set(pad.index, { id: pad.id, label, family, slot });
+        if (this.knownControllers.size === 1) {
+          this.activeGlyphFamily = family;
+        }
+        this.emitToast(`${label} Connected (P${slot + 1})`, family);
+      } else {
+        existing.slot = slot;
+      }
+    }
+
+    for (const [idx] of Array.from(this.knownControllers.entries())) {
+      if (!liveIndices.has(idx)) {
+        this.unregisterDisconnectedGamepad(idx);
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -308,6 +976,9 @@ export class InputManager {
     if (isFormControl && code !== 'Escape') {
       return;
     }
+
+    this.activeDevice = 'keyboard';
+    this.pendingAudioUnlock = true;
 
     if (this.racingMode && (GAME_PREVENT_CODES.has(code) || code === this.bindings.lookBack)) {
       e.preventDefault();
@@ -354,28 +1025,6 @@ export class InputManager {
     }
   }
 
-  private handleMouseDown(e: MouseEvent): void {
-    if (!this.racingMode || this.captureMode) return;
-    // Ignore clicks on interactive HUD / drawer buttons
-    const target = e.target as HTMLElement | null;
-    if (target && target.closest('button, input, select, .kk-drawer, .kk-menu-overlay')) {
-      return;
-    }
-    if (e.button === 0) {
-      this.mouseLeftDown = true;
-      this.pendingUseItemTap[0] = true;
-    }
-    if (e.button === 2) {
-      this.mouseRightDown = true;
-      this.pendingHopTap[0] = true;
-    }
-  }
-
-  private handleMouseUp(e: MouseEvent): void {
-    if (e.button === 0) this.mouseLeftDown = false;
-    if (e.button === 2) this.mouseRightDown = false;
-  }
-
   // ---------------------------------------------------------------------------
   // Keyboard Polling
   // ---------------------------------------------------------------------------
@@ -405,12 +1054,8 @@ export class InputManager {
         (single && (this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight')));
       const itemHeld =
         this.keysDown.has(b.useItem) ||
-        (single &&
-          (this.keysDown.has('KeyJ') ||
-            this.keysDown.has('Enter') ||
-            this.mouseLeftDown));
-      const aimBack =
-        this.keysDown.has(b.aimBackward) || (single && this.mouseRightDown);
+        (single && (this.keysDown.has('KeyJ') || this.keysDown.has('Enter')));
+      const aimBack = this.keysDown.has(b.aimBackward);
       const lookBack = this.keysDown.has(b.lookBack);
 
       return {
@@ -446,44 +1091,73 @@ export class InputManager {
   }
 
   // ---------------------------------------------------------------------------
-  // Standard Gamepad API Polling (Players 1-4)
+  // Universal Gamepad API Polling (Players 1-4, compacted slots)
   // ---------------------------------------------------------------------------
 
-  private getConnectedGamepads(): Array<Gamepad | null> {
+  private getConnectedGamepads(): GamepadLike[] {
     if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
       return [];
     }
     try {
       const raw = navigator.getGamepads();
-      const out: Array<Gamepad | null> = [];
-      for (let i = 0; i < raw.length && i < MAX_LOCAL_PLAYERS; i++) {
-        const g = raw[i];
-        out.push(g && g.connected ? g : null);
-      }
-      return out;
+      return compactConnectedGamepads(
+        raw as unknown as ArrayLike<GamepadLike | null | undefined>,
+        MAX_LOCAL_PLAYERS
+      );
     } catch {
       return [];
     }
   }
 
-  private pollGamepadMetaEdges(): void {
-    const pads = this.getConnectedGamepads();
+  private pollGamepadMetaEdges(pads: readonly GamepadLike[]): void {
     for (let i = 0; i < MAX_LOCAL_PLAYERS; i++) {
       const g = pads[i];
-      const pausePressed = Boolean(g?.buttons[9]?.pressed);
-      const camPressed = Boolean(g?.buttons[8]?.pressed);
+      if (!g) {
+        this.prevGamepadPause[i] = false;
+        this.prevGamepadCam[i] = false;
+        continue;
+      }
+      const norm = normalizeGamepad(g, this.calibration);
+      const pausePressed = norm.start;
+      const camPressed = norm.back;
       if (pausePressed && !this.prevGamepadPause[i]) {
         this.pendingPause = true;
+        this.activeDevice = 'gamepad';
+        this.activeGlyphFamily = detectGamepadFamily(g.id);
+        this.pendingAudioUnlock = true;
       }
       if (camPressed && !this.prevGamepadCam[i]) {
         this.pendingCameraToggle = true;
+        this.activeDevice = 'gamepad';
+        this.activeGlyphFamily = detectGamepadFamily(g.id);
+        this.pendingAudioUnlock = true;
       }
       this.prevGamepadPause[i] = pausePressed;
       this.prevGamepadCam[i] = camPressed;
     }
   }
 
-  private pollAnyGamepad(pads: Array<Gamepad | null>): InputFrame {
+  private captureGamepadSubTickTaps(pads: readonly GamepadLike[]): void {
+    for (let p = 0; p < MAX_LOCAL_PLAYERS; p++) {
+      const g = pads[p];
+      if (!g) {
+        this.prevGamepadHopHeld[p] = false;
+        this.prevGamepadItemHeld[p] = false;
+        continue;
+      }
+      const f = this.pollGamepad(g);
+      if (f.hopDrift && !this.prevGamepadHopHeld[p]) {
+        this.pendingPadHopTap[p] = true;
+      }
+      if (f.useItemHeld && !this.prevGamepadItemHeld[p]) {
+        this.pendingPadUseItemTap[p] = true;
+      }
+      this.prevGamepadHopHeld[p] = f.hopDrift;
+      this.prevGamepadItemHeld[p] = f.useItemHeld;
+    }
+  }
+
+  private pollAnyGamepad(pads: readonly GamepadLike[]): InputFrame {
     const merged = createEmptyInput();
     for (let i = 0; i < pads.length; i++) {
       const g = pads[i];
@@ -500,37 +1174,7 @@ export class InputManager {
     return merged;
   }
 
-  private pollGamepad(g: Gamepad | null): InputFrame {
-    if (!g) return createEmptyInput();
-
-    const btnVal = (idx: number): number => g.buttons[idx]?.value ?? 0;
-    const btnDown = (idx: number): boolean => Boolean(g.buttons[idx]?.pressed || btnVal(idx) > 0.35);
-
-    // Analog left stick X with deadzone + D-pad left/right
-    const rawX = g.axes[0] ?? 0;
-    let steer = Math.abs(rawX) > STICK_DEADZONE
-      ? Math.sign(rawX) * ((Math.abs(rawX) - STICK_DEADZONE) / (1 - STICK_DEADZONE))
-      : 0;
-    if (btnDown(14)) steer = -1;
-    if (btnDown(15)) steer = 1;
-
-    const throttle = Math.max(btnVal(7), btnDown(0) ? 1 : 0);
-    const brake = Math.max(btnVal(6), btnDown(1) ? 1 : 0);
-    const hopDrift = btnDown(5) || btnDown(2);
-    const useItemHeld = btnDown(4) || btnDown(3);
-    const aimBackward = btnDown(13) || (g.axes[1] ?? 0) > 0.65;
-    const lookBack = btnDown(10) || btnDown(11);
-
-    return {
-      steer: Math.max(-1, Math.min(1, steer)),
-      throttle: Math.max(0, Math.min(1, throttle)),
-      brake: Math.max(0, Math.min(1, brake)),
-      hopDrift,
-      useItem: false,
-      useItemHeld,
-      aimBackward,
-      lookBack,
-      cameraToggle: false,
-    };
+  private pollGamepad(g: GamepadLike | null): InputFrame {
+    return mapGamepadToInputFrame(g, this.controllerSettings, this.calibration);
   }
 }

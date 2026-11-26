@@ -13,6 +13,7 @@ import {
   SPRITESHEET_CONFIG,
   type ArenaDef,
   type CharacterDef,
+  type InputDeviceStatus,
   type InputFrame,
   type KartState,
   type PowerupId,
@@ -24,6 +25,7 @@ import type { CompiledTrack } from '../contracts/splineMath.js';
 import { getPowerupDef } from '../data/index.js';
 import type { PackManager } from '../assets/packManager.js';
 import { MinimapRenderer } from './minimap.js';
+import { formatPromptGlyphs, renderGlyphHtml } from './gamepadNav.js';
 
 export function formatRaceTime(seconds: number): string {
   const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
@@ -92,6 +94,7 @@ export class HudManager {
   private readonly grid: HTMLDivElement;
   private readonly minimapBox: HTMLDivElement;
   private readonly minimap: MinimapRenderer;
+  private readonly controlHintEl: HTMLDivElement;
   private readonly panes: PaneRefs[] = [];
   private readonly spectatorPane: HTMLDivElement;
   private readonly packManager: PackManager;
@@ -101,6 +104,10 @@ export class HudManager {
   private activeHumanCount = 1;
   private currentShroomQuota = 4;
   private visible = false;
+  private touchOverlayActive = false;
+  private lastHintKey = '';
+  private lastInputStatus: InputDeviceStatus | null = null;
+  private lastAutoAccelerate = false;
 
   constructor(container: HTMLElement, packManager: PackManager) {
     this.packManager = packManager;
@@ -130,6 +137,27 @@ export class HudManager {
     this.minimapBox.appendChild(this.minimap.canvas);
     this.root.appendChild(this.minimapBox);
 
+    this.controlHintEl = document.createElement('div');
+    this.controlHintEl.className = 'kk-hud-control-hint';
+    this.controlHintEl.style.position = 'absolute';
+    this.controlHintEl.style.bottom = '12px';
+    this.controlHintEl.style.left = '50%';
+    this.controlHintEl.style.transform = 'translateX(-50%)';
+    this.controlHintEl.style.display = 'none';
+    this.controlHintEl.style.alignItems = 'center';
+    this.controlHintEl.style.gap = '10px';
+    this.controlHintEl.style.padding = '4px 12px';
+    this.controlHintEl.style.borderRadius = '999px';
+    this.controlHintEl.style.background = 'rgba(6, 10, 24, 0.72)';
+    this.controlHintEl.style.border = '1px solid rgba(0, 229, 255, 0.28)';
+    this.controlHintEl.style.fontSize = '11px';
+    this.controlHintEl.style.fontWeight = '700';
+    this.controlHintEl.style.color = 'rgba(235, 244, 255, 0.88)';
+    this.controlHintEl.style.whiteSpace = 'nowrap';
+    this.controlHintEl.style.pointerEvents = 'none';
+    this.controlHintEl.style.zIndex = '13';
+    this.root.appendChild(this.controlHintEl);
+
     container.appendChild(this.root);
 
     this.unsubscribePack = this.packManager.subscribe(() => {
@@ -140,6 +168,80 @@ export class HudManager {
   setVisible(show: boolean): void {
     this.visible = show;
     this.root.classList.toggle('is-visible', show);
+    this.refreshControlHint();
+  }
+
+  setTouchOverlayActive(active: boolean): void {
+    if (this.touchOverlayActive === active) return;
+    this.touchOverlayActive = active;
+    this.root.classList.toggle('is-touch-active', active);
+    this.root.classList.toggle('has-touch-controls', active);
+    this.refreshControlHint();
+  }
+
+  setInputStatus(status: InputDeviceStatus, autoAccelerate = false): void {
+    this.lastInputStatus = status;
+    this.lastAutoAccelerate = autoAccelerate;
+    this.refreshControlHint();
+  }
+
+  private refreshControlHint(): void {
+    const winW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const winH = typeof window !== 'undefined' ? window.innerHeight : 720;
+    const shouldShow =
+      this.visible &&
+      !this.touchOverlayActive &&
+      this.activeHumanCount === 1 &&
+      winW >= 820 &&
+      winH >= 500;
+
+    if (!shouldShow) {
+      if (this.controlHintEl.style.display !== 'none') {
+        this.controlHintEl.style.display = 'none';
+      }
+      return;
+    }
+
+    const status = this.lastInputStatus;
+    const device = status?.activeDevice ?? 'keyboard';
+    const family = status?.activeGlyphFamily ?? 'generic';
+    const key = `${device}:${family}:${this.lastAutoAccelerate ? 1 : 0}`;
+    if (this.controlHintEl.style.display !== 'inline-flex') {
+      this.controlHintEl.style.display = 'inline-flex';
+    }
+    if (this.lastHintKey === key) return;
+    this.lastHintKey = key;
+
+    const g = formatPromptGlyphs(family, device);
+    const autoBadge = this.lastAutoAccelerate
+      ? ` <span class="kk-pill" style="padding:1px 6px;font-size:9px;border-color:#38ff7a;color:#38ff7a;">AUTO-GAS</span>`
+      : '';
+
+    if (device === 'gamepad') {
+      this.controlHintEl.innerHTML =
+        `<span>${renderGlyphHtml(g.gas, g.glyphClass)} Gas</span>` +
+        `<span>${renderGlyphHtml(g.drift, g.glyphClass)} Drift</span>` +
+        `<span>${renderGlyphHtml(g.item, g.glyphClass)} Item</span>` +
+        `<span>${renderGlyphHtml(g.cam, g.glyphClass)} Cam</span>` +
+        `<span>${renderGlyphHtml(g.start, g.glyphClass)} Pause</span>` +
+        autoBadge;
+    } else if (device === 'touchpad') {
+      this.controlHintEl.innerHTML =
+        `<span>${renderGlyphHtml('SWIPE / DRAG', g.glyphClass)} Steer</span>` +
+        `<span>${renderGlyphHtml(g.gas, g.glyphClass)} Gas</span>` +
+        `<span>${renderGlyphHtml(g.drift, g.glyphClass)} Drift</span>` +
+        `<span>${renderGlyphHtml(g.item, g.glyphClass)} Item</span>` +
+        `<span>${renderGlyphHtml(g.back, g.glyphClass)} Pause</span>` +
+        autoBadge;
+    } else {
+      this.controlHintEl.innerHTML =
+        `<span>${renderGlyphHtml('WASD / ↑↓←→', g.glyphClass)} Drive</span>` +
+        `<span>${renderGlyphHtml(g.drift, g.glyphClass)} Drift</span>` +
+        `<span>${renderGlyphHtml(g.item, g.glyphClass)} Item</span>` +
+        `<span>${renderGlyphHtml(g.cam, g.glyphClass)} Cam</span>` +
+        `<span>${renderGlyphHtml(g.back, g.glyphClass)} Pause</span>` +
+        autoBadge;
+    }
   }
 
   configureTrack(track: TrackDef | null, compiled: CompiledTrack | null): void {
@@ -215,6 +317,7 @@ export class HudManager {
       this.panes[i].root.style.display = i < humans ? 'block' : 'none';
     }
     this.spectatorPane.style.display = humans === 3 ? 'block' : 'none';
+    this.refreshControlHint();
   }
 
   private createPane(playerIndex: number): PaneRefs {

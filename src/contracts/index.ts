@@ -883,6 +883,78 @@ export const DEFAULT_KEY_BINDINGS: KeyBindings = {
   pause: 'Escape',
 };
 
+export type GamepadPreset = 'arcade' | 'classic' | 'onehand';
+export type TouchControlsMode = 'auto' | 'on' | 'off';
+export type TouchLayoutStyle = 'stick' | 'buttons';
+export type TouchpadSteerMode = 'auto' | 'on' | 'off';
+export type GamepadGlyphFamily = 'xbox' | 'playstation' | 'nintendo' | 'generic';
+export type ActiveInputDevice = 'keyboard' | 'gamepad' | 'touch' | 'touchpad';
+
+export interface ControllerSettings {
+  gamepadPreset: GamepadPreset;
+  stickDeadzone: number;
+  steeringSensitivity: number;
+  autoAccelerate: boolean;
+  rumbleEnabled: boolean;
+  touchControlsMode: TouchControlsMode;
+  touchLayout: TouchLayoutStyle;
+  touchpadSteer: TouchpadSteerMode;
+}
+
+export const DEFAULT_CONTROLLER_SETTINGS: ControllerSettings = {
+  gamepadPreset: 'arcade',
+  stickDeadzone: 0.16,
+  steeringSensitivity: 1.0,
+  autoAccelerate: false,
+  rumbleEnabled: true,
+  touchControlsMode: 'auto',
+  touchLayout: 'stick',
+  touchpadSteer: 'auto',
+};
+
+export interface ConnectedControllerInfo {
+  slot: number;
+  gamepadIndex: number;
+  id: string;
+  label: string;
+  family: GamepadGlyphFamily;
+  isStandardMapping: boolean;
+  connected: boolean;
+  axes: readonly [number, number, number, number];
+  activeButtons: number[];
+}
+
+export interface InputDeviceStatus {
+  activeDevice: ActiveInputDevice;
+  activeGlyphFamily: GamepadGlyphFamily;
+  isTouchCapable: boolean;
+  isTeslaBrowser: boolean;
+  connectedControllers: ConnectedControllerInfo[];
+  touchOverlayActive: boolean;
+  touchpadSteerValue: number;
+}
+
+export type MenuNavAction =
+  | 'up'
+  | 'down'
+  | 'left'
+  | 'right'
+  | 'confirm'
+  | 'back'
+  | 'tabPrev'
+  | 'tabNext'
+  | 'start';
+
+export interface TouchInputSnapshot {
+  steer: number;
+  throttle: number;
+  brake: number;
+  hopDrift: boolean;
+  useItemHeld: boolean;
+  aimBackward: boolean;
+  lookBack: boolean;
+}
+
 export interface TrackRecord {
   bestRaceSec: number | null;
   bestLapSec: number | null;
@@ -901,6 +973,7 @@ export interface SaveData {
   renderSettings: RenderSettings;
   audioSettings: AudioSettings;
   keyBindings: KeyBindings;
+  controllerSettings: ControllerSettings;
   cupTrophies: Record<string, TrophyRank>; // key: `${cupId}_${speedClass}_${mirror ? 'M' : 'N'}`
   trackRecords: Record<string, TrackRecord>; // key: `${trackId}_${mirror ? 'M' : 'N'}`
   missionMedals: Record<string, TrophyRank>; // key: missionId
@@ -960,6 +1033,8 @@ export interface DebugBridge {
   stepTicks: (count: number, inputs?: Partial<InputFrame>[]) => string;
   setPackMode: (mode: AssetPackMode) => Promise<void>;
   setRenderSettings: (patch: Partial<RenderSettings>) => void;
+  getInputStatus: () => InputDeviceStatus;
+  setControllerSettings: (patch: Partial<ControllerSettings>) => void;
   resetSave: () => void;
 }
 

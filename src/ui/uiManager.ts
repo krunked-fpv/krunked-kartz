@@ -1,12 +1,19 @@
 // ============================================================================
 // KRUNKED KARTZ — UI MANAGER
-// Coordinates Styles, Racing HUD, All Menu Screens, and the F9 Playtest Drawer.
+// Coordinates Styles, Racing HUD, Touch Controls Overlay, All Menu Screens,
+// Hot-Plug Controller Toasts, and the F9 Playtest Drawer.
 // ============================================================================
 
 import type {
   ArenaDef,
   CharacterDef,
+  ControllerSettings,
+  DriftTier,
+  GamepadGlyphFamily,
+  InputDeviceStatus,
   InputFrame,
+  MenuNavAction,
+  PowerupId,
   RenderSettings,
   SaveData,
   SimState,
@@ -28,19 +35,50 @@ import {
   type PlaytestDrawerCallbacks,
   type PlaytestTelemetry,
 } from './playtestDrawer.js';
+import {
+  TouchControlsOverlay,
+  type TouchControlsCallbacks,
+} from './touchControls.js';
+
+const NOOP_TOUCH_CALLBACKS: TouchControlsCallbacks = {
+  onTouchStateChange: () => {},
+  onUseItemTap: () => {},
+  onHopTap: () => {},
+  onPauseTap: () => {},
+  onCameraToggleTap: () => {},
+  onFullscreenTap: () => {},
+  onTouchActivity: () => {},
+};
+
+function getFamilyBadgeIcon(family: GamepadGlyphFamily): string {
+  switch (family) {
+    case 'xbox':
+      return '🎮';
+    case 'playstation':
+      return '🎮';
+    case 'nintendo':
+      return '🕹';
+    default:
+      return '🎮';
+  }
+}
 
 export class UiManager {
   private readonly uiRoot: HTMLDivElement;
   private readonly hud: HudManager;
+  private readonly touchControls: TouchControlsOverlay;
   private readonly menus: MenusManager;
+  private readonly toastEl: HTMLDivElement;
   private readonly drawer: PlaytestDrawer;
+  private toastHideTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     mountEl: HTMLElement,
     packManager: PackManager,
     builtinPack: BuiltinAssetPack,
     menuCallbacks: MenuCallbacks,
-    playtestCallbacks: PlaytestDrawerCallbacks
+    playtestCallbacks: PlaytestDrawerCallbacks,
+    touchCallbacks: TouchControlsCallbacks = NOOP_TOUCH_CALLBACKS
   ) {
     injectArcadeStyles();
 
@@ -49,7 +87,15 @@ export class UiManager {
     mountEl.appendChild(this.uiRoot);
 
     this.hud = new HudManager(this.uiRoot, packManager);
+    this.touchControls = new TouchControlsOverlay(this.uiRoot, touchCallbacks);
     this.menus = new MenusManager(this.uiRoot, packManager, builtinPack, menuCallbacks);
+
+    this.toastEl = document.createElement('div');
+    this.toastEl.className = 'kk-controller-toast';
+    this.toastEl.setAttribute('role', 'status');
+    this.toastEl.setAttribute('aria-live', 'polite');
+    this.uiRoot.appendChild(this.toastEl);
+
     this.drawer = new PlaytestDrawer(this.uiRoot, playtestCallbacks);
   }
 
@@ -61,14 +107,27 @@ export class UiManager {
     return this.menus.getTrophySelectedCharacterId();
   }
 
+  isKeyRebinding(): boolean {
+    return this.menus.isRebinding();
+  }
+
   showScreen(screen: UiScreenId, save: SaveData, packStatus?: PackManagerStatus): void {
     const showHud = screen === 'racing' || screen === 'paused';
     this.hud.setVisible(showHud);
+    this.touchControls.setRacingVisible(screen === 'racing');
+    if (screen !== 'racing') {
+      this.touchControls.resetInput();
+    }
+    this.hud.setTouchOverlayActive(this.touchControls.isVisible());
     this.menus.showScreen(screen, save, packStatus);
   }
 
   refreshMenus(save: SaveData, packStatus: PackManagerStatus): void {
     this.menus.refresh(save, packStatus);
+  }
+
+  syncSavedDataOnly(save: SaveData): void {
+    this.menus.syncSavedDataOnly(save);
   }
 
   setFinishSummary(summary: RaceFinishSummary | null): void {
@@ -92,6 +151,92 @@ export class UiManager {
     this.hud.update(state, characters, settings, humanInputs);
   }
 
+  applyMenuNavActions(actions: readonly MenuNavAction[]): boolean {
+    return this.menus.applyNavActions(actions);
+  }
+
+  updateInputStatus(status: InputDeviceStatus, autoAccelerate = false): void {
+    this.touchControls.setActiveDevice(
+      status.activeDevice,
+      status.isTouchCapable,
+      status.isTeslaBrowser
+    );
+    const touchVis = this.touchControls.isVisible();
+    this.hud.setTouchOverlayActive(touchVis);
+    this.hud.setInputStatus(status, autoAccelerate);
+    this.menus.updateInputStatus(status);
+  }
+
+  showControllerToast(message: string, family: GamepadGlyphFamily = 'generic'): void {
+    if (this.toastHideTimer !== null) {
+      clearTimeout(this.toastHideTimer);
+      this.toastHideTimer = null;
+    }
+
+    const familyClass =
+      family === 'playstation'
+        ? 'kk-glyph--ps'
+        : family === 'nintendo'
+          ? 'kk-glyph--nintendo'
+          : family === 'xbox'
+            ? 'kk-glyph--xbox'
+            : 'kk-glyph--generic';
+    const toastMod =
+      family === 'playstation'
+        ? 'kk-controller-toast--ps'
+        : family === 'nintendo'
+          ? 'kk-controller-toast--nintendo'
+          : family === 'xbox'
+            ? 'kk-controller-toast--xbox'
+            : '';
+    const icon = getFamilyBadgeIcon(family);
+
+    this.toastEl.className = `kk-controller-toast${toastMod ? ` ${toastMod}` : ''}`;
+    this.toastEl.innerHTML = '';
+    const badge = document.createElement('span');
+    badge.className = `kk-glyph ${familyClass}`;
+    badge.textContent = icon;
+    const text = document.createElement('span');
+    text.textContent = message;
+    this.toastEl.appendChild(badge);
+    this.toastEl.appendChild(text);
+
+    void this.toastEl.offsetWidth;
+    this.toastEl.classList.add('is-visible');
+
+    this.toastHideTimer = setTimeout(() => {
+      this.toastEl.classList.remove('is-visible');
+      this.toastHideTimer = null;
+    }, 3200);
+  }
+
+  setControllerSettings(settings: ControllerSettings): void {
+    this.touchControls.setSettings(settings);
+    this.hud.setTouchOverlayActive(this.touchControls.isVisible());
+  }
+
+  updateTouchFeedback(params: {
+    driftTier: DriftTier;
+    heldItem: PowerupId | null;
+    autoAccelerateActive: boolean;
+    isFullscreen: boolean;
+    touchpadSteer?: number;
+  }): void {
+    this.touchControls.updateHudFeedback(params);
+  }
+
+  updateFullscreenState(isFullscreen: boolean): void {
+    this.menus.updateFullscreenState(isFullscreen);
+  }
+
+  resetTouchInput(): void {
+    this.touchControls.resetInput();
+  }
+
+  isTouchOverlayVisible(): boolean {
+    return this.touchControls.isVisible();
+  }
+
   updatePlaytestTelemetry(telemetry: PlaytestTelemetry): void {
     this.drawer.updateTelemetry(telemetry);
   }
@@ -105,9 +250,15 @@ export class UiManager {
   }
 
   dispose(): void {
+    if (this.toastHideTimer !== null) {
+      clearTimeout(this.toastHideTimer);
+      this.toastHideTimer = null;
+    }
     this.drawer.dispose();
     this.menus.dispose();
+    this.touchControls.dispose();
     this.hud.dispose();
+    this.toastEl.remove();
     this.uiRoot.remove();
   }
 }
