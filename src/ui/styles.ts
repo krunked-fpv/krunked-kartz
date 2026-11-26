@@ -726,9 +726,9 @@ body,
 }
 
 .kk-minimap-box.is-split {
-  width: 112px;
-  height: 112px;
-  left: 12px;
+  width: 108px;
+  height: 108px;
+  left: 96px;
   bottom: 50%;
   transform: translateY(50%);
   border-color: var(--kk-gold);
