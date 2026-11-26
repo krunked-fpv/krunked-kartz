@@ -1,0 +1,31 @@
+{
+  "name": "krunked-kartz",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Krunked Kartz — Standalone multi-era retro 3D kart racer & battle arena recreation",
+  "scripts": {
+    "extract": "tsx tools/extract-assets.ts",
+    "oracle": "tsx tools/oracle-dump.ts",
+    "dev": "vite",
+    "play": "vite --port 4173 --strictPort",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "verify:assets": "tsx scripts/verify/verify-assets.ts",
+    "verify:sim": "tsx scripts/verify/verify-sim.ts",
+    "verify": "tsx scripts/verify/verify-all.ts",
+    "build": "tsc --noEmit && vite build",
+    "export:dna": "tsx export-dna.ts"
+  },
+  "dependencies": {
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/three": "^0.174.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.1.0",
+    "vitest": "^3.0.5"
+  }
+}
