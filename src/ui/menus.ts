@@ -5,9 +5,11 @@
 // ============================================================================
 
 import {
+  CUP_POINTS,
   SIM_DT,
   SPEED_CLASSES,
   SPRITESHEET_CONFIG,
+  type ArenaLayoutKind,
   type AssetPackMode,
   type AudioSettings,
   type BattleModeType,
@@ -17,6 +19,7 @@ import {
   type GameMode,
   type GrandPrixSession,
   type KeyBindings,
+  type MissionType,
   type RenderSettings,
   type ResolutionMode,
   type SaveData,
@@ -32,6 +35,7 @@ import {
   CUPS,
   MISSIONS,
   TRACKS,
+  getArenaDef,
   getCharacterDef,
   getCupDef,
   getMissionDef,
@@ -97,6 +101,78 @@ const ERA_LABELS: Record<EraId, string> = {
   super16: 'SUPER 16-BIT',
   advance: 'ADVANCE',
   ultra64: 'ULTRA 64',
+};
+
+const ERA_ORDER: readonly EraId[] = ['vr', 'super16', 'advance', 'ultra64'];
+
+const ARENA_LAYOUT_LABELS: Record<ArenaLayoutKind, string> = {
+  ultra3d: 'ULTRA 3D',
+  super16: 'SUPER 16-BIT',
+  cageManifold: 'CAGE MANIFOLD',
+};
+
+const ARENA_LAYOUT_ORDER: readonly ArenaLayoutKind[] = [
+  'ultra3d',
+  'super16',
+  'cageManifold',
+];
+
+const BATTLE_MODE_SPECS: ReadonlyArray<{
+  id: BattleModeType;
+  label: string;
+  rules: string;
+}> = [
+  {
+    id: 'elimination',
+    label: 'CLASSIC ELIMINATION',
+    rules: 'Classic Elimination: 3 HP Balloons, Best of 3',
+  },
+  {
+    id: 'relic',
+    label: 'RELIC KEEP-AWAY',
+    rules: 'Relic Keep-Away: Hold the Golden Orb to score — tackle to steal!',
+  },
+  {
+    id: 'gloveKO',
+    label: 'POWER-GLOVE KO',
+    rules: 'Power-Glove KO: Charge & punch rivals for knockouts!',
+  },
+];
+
+const MISSION_TYPE_LABELS: Record<MissionType, string> = {
+  gates: 'GATES',
+  driftgates: 'DRIFT GATES',
+  jewels: 'JEWELS',
+  driftboosts: 'DRIFT BOOSTS',
+  enemies: 'ENEMIES',
+  avoidShards: 'AVOID SHARDS',
+  race: 'RACE',
+  bossFight: 'BOSS FIGHT',
+};
+
+const MISSION_TYPE_ORDER: readonly MissionType[] = [
+  'gates',
+  'driftgates',
+  'jewels',
+  'driftboosts',
+  'enemies',
+  'avoidShards',
+  'race',
+  'bossFight',
+];
+
+const MISSION_TYPE_STYLES: Record<
+  MissionType,
+  { border: string; color: string; bg: string }
+> = {
+  gates: { border: '#00e5ff', color: '#7af2ff', bg: 'rgba(8, 44, 68, 0.84)' },
+  driftgates: { border: '#ff2bd6', color: '#ff8ef0', bg: 'rgba(68, 12, 62, 0.84)' },
+  jewels: { border: '#38ff7a', color: '#85ffb0', bg: 'rgba(10, 58, 28, 0.84)' },
+  driftboosts: { border: '#ffd43b', color: '#ffe47a', bg: 'rgba(72, 52, 8, 0.84)' },
+  enemies: { border: '#ff7b29', color: '#ffb57d', bg: 'rgba(70, 28, 10, 0.84)' },
+  avoidShards: { border: '#a864ff', color: '#d4b0ff', bg: 'rgba(42, 16, 76, 0.84)' },
+  race: { border: '#38b6ff', color: '#8fd8ff', bg: 'rgba(10, 42, 74, 0.84)' },
+  bossFight: { border: '#ff3b5c', color: '#ff8da1', bg: 'rgba(82, 12, 28, 0.90)' },
 };
 
 const KEYBIND_LABELS: Array<{ key: keyof KeyBindings; label: string }> = [
@@ -252,7 +328,10 @@ export class MenusManager {
   private activePickerSlot = 0;
   private selectedCharactersBySlot: string[] = ['racer-01', 'racer-02', 'racer-03', 'racer-04'];
   private selectedMirror = false;
+  private cupEraFilter: EraId | 'all' = 'all';
   private trackEraFilter: EraId | 'all' = 'all';
+  private arenaLayoutFilter: ArenaLayoutKind | 'all' = 'all';
+  private missionTypeFilter: MissionType | 'all' = 'all';
   private selectedBattleMode: BattleModeType = 'elimination';
   private battlePlayers = 1;
   private trophySelectedCharId = 'racer-01';
@@ -527,6 +606,7 @@ export class MenusManager {
 
   private renderTitle(save: SaveData): void {
     const trophies = Object.values(save.cupTrophies).filter((t) => t !== 'none').length;
+    const maxCupTrophies = CUPS.length * SPEED_CLASSES.length * 2;
     const medals = Object.values(save.missionMedals).filter((m) => m !== 'none').length;
 
     this.overlay.innerHTML = '';
@@ -539,11 +619,11 @@ export class MenusManager {
       <div class="kk-logo-wrap">
         <div class="kk-logo-kicker"><span>MULTI-ERA RETRO 3D ARCADE RACER</span><span>•</span><span>60 HZ SIM</span></div>
         <h1 class="kk-logo-title">KRUNKED KARTZ</h1>
-        <div class="kk-logo-sub">4 Eras • 11 Powerups • 1P–4P Split-Screen • Battle Arena • Mission Mania • F9 Playtest</div>
+        <div class="kk-logo-sub">${CUPS.length} Cups • ${TRACKS.length} Tracks • ${ARENAS.length} Arenas • ${MISSIONS.length} Missions • ${CHARACTERS.length} Racers • 1P–4P Split-Screen</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
-        <span class="kk-pill kk-medal-gold">🏆 ${trophies} CUPS</span>
-        <span class="kk-pill kk-pill-ultra64">★ ${medals} MISSIONS</span>
+        <span class="kk-pill kk-medal-gold">🏆 ${trophies}/${maxCupTrophies} CUPS</span>
+        <span class="kk-pill kk-pill-ultra64">★ ${medals}/${MISSIONS.length} MISSIONS</span>
         <span class="kk-pill">${save.unlockedCharacters.length}/${CHARACTERS.length} RACERS</span>
       </div>
     `;
@@ -992,7 +1072,7 @@ export class MenusManager {
   }
 
   // ---------------------------------------------------------------------------
-  // 4. CUP SELECT
+  // 4. CUP SELECT (with Live Era Filter Counts)
   // ---------------------------------------------------------------------------
 
   private renderCupSelect(save: SaveData): void {
@@ -1001,26 +1081,100 @@ export class MenusManager {
     shell.className = 'kk-screen-shell';
 
     const scLabel = SPEED_CLASSES[save.selectedSpeedClass]?.label ?? '100cc';
-    shell.innerHTML = `
-      <div class="kk-screen-header">
-        <div>
-          <h2 class="kk-screen-title">GRAND PRIX — SELECT CUP</h2>
-          <div class="kk-screen-sub">4-Race Championship • ${scLabel} • ${this.selectedMirror ? 'Mirror Mode' : 'Standard'} • ${this.splitHumanCount}P</div>
-        </div>
+    const cupEraCounts: Record<EraId, number> = {
+      vr: 0,
+      super16: 0,
+      advance: 0,
+      ultra64: 0,
+    };
+    for (const c of CUPS) {
+      cupEraCounts[c.era]++;
+    }
+
+    const filteredCups =
+      this.cupEraFilter === 'all'
+        ? CUPS
+        : CUPS.filter((c) => c.era === this.cupEraFilter);
+
+    const header = document.createElement('div');
+    header.className = 'kk-screen-header';
+    header.innerHTML = `
+      <div>
+        <h2 class="kk-screen-title">GRAND PRIX — SELECT CUP</h2>
+        <div class="kk-screen-sub">4-Race Championship • ${scLabel} • ${this.selectedMirror ? 'Mirror Mode' : 'Standard'} • ${this.splitHumanCount}P • ${filteredCups.length}/${CUPS.length} Cups</div>
       </div>
     `;
+
+    const tabs = document.createElement('div');
+    tabs.className = 'kk-tabs';
+    const cupFilters: Array<{ id: EraId | 'all'; label: string; count: number }> = [
+      { id: 'all', label: 'ALL', count: CUPS.length },
+      ...ERA_ORDER.map((era) => ({
+        id: era as EraId | 'all',
+        label: ERA_LABELS[era],
+        count: cupEraCounts[era],
+      })),
+    ];
+
+    for (const f of cupFilters) {
+      const btn = document.createElement('button');
+      btn.className = `kk-btn kk-btn-sm${this.cupEraFilter === f.id ? ' kk-btn-active' : ''}`;
+      btn.style.whiteSpace = 'nowrap';
+      btn.textContent = `${f.label} (${f.count})`;
+      btn.onclick = () => {
+        this.cb.playUiSound('move');
+        this.cupEraFilter = f.id;
+        this.renderCupSelect(save);
+      };
+      tabs.appendChild(btn);
+    }
+    header.appendChild(tabs);
 
     const body = document.createElement('div');
     body.className = 'kk-screen-body';
     const grid = document.createElement('div');
     grid.className = 'kk-cards-grid';
 
-    for (const cup of CUPS) {
+    const classesPerCup = SPEED_CLASSES.length * 2;
+    if (filteredCups.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'kk-card';
+      empty.style.gridColumn = '1 / -1';
+      empty.style.alignItems = 'center';
+      empty.style.textAlign = 'center';
+      empty.innerHTML = `<div class="kk-card-meta">No cups available in this era filter.</div>`;
+      const showAllBtn = document.createElement('button');
+      showAllBtn.className = 'kk-btn kk-btn-sm kk-btn-primary';
+      showAllBtn.textContent = `SHOW ALL (${CUPS.length})`;
+      showAllBtn.onclick = () => {
+        this.cb.playUiSound('move');
+        this.cupEraFilter = 'all';
+        this.renderCupSelect(save);
+      };
+      empty.appendChild(showAllBtn);
+      grid.appendChild(empty);
+    }
+
+    for (const cup of filteredCups) {
       const trophy =
         save.cupTrophies[cupTrophyKey(cup.id, save.selectedSpeedClass, this.selectedMirror)] ??
         'none';
+
+      let earnedClassCount = 0;
+      for (const sc of SPEED_CLASSES) {
+        if ((save.cupTrophies[cupTrophyKey(cup.id, sc.id, false)] ?? 'none') !== 'none') {
+          earnedClassCount++;
+        }
+        if ((save.cupTrophies[cupTrophyKey(cup.id, sc.id, true)] ?? 'none') !== 'none') {
+          earnedClassCount++;
+        }
+      }
+
       const trackListHtml = cup.trackIds
-        .map((tid, idx) => `<div>${idx + 1}. ${escapeHtml(getTrackDef(tid).name)}</div>`)
+        .map(
+          (tid, idx) =>
+            `<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${idx + 1}. ${escapeHtml(getTrackDef(tid).name)}</div>`
+        )
         .join('');
 
       const card = document.createElement('div');
@@ -1032,11 +1186,12 @@ export class MenusManager {
         </div>
         <div class="kk-card-head">
           <h3 class="kk-card-title">${escapeHtml(cup.name)}</h3>
-          <span class="kk-pill kk-pill-${cup.era}">${ERA_LABELS[cup.era]}</span>
+          <span class="kk-pill kk-pill-${cup.era}" style="white-space:nowrap;">${ERA_LABELS[cup.era]}</span>
         </div>
         <div class="kk-card-meta">${trackListHtml}</div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;">
-          <span class="kk-pill kk-medal-${trophy}">🏆 ${formatTrophyLabel(trophy)}</span>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;flex-wrap:wrap;">
+          <span class="kk-pill kk-medal-${trophy}" title="${scLabel} ${this.selectedMirror ? 'Mirror' : 'Standard'} Trophy">🏆 ${formatTrophyLabel(trophy)}</span>
+          <span class="kk-pill" style="font-size:10px;opacity:0.88;" title="Earned across all ${SPEED_CLASSES.length} Speed Classes × Normal/Mirror">${earnedClassCount}/${classesPerCup} CLASSES</span>
         </div>
       `;
 
@@ -1069,13 +1224,14 @@ export class MenusManager {
     };
     footer.appendChild(backBtn);
 
+    shell.appendChild(header);
     shell.appendChild(body);
     shell.appendChild(footer);
     this.overlay.appendChild(shell);
   }
 
   // ---------------------------------------------------------------------------
-  // 5. TRACK SELECT (Quick Race & Time Trials, with Era Filters)
+  // 5. TRACK SELECT (Quick Race & Time Trials, with Live Era Filter Counts)
   // ---------------------------------------------------------------------------
 
   private renderTrackSelect(save: SaveData): void {
@@ -1086,28 +1242,45 @@ export class MenusManager {
     const isTT = this.destination === 'timeTrial';
     const scLabel = SPEED_CLASSES[save.selectedSpeedClass]?.label ?? '100cc';
 
+    const trackEraCounts: Record<EraId, number> = {
+      vr: 0,
+      super16: 0,
+      advance: 0,
+      ultra64: 0,
+    };
+    for (const tr of TRACKS) {
+      trackEraCounts[tr.era]++;
+    }
+
+    const filtered =
+      this.trackEraFilter === 'all'
+        ? TRACKS
+        : TRACKS.filter((t) => t.era === this.trackEraFilter);
+
     const header = document.createElement('div');
     header.className = 'kk-screen-header';
     header.innerHTML = `
       <div>
         <h2 class="kk-screen-title">${isTT ? 'TIME TRIALS — SELECT TRACK' : 'QUICK RACE — SELECT TRACK'}</h2>
-        <div class="kk-screen-sub">${scLabel} • ${this.selectedMirror ? 'Mirror' : 'Standard'}${isTT ? ' • Ghost Racing Enabled' : ` • ${this.splitHumanCount}P`}</div>
+        <div class="kk-screen-sub">${scLabel} • ${this.selectedMirror ? 'Mirror' : 'Standard'}${isTT ? ' • Ghost Racing Enabled' : ` • ${this.splitHumanCount}P`} • ${filtered.length}/${TRACKS.length} Tracks</div>
       </div>
     `;
 
     const tabs = document.createElement('div');
     tabs.className = 'kk-tabs';
-    const filters: Array<{ id: EraId | 'all'; label: string }> = [
-      { id: 'all', label: 'ALL' },
-      { id: 'vr', label: 'VR' },
-      { id: 'super16', label: 'SUPER 16-BIT' },
-      { id: 'advance', label: 'ADVANCE' },
-      { id: 'ultra64', label: 'ULTRA 64' },
+    const filters: Array<{ id: EraId | 'all'; label: string; count: number }> = [
+      { id: 'all', label: 'ALL', count: TRACKS.length },
+      ...ERA_ORDER.map((era) => ({
+        id: era as EraId | 'all',
+        label: ERA_LABELS[era],
+        count: trackEraCounts[era],
+      })),
     ];
     for (const f of filters) {
       const btn = document.createElement('button');
       btn.className = `kk-btn kk-btn-sm${this.trackEraFilter === f.id ? ' kk-btn-active' : ''}`;
-      btn.textContent = f.label;
+      btn.style.whiteSpace = 'nowrap';
+      btn.textContent = `${f.label} (${f.count})`;
       btn.onclick = () => {
         this.cb.playUiSound('move');
         this.trackEraFilter = f.id;
@@ -1122,13 +1295,35 @@ export class MenusManager {
     const grid = document.createElement('div');
     grid.className = 'kk-cards-grid';
 
-    const filtered =
-      this.trackEraFilter === 'all'
-        ? TRACKS
-        : TRACKS.filter((t) => t.era === this.trackEraFilter);
+    if (filtered.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'kk-card';
+      empty.style.gridColumn = '1 / -1';
+      empty.style.alignItems = 'center';
+      empty.style.textAlign = 'center';
+      empty.innerHTML = `<div class="kk-card-meta">No tracks available in this era filter.</div>`;
+      const showAllBtn = document.createElement('button');
+      showAllBtn.className = 'kk-btn kk-btn-sm kk-btn-primary';
+      showAllBtn.textContent = `SHOW ALL (${TRACKS.length})`;
+      showAllBtn.onclick = () => {
+        this.cb.playUiSound('move');
+        this.trackEraFilter = 'all';
+        this.renderTrackSelect(save);
+      };
+      empty.appendChild(showAllBtn);
+      grid.appendChild(empty);
+    }
 
     for (const tr of filtered) {
-      const rec = save.trackRecords[trackRecordKey(tr.id, this.selectedMirror)];
+      const recKey = trackRecordKey(tr.id, this.selectedMirror);
+      const rec = save.trackRecords[recKey];
+      const hasGhost = Boolean(save.ghosts[recKey]);
+      const parBeat =
+        rec?.bestRaceSec !== null &&
+        rec?.bestRaceSec !== undefined &&
+        rec.bestRaceSec <= tr.parTimeSec;
+      const cupName = getCupDef(tr.cupId).name;
+
       const card = document.createElement('div');
       card.className = 'kk-card';
       card.innerHTML = `
@@ -1139,16 +1334,24 @@ export class MenusManager {
           <span style="background:${tr.theme.accentGlow};"></span>
         </div>
         <div class="kk-card-head">
-          <h3 class="kk-card-title">${escapeHtml(tr.name)}</h3>
-          <span class="kk-pill kk-pill-${tr.era}">${ERA_LABELS[tr.era]}</span>
+          <div style="min-width:0;">
+            <h3 class="kk-card-title">${escapeHtml(tr.name)}</h3>
+            <div style="font-size:11px;color:var(--kk-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(cupName)} • ${tr.laps} Laps</div>
+          </div>
+          <span class="kk-pill kk-pill-${tr.era}" style="white-space:nowrap;">${ERA_LABELS[tr.era]}</span>
         </div>
         <div class="kk-card-meta">
-          <div>Laps: <strong>${tr.laps}</strong> • Par: <strong>${formatRaceTime(tr.parTimeSec)}</strong></div>
-          <div>Best Race: <strong>${rec?.bestRaceSec ? formatRaceTime(rec.bestRaceSec) : '--:--.--'}</strong> • Best Lap: <strong>${rec?.bestLapSec ? formatRaceTime(rec.bestLapSec) : '--:--.--'}</strong></div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
+          <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span>Par: <strong style="font-family:var(--kk-font-mono);color:#ffd43b;">${formatRaceTime(tr.parTimeSec)}</strong></span>
+            <span>Best: <strong style="font-family:var(--kk-font-mono);color:#ffffff;">${rec?.bestRaceSec ? formatRaceTime(rec.bestRaceSec) : '--:--.--'}</strong></span>
+          </div>
+          <div>Best Lap: <strong style="font-family:var(--kk-font-mono);color:#8beeff;">${rec?.bestLapSec ? formatRaceTime(rec.bestLapSec) : '--:--.--'}</strong></div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:2px;">
             <span class="kk-pill${rec?.firstPlaceMet ? ' kk-medal-gold' : ' kk-medal-none'}">${rec?.firstPlaceMet ? '1ST ✓' : '1ST'}</span>
+            <span class="kk-pill${parBeat ? ' kk-medal-gold' : ' kk-medal-none'}">${parBeat ? 'PAR ✓' : 'PAR'}</span>
             <span class="kk-pill${rec?.ringGoalMet ? ' kk-medal-gold' : ' kk-medal-none'}">RINGS ${tr.ringQuota}${rec?.ringGoalMet ? ' ✓' : ''}</span>
             <span class="kk-pill${rec?.shroomGoalMet ? ' kk-medal-gold' : ' kk-medal-none'}">SHROOMS ${tr.goldenShroomQuota}${rec?.shroomGoalMet ? ' ✓' : ''}</span>
+            ${isTT && hasGhost ? '<span class="kk-pill kk-pill-ultra64">GHOST ✓</span>' : ''}
           </div>
         </div>
       `;
@@ -1197,7 +1400,7 @@ export class MenusManager {
   }
 
   // ---------------------------------------------------------------------------
-  // 6. BATTLE SELECT
+  // 6. BATTLE SELECT (Mode Rules Tooltips + Arena Layout Filter Tabs)
   // ---------------------------------------------------------------------------
 
   private renderBattleSelect(save: SaveData): void {
@@ -1205,12 +1408,26 @@ export class MenusManager {
     const shell = document.createElement('div');
     shell.className = 'kk-screen-shell';
 
+    const layoutCounts: Record<ArenaLayoutKind, number> = {
+      ultra3d: 0,
+      super16: 0,
+      cageManifold: 0,
+    };
+    for (const a of ARENAS) {
+      layoutCounts[a.layoutKind]++;
+    }
+
+    const filteredArenas =
+      this.arenaLayoutFilter === 'all'
+        ? ARENAS
+        : ARENAS.filter((a) => a.layoutKind === this.arenaLayoutFilter);
+
     const header = document.createElement('div');
     header.className = 'kk-screen-header';
     header.innerHTML = `
       <div>
         <h2 class="kk-screen-title">BATTLE MANIA</h2>
-        <div class="kk-screen-sub">Choose battle rules, local players (1P–4P), and arena</div>
+        <div class="kk-screen-sub">Choose battle rules, local players (1P–4P), and arena • ${filteredArenas.length}/${ARENAS.length} Arenas</div>
       </div>
     `;
 
@@ -1231,18 +1448,24 @@ export class MenusManager {
     }
     header.appendChild(pTabs);
 
+    // Controls Bar: Battle Mode selector + Arena Layout filter tabs
+    const controlsBar = document.createElement('div');
+    controlsBar.style.display = 'flex';
+    controlsBar.style.flexWrap = 'wrap';
+    controlsBar.style.alignItems = 'center';
+    controlsBar.style.justifyContent = 'space-between';
+    controlsBar.style.gap = '10px';
+    controlsBar.style.flexShrink = '0';
+
     const modeTabs = document.createElement('div');
     modeTabs.className = 'kk-tabs';
-    const modes: Array<{ id: BattleModeType; label: string; desc: string }> = [
-      { id: 'elimination', label: 'ELIMINATION', desc: 'Pop rival balloons with weapons — last kart standing wins!' },
-      { id: 'relic', label: 'RELIC KEEP-AWAY', desc: 'Grab the golden Relic and hold it to reach 60 points (30s) — tackle rivals to steal!' },
-      { id: 'gloveKO', label: 'POWER-GLOVE KO', desc: 'Press Item to launch Power-Glove shock punches and knock rivals out!' },
-    ];
-
-    for (const m of modes) {
+    for (const m of BATTLE_MODE_SPECS) {
       const btn = document.createElement('button');
       btn.className = `kk-btn kk-btn-sm${this.selectedBattleMode === m.id ? ' kk-btn-active' : ''}`;
+      btn.style.whiteSpace = 'nowrap';
       btn.textContent = m.label;
+      btn.title = m.rules;
+      btn.setAttribute('aria-label', `${m.label} — ${m.rules}`);
       btn.onclick = () => {
         this.cb.playUiSound('toggle');
         this.selectedBattleMode = m.id;
@@ -1251,18 +1474,91 @@ export class MenusManager {
       modeTabs.appendChild(btn);
     }
 
-    const activeDesc = modes.find((m) => m.id === this.selectedBattleMode)?.desc ?? '';
+    const layoutTabs = document.createElement('div');
+    layoutTabs.className = 'kk-tabs';
+    const layoutFilters: Array<{
+      id: ArenaLayoutKind | 'all';
+      label: string;
+      count: number;
+    }> = [
+      { id: 'all', label: 'ALL', count: ARENAS.length },
+      ...ARENA_LAYOUT_ORDER.map((kind) => ({
+        id: kind as ArenaLayoutKind | 'all',
+        label: ARENA_LAYOUT_LABELS[kind],
+        count: layoutCounts[kind],
+      })),
+    ];
+
+    for (const f of layoutFilters) {
+      const btn = document.createElement('button');
+      btn.className = `kk-btn kk-btn-sm${this.arenaLayoutFilter === f.id ? ' kk-btn-active' : ''}`;
+      btn.style.whiteSpace = 'nowrap';
+      if (f.count === 0 && f.id !== 'all') {
+        btn.style.opacity = '0.58';
+      }
+      btn.textContent = `${f.label} (${f.count})`;
+      btn.onclick = () => {
+        this.cb.playUiSound('move');
+        this.arenaLayoutFilter = f.id;
+        this.renderBattleSelect(save);
+      };
+      layoutTabs.appendChild(btn);
+    }
+
+    controlsBar.appendChild(modeTabs);
+    controlsBar.appendChild(layoutTabs);
+
+    // Crisp one-line rules tooltip bar for the active Battle Mode
+    const activeSpec =
+      BATTLE_MODE_SPECS.find((m) => m.id === this.selectedBattleMode) ??
+      BATTLE_MODE_SPECS[0];
     const descBar = document.createElement('div');
+    descBar.style.display = 'flex';
+    descBar.style.alignItems = 'center';
+    descBar.style.justifyContent = 'space-between';
+    descBar.style.gap = '10px';
+    descBar.style.flexWrap = 'wrap';
+    descBar.style.padding = '7px 12px';
+    descBar.style.borderRadius = '8px';
+    descBar.style.background = 'rgba(8, 16, 38, 0.85)';
+    descBar.style.border = '1px solid rgba(0, 229, 255, 0.34)';
     descBar.style.fontSize = '12px';
-    descBar.style.color = '#cddbff';
-    descBar.textContent = activeDesc;
+    descBar.style.color = '#e6f0ff';
+    descBar.style.flexShrink = '0';
+    descBar.innerHTML = `
+      <span><strong style="color:var(--kk-gold);">RULES:</strong> ${escapeHtml(activeSpec.rules)}</span>
+      <span style="font-size:11px;color:var(--kk-muted);">Hover any mode tab to preview its rules</span>
+    `;
 
     const body = document.createElement('div');
     body.className = 'kk-screen-body';
     const grid = document.createElement('div');
     grid.className = 'kk-cards-grid';
 
-    for (const arena of ARENAS) {
+    if (filteredArenas.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'kk-card';
+      empty.style.gridColumn = '1 / -1';
+      empty.style.alignItems = 'center';
+      empty.style.textAlign = 'center';
+      const layoutName =
+        this.arenaLayoutFilter === 'all'
+          ? 'ALL'
+          : ARENA_LAYOUT_LABELS[this.arenaLayoutFilter];
+      empty.innerHTML = `<div class="kk-card-meta">No arenas in the <strong>${escapeHtml(layoutName)}</strong> layout filter yet.</div>`;
+      const showAllBtn = document.createElement('button');
+      showAllBtn.className = 'kk-btn kk-btn-sm kk-btn-primary';
+      showAllBtn.textContent = `SHOW ALL ARENAS (${ARENAS.length})`;
+      showAllBtn.onclick = () => {
+        this.cb.playUiSound('move');
+        this.arenaLayoutFilter = 'all';
+        this.renderBattleSelect(save);
+      };
+      empty.appendChild(showAllBtn);
+      grid.appendChild(empty);
+    }
+
+    for (const arena of filteredArenas) {
       const card = document.createElement('div');
       card.className = 'kk-card';
       card.innerHTML = `
@@ -1274,11 +1570,14 @@ export class MenusManager {
         </div>
         <div class="kk-card-head">
           <h3 class="kk-card-title">${escapeHtml(arena.name)}</h3>
-          <span class="kk-pill kk-pill-${arena.era}">${ERA_LABELS[arena.era]}</span>
+          <span class="kk-pill kk-pill-${arena.era}" style="white-space:nowrap;">${ERA_LABELS[arena.era]}</span>
         </div>
         <div class="kk-card-meta">
-          <div>Layout: <strong>${arena.layoutKind.toUpperCase()}</strong> • Manifold: <strong>${arena.manifoldShape.toUpperCase()}</strong></div>
-          <div>Size: <strong>${arena.halfSize * 2}m × ${arena.halfSize * 2}m</strong> • Obstacles: <strong>${arena.obstacles.length}</strong></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="kk-pill kk-pill-ultra64">${ARENA_LAYOUT_LABELS[arena.layoutKind]}</span>
+            <span class="kk-pill">${arena.manifoldShape.toUpperCase()}</span>
+          </div>
+          <div>Size: <strong>${arena.halfSize * 2}m × ${arena.halfSize * 2}m</strong> • Obstacles: <strong>${arena.obstacles.length}</strong> • Pads: <strong>${arena.itemPadCoords.length}</strong></div>
         </div>
       `;
 
@@ -1322,7 +1621,7 @@ export class MenusManager {
     footer.appendChild(pickRacerBtn);
 
     shell.appendChild(header);
-    shell.appendChild(modeTabs);
+    shell.appendChild(controlsBar);
     shell.appendChild(descBar);
     shell.appendChild(body);
     shell.appendChild(footer);
@@ -1330,7 +1629,7 @@ export class MenusManager {
   }
 
   // ---------------------------------------------------------------------------
-  // 7. MISSION SELECT
+  // 7. MISSION SELECT (Mission Type Filter Tabs & Colored Badges)
   // ---------------------------------------------------------------------------
 
   private renderMissionSelect(save: SaveData): void {
@@ -1338,36 +1637,143 @@ export class MenusManager {
     const shell = document.createElement('div');
     shell.className = 'kk-screen-shell';
 
-    shell.innerHTML = `
-      <div class="kk-screen-header">
-        <div>
-          <h2 class="kk-screen-title">MISSION MANIA</h2>
-          <div class="kk-screen-sub">Beat target times to earn Bronze, Silver, Gold, and Master medals!</div>
-        </div>
+    const typeCounts: Record<MissionType, number> = {
+      gates: 0,
+      driftgates: 0,
+      jewels: 0,
+      driftboosts: 0,
+      enemies: 0,
+      avoidShards: 0,
+      race: 0,
+      bossFight: 0,
+    };
+    for (const m of MISSIONS) {
+      typeCounts[m.missionType]++;
+    }
+
+    const earnedMedals = Object.values(save.missionMedals).filter(
+      (r) => r !== 'none'
+    ).length;
+    const masterMedals = Object.values(save.missionMedals).filter(
+      (r) => r === 'master'
+    ).length;
+
+    const filteredMissions =
+      this.missionTypeFilter === 'all'
+        ? MISSIONS
+        : MISSIONS.filter((m) => m.missionType === this.missionTypeFilter);
+
+    const header = document.createElement('div');
+    header.className = 'kk-screen-header';
+    header.innerHTML = `
+      <div>
+        <h2 class="kk-screen-title">MISSION MANIA</h2>
+        <div class="kk-screen-sub">Beat target times to earn Bronze, Silver, Gold, and Master medals • ${filteredMissions.length}/${MISSIONS.length} Missions</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+        <span class="kk-pill kk-pill-ultra64">★ ${earnedMedals} / ${MISSIONS.length} MEDALS</span>
+        ${masterMedals > 0 ? `<span class="kk-pill kk-medal-master">✦ ${masterMedals} MASTER</span>` : ''}
       </div>
     `;
+
+    // Mission Type Filter Bar
+    const filterTabs = document.createElement('div');
+    filterTabs.className = 'kk-tabs';
+    filterTabs.style.flexShrink = '0';
+
+    const missionFilters: Array<{
+      id: MissionType | 'all';
+      label: string;
+      count: number;
+    }> = [
+      { id: 'all', label: 'ALL', count: MISSIONS.length },
+      ...MISSION_TYPE_ORDER.map((mt) => ({
+        id: mt as MissionType | 'all',
+        label: MISSION_TYPE_LABELS[mt],
+        count: typeCounts[mt],
+      })),
+    ];
+
+    for (const f of missionFilters) {
+      const btn = document.createElement('button');
+      btn.className = `kk-btn kk-btn-sm${this.missionTypeFilter === f.id ? ' kk-btn-active' : ''}`;
+      btn.style.whiteSpace = 'nowrap';
+      if (f.count === 0 && f.id !== 'all') {
+        btn.style.opacity = '0.55';
+      }
+      btn.textContent = `${f.label} (${f.count})`;
+      btn.onclick = () => {
+        this.cb.playUiSound('move');
+        this.missionTypeFilter = f.id;
+        this.renderMissionSelect(save);
+      };
+      filterTabs.appendChild(btn);
+    }
 
     const body = document.createElement('div');
     body.className = 'kk-screen-body';
     const grid = document.createElement('div');
     grid.className = 'kk-cards-grid';
 
-    for (const m of MISSIONS) {
+    if (filteredMissions.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'kk-card';
+      empty.style.gridColumn = '1 / -1';
+      empty.style.alignItems = 'center';
+      empty.style.textAlign = 'center';
+      const label =
+        this.missionTypeFilter === 'all'
+          ? 'ALL'
+          : MISSION_TYPE_LABELS[this.missionTypeFilter];
+      empty.innerHTML = `<div class="kk-card-meta">No <strong>${escapeHtml(label)}</strong> missions in this catalog yet.</div>`;
+      const showAllBtn = document.createElement('button');
+      showAllBtn.className = 'kk-btn kk-btn-sm kk-btn-primary';
+      showAllBtn.textContent = `SHOW ALL MISSIONS (${MISSIONS.length})`;
+      showAllBtn.onclick = () => {
+        this.cb.playUiSound('move');
+        this.missionTypeFilter = 'all';
+        this.renderMissionSelect(save);
+      };
+      empty.appendChild(showAllBtn);
+      grid.appendChild(empty);
+    }
+
+    for (const m of filteredMissions) {
       const medal = save.missionMedals[m.id] ?? 'none';
       const ch = getCharacterDef(m.characterId);
+      const typeLabel = MISSION_TYPE_LABELS[m.missionType];
+      const typeStyle = MISSION_TYPE_STYLES[m.missionType];
+      const scLabel = SPEED_CLASSES[m.speedClass]?.label ?? '100cc';
+      const venueName = m.trackId
+        ? getTrackDef(m.trackId).name
+        : m.arenaId
+          ? getArenaDef(m.arenaId).name
+          : 'Championship Venue';
+      const targetText =
+        m.missionType === 'bossFight' && m.bossHp
+          ? `${m.bossHp} Boss HP`
+          : `${m.targetCount}`;
+
       const card = document.createElement('div');
       card.className = 'kk-card';
 
       const head = document.createElement('div');
       head.className = 'kk-card-head';
       const left = document.createElement('div');
+      left.style.display = 'flex';
+      left.style.flexDirection = 'column';
+      left.style.gap = '4px';
       left.innerHTML = `
-        <div style="font-size:11px;font-weight:900;color:var(--kk-cyan);">MISSION #${String(m.index + 1).padStart(2, '0')} • ${m.missionType.toUpperCase()}</div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span style="font-size:11px;font-weight:900;color:var(--kk-cyan);">MISSION #${String(m.index + 1).padStart(2, '0')}</span>
+          <span class="kk-pill" style="font-size:10px;padding:2px 7px;border-color:${typeStyle.border};color:${typeStyle.color};background:${typeStyle.bg};">${typeLabel}</span>
+        </div>
         <h3 class="kk-card-title">${escapeHtml(m.title)}</h3>
       `;
       const preview = this.getPreviewClone(ch, 16);
       preview.style.width = '48px';
       preview.style.height = '48px';
+      preview.style.flexShrink = '0';
       head.appendChild(left);
       head.appendChild(preview);
 
@@ -1375,8 +1781,9 @@ export class MenusManager {
       meta.className = 'kk-card-meta';
       meta.innerHTML = `
         <div>${escapeHtml(m.description)}</div>
-        <div>Driver: <strong>${escapeHtml(ch.displayName)}</strong> • Target: <strong>${m.targetCount}</strong> • Limit: <strong>${m.timeLimitSec}s</strong></div>
-        <div>Gold ≤ <strong>${m.medalTimesSec.gold}s</strong> • Master ≤ <strong>${m.medalTimesSec.master}s</strong></div>
+        <div>Venue: <strong>${escapeHtml(venueName)}</strong> • <strong>${scLabel}</strong></div>
+        <div>Driver: <strong>${escapeHtml(ch.displayName)}</strong> • Target: <strong>${escapeHtml(targetText)}</strong> • Limit: <strong>${m.timeLimitSec}s</strong></div>
+        <div style="font-size:11px;font-family:var(--kk-font-mono);color:#c4d4f5;">BRZ ≤${m.medalTimesSec.bronze}s • SLV ≤${m.medalTimesSec.silver}s • GLD ≤${m.medalTimesSec.gold}s • MST ≤${m.medalTimesSec.master}s</div>
         <div style="margin-top:2px;"><span class="kk-pill kk-medal-${medal}">★ MEDAL: ${formatTrophyLabel(medal)}</span></div>
       `;
 
@@ -1407,6 +1814,8 @@ export class MenusManager {
     };
     footer.appendChild(backBtn);
 
+    shell.appendChild(header);
+    shell.appendChild(filterTabs);
     shell.appendChild(body);
     shell.appendChild(footer);
     this.overlay.appendChild(shell);
@@ -1793,7 +2202,6 @@ export class MenusManager {
     `;
 
     const tbody = table.querySelector('tbody')!;
-    const cupPts = [12, 10, 8, 6, 4, 3, 2, 1];
     for (const k of sorted) {
       const ord = formatOrdinal(k.rank);
       const tr = document.createElement('tr');
@@ -1805,7 +2213,7 @@ export class MenusManager {
         : formatRaceTime(k.finishTimeSec || state.raceTicks * SIM_DT);
       const col4 =
         mode === 'grandPrix'
-          ? `+${cupPts[Math.max(0, Math.min(7, k.rank - 1))]} (${gpSession?.pointsBySlot[k.slot] ?? 0} total)`
+          ? `+${CUP_POINTS[Math.max(0, Math.min(CUP_POINTS.length - 1, k.rank - 1))]} (${gpSession?.pointsBySlot[k.slot] ?? 0} total)`
           : `${k.rings} ◎  /  ${k.goldenShrooms} ★`;
       tr.innerHTML = `
         <td style="font-weight:900;color:${k.rank === 1 ? '#ffd43b' : '#fff'};">${ord.num}${ord.suffix}</td>
@@ -2004,22 +2412,43 @@ export class MenusManager {
   private renderTrophyRoom(save: SaveData): void {
     this.overlay.innerHTML = '';
 
+    const maxCupTrophies = CUPS.length * SPEED_CLASSES.length * 2;
     const cupCount = Object.values(save.cupTrophies).filter((r) => r !== 'none').length;
     const missionCount = Object.values(save.missionMedals).filter((r) => r !== 'none').length;
+    const unlockedCount = save.unlockedCharacters.length;
+
+    const unlockedChars = CHARACTERS.filter((c) =>
+      save.unlockedCharacters.includes(c.id)
+    );
+    if (
+      unlockedChars.length > 0 &&
+      !unlockedChars.some((c) => c.id === this.trophySelectedCharId)
+    ) {
+      this.trophySelectedCharId = unlockedChars[0].id;
+      this.cb.selectTrophyCharacter(this.trophySelectedCharId);
+    }
     const selectedChar = getCharacterDef(this.trophySelectedCharId);
+
+    const switchTurntableCharacter = (charId: string): void => {
+      this.cb.playUiSound('move');
+      this.trophySelectedCharId = charId;
+      this.cb.selectTrophyCharacter(charId);
+      this.renderTrophyRoom(save);
+    };
 
     const topBar = document.createElement('div');
     topBar.className = 'kk-trophy-bar';
     topBar.innerHTML = `
       <div>
         <h2 class="kk-screen-title" style="margin:0;">🏛 3D TROPHY ROOM</h2>
-        <div class="kk-screen-sub">Turntable Showcase: <strong style="color:#ffd43b;">${escapeHtml(selectedChar.displayName)}</strong> (${selectedChar.archetype})</div>
+        <div class="kk-screen-sub">Turntable Showcase: <strong style="color:#ffd43b;">${escapeHtml(selectedChar.displayName)}</strong> (${selectedChar.archetype}) • Racer #${selectedChar.slotIndex + 1}/${CHARACTERS.length}</div>
       </div>
-      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-        <span class="kk-pill kk-medal-gold">🏆 ${cupCount} CUP TROPHIES</span>
-        <span class="kk-pill kk-pill-ultra64">★ ${missionCount}/${MISSIONS.length} MISSIONS</span>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+        <span class="kk-pill kk-medal-gold" title="Across ${CUPS.length} Cups × ${SPEED_CLASSES.length} Speed Classes × Normal/Mirror">🏆 ${cupCount} / ${maxCupTrophies} CUP TROPHIES</span>
+        <span class="kk-pill kk-pill-ultra64">★ ${missionCount} / ${MISSIONS.length} MISSIONS</span>
+        <span class="kk-pill kk-pill-super16">🏎 ${unlockedCount} / ${CHARACTERS.length} RACERS</span>
         <span class="kk-pill">🏁 ${save.totalRacesCompleted} RACES</span>
-        <span class="kk-pill">💥 ${save.totalBattleWins} BATTLE WINS</span>
+        <span class="kk-pill">💥 ${save.totalBattleWins} WINS</span>
       </div>
     `;
 
@@ -2034,23 +2463,80 @@ export class MenusManager {
 
     const bottom = document.createElement('div');
     bottom.className = 'kk-trophy-bottom';
-    bottom.innerHTML = `<div style="font-size:11px;font-weight:900;letter-spacing:0.08em;color:var(--kk-cyan);">SELECT RACER FOR 3D TURNTABLE</div>`;
+
+    const switcherHead = document.createElement('div');
+    switcherHead.style.display = 'flex';
+    switcherHead.style.alignItems = 'center';
+    switcherHead.style.justifyContent = 'space-between';
+    switcherHead.style.gap = '10px';
+    switcherHead.style.flexWrap = 'wrap';
+    switcherHead.innerHTML = `
+      <div style="font-size:11px;font-weight:900;letter-spacing:0.08em;color:var(--kk-cyan);">
+        3D TURNTABLE RACER SWITCHER • ${unlockedCount}/${CHARACTERS.length} UNLOCKED
+      </div>
+    `;
+
+    const stepWrap = document.createElement('div');
+    stepWrap.className = 'kk-tabs';
+
+    const stepUnlocked = (delta: number): void => {
+      if (unlockedChars.length <= 1) return;
+      const curIdx = Math.max(
+        0,
+        unlockedChars.findIndex((c) => c.id === this.trophySelectedCharId)
+      );
+      const nextIdx =
+        (curIdx + delta + unlockedChars.length) % unlockedChars.length;
+      switchTurntableCharacter(unlockedChars[nextIdx].id);
+    };
+
+    const prevBtn = document.createElement('button');
+    prevBtn.className = 'kk-btn kk-btn-sm';
+    prevBtn.textContent = '◀ PREV';
+    prevBtn.disabled = unlockedChars.length <= 1;
+    prevBtn.onclick = () => stepUnlocked(-1);
+
+    const nextBtn = document.createElement('button');
+    nextBtn.className = 'kk-btn kk-btn-sm';
+    nextBtn.textContent = 'NEXT ▶';
+    nextBtn.disabled = unlockedChars.length <= 1;
+    nextBtn.onclick = () => stepUnlocked(1);
+
+    stepWrap.appendChild(prevBtn);
+    stepWrap.appendChild(nextBtn);
+    switcherHead.appendChild(stepWrap);
+    bottom.appendChild(switcherHead);
 
     const strip = document.createElement('div');
     strip.className = 'kk-trophy-strip';
+    let activeStripBtn: HTMLButtonElement | null = null;
     for (const ch of CHARACTERS) {
       const unlocked = save.unlockedCharacters.includes(ch.id);
+      const isSelected = ch.id === this.trophySelectedCharId;
       const btn = document.createElement('button');
-      btn.className = `kk-btn kk-btn-sm${ch.id === this.trophySelectedCharId ? ' kk-btn-active' : ''}`;
+      btn.className = `kk-btn kk-btn-sm${isSelected ? ' kk-btn-active' : ''}`;
       btn.style.flexShrink = '0';
+      btn.style.whiteSpace = 'nowrap';
+      btn.style.gap = '6px';
+      btn.style.padding = '4px 10px';
       btn.disabled = !unlocked;
-      btn.textContent = unlocked ? ch.displayName : `🔒 ${ch.displayName}`;
-      btn.onclick = () => {
-        this.cb.playUiSound('move');
-        this.trophySelectedCharId = ch.id;
-        this.cb.selectTrophyCharacter(ch.id);
-        this.renderTrophyRoom(save);
-      };
+      btn.title = unlocked
+        ? `${ch.displayName} (${ch.archetype})`
+        : `Locked: ${describeUnlock(ch)}`;
+
+      const thumb = this.getPreviewClone(ch, 16);
+      thumb.style.width = '24px';
+      thumb.style.height = '24px';
+      thumb.style.flexShrink = '0';
+      if (!unlocked) thumb.style.filter = 'grayscale(1) brightness(0.55)';
+      btn.appendChild(thumb);
+
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = unlocked ? ch.displayName : `🔒 ${ch.displayName}`;
+      btn.appendChild(nameSpan);
+
+      btn.onclick = () => switchTurntableCharacter(ch.id);
+      if (isSelected) activeStripBtn = btn;
       strip.appendChild(btn);
     }
 
@@ -2058,5 +2544,9 @@ export class MenusManager {
 
     this.overlay.appendChild(topBar);
     this.overlay.appendChild(bottom);
+
+    if (activeStripBtn && typeof activeStripBtn.scrollIntoView === 'function') {
+      activeStripBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
   }
 }
