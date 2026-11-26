@@ -20,7 +20,7 @@ interface CharacterSeed {
 }
 
 const CHARACTER_SEEDS: readonly CharacterSeed[] = [
-  // ---- Cycle 1 (Slots 0..9 — Primary Wave 1 Default-Unlocked Roster) ----
+  // ---- Cycle 1 (Slots 0..9 — Default-Unlocked Starter Roster) ----
   {
     // 0: Josh
     stats: { topSpeed: 3, accel: 4, handling: 3 },
@@ -192,9 +192,9 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
     unlockCondition: { type: 'default' },
   },
 
-  // ---- Cycle 2 (Slots 10..19 — Turbo Variant Racers) ----
+  // ---- Cycle 2 (Slots 10..19 — 10 Shipped Cup Champion Unlocks) ----
   {
-    // 10: Josh 2
+    // 10: Josh 2 — VR Meloon Cup Champion
     stats: { topSpeed: 4, accel: 4, handling: 3 },
     archetype: 'All-Rounder',
     palette: {
@@ -211,7 +211,7 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
     unlockCondition: { type: 'cup', cupId: 'cup-vr-meloon' },
   },
   {
-    // 11: krunked 2
+    // 11: krunked 2 — VR Pangapple Cup Champion
     stats: { topSpeed: 4, accel: 2, handling: 5 },
     archetype: 'Drifter',
     palette: {
@@ -225,10 +225,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#2c124d',
     },
     hornPitchHz: 554,
-    unlockCondition: { type: 'cup', cupId: 'cup-s16-square' },
+    unlockCondition: { type: 'cup', cupId: 'cup-vr-pangapple' },
   },
   {
-    // 12: Scott 2
+    // 12: Scott 2 — VR Gelato Cup Champion
     stats: { topSpeed: 5, accel: 3, handling: 3 },
     archetype: 'Speedster',
     palette: {
@@ -242,10 +242,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#1d3557',
     },
     hornPitchHz: 349,
-    unlockCondition: { type: 'cup', cupId: 'cup-adv-knight' },
+    unlockCondition: { type: 'cup', cupId: 'cup-vr-gelato' },
   },
   {
-    // 13: Jared 2
+    // 13: Jared 2 — VR Loconut Cup Champion
     stats: { topSpeed: 5, accel: 2, handling: 3 },
     archetype: 'Heavyweight',
     palette: {
@@ -259,10 +259,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#3b1e1e',
     },
     hornPitchHz: 277,
-    unlockCondition: { type: 'cup', cupId: 'cup-u64-emerald' },
+    unlockCondition: { type: 'cup', cupId: 'cup-vr-loconut' },
   },
   {
-    // 14: D-Love 2
+    // 14: D-Love 2 — Super 16 Square Cup Champion
     stats: { topSpeed: 3, accel: 5, handling: 3 },
     archetype: 'Accel Ace',
     palette: {
@@ -276,10 +276,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#3a346e',
     },
     hornPitchHz: 622,
-    unlockCondition: { type: 'missions', count: 1 },
+    unlockCondition: { type: 'cup', cupId: 'cup-s16-square' },
   },
   {
-    // 15: Panyard 2
+    // 15: Panyard 2 — Super 16 Circle Cup Champion
     stats: { topSpeed: 3, accel: 4, handling: 4 },
     archetype: 'All-Rounder',
     palette: {
@@ -293,10 +293,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#1f4022',
     },
     hornPitchHz: 415,
-    unlockCondition: { type: 'missions', count: 2 },
+    unlockCondition: { type: 'cup', cupId: 'cup-s16-circle' },
   },
   {
-    // 16: C-Wade 2
+    // 16: C-Wade 2 — Super 16 Triangle Cup Champion
     stats: { topSpeed: 5, accel: 3, handling: 2 },
     archetype: 'Speedster',
     palette: {
@@ -310,10 +310,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#1c3a50',
     },
     hornPitchHz: 370,
-    unlockCondition: { type: 'trophies', count: 1 },
+    unlockCondition: { type: 'cup', cupId: 'cup-s16-triangle' },
   },
   {
-    // 17: Mowissa 2
+    // 17: Mowissa 2 — Super 16 Diamond Cup Champion
     stats: { topSpeed: 3, accel: 3, handling: 5 },
     archetype: 'Drifter',
     palette: {
@@ -327,10 +327,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#1c3b42',
     },
     hornPitchHz: 698,
-    unlockCondition: { type: 'trophies', count: 2 },
+    unlockCondition: { type: 'cup', cupId: 'cup-s16-diamond' },
   },
   {
-    // 18: Violet 2
+    // 18: Violet 2 — Advance Knight Cup Champion
     stats: { topSpeed: 2, accel: 5, handling: 4 },
     archetype: 'Accel Ace',
     palette: {
@@ -344,10 +344,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#3c096c',
     },
     hornPitchHz: 523,
-    unlockCondition: { type: 'trophies', count: 3 },
+    unlockCondition: { type: 'cup', cupId: 'cup-adv-knight' },
   },
   {
-    // 19: Ozias 2
+    // 19: Ozias 2 — Ultra 64 Emerald Cup Champion
     stats: { topSpeed: 5, accel: 3, handling: 2 },
     archetype: 'Heavyweight',
     palette: {
@@ -361,12 +361,12 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#343a40',
     },
     hornPitchHz: 233,
-    unlockCondition: { type: 'trophies', count: 4 },
+    unlockCondition: { type: 'cup', cupId: 'cup-u64-emerald' },
   },
 
-  // ---- Cycle 3 (Slots 20..29 — Grand Championship Variant Racers) ----
+  // ---- Cycle 3 (Slots 20..29 — Ultra Cup, Mission Mania & Trophy Milestones) ----
   {
-    // 20: Josh 3
+    // 20: Josh 3 — Ultra 64 Ruby Cup Champion
     stats: { topSpeed: 4, accel: 3, handling: 4 },
     archetype: 'All-Rounder',
     palette: {
@@ -380,10 +380,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#4a141c',
     },
     hornPitchHz: 480,
-    unlockCondition: { type: 'trophies', count: 5 },
+    unlockCondition: { type: 'cup', cupId: 'cup-u64-ruby' },
   },
   {
-    // 21: krunked 3
+    // 21: krunked 3 — Ultra 64 Sapphire Cup Champion
     stats: { topSpeed: 3, accel: 4, handling: 4 },
     archetype: 'Drifter',
     palette: {
@@ -397,10 +397,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#1c2b45',
     },
     hornPitchHz: 587,
-    unlockCondition: { type: 'trophies', count: 6 },
+    unlockCondition: { type: 'cup', cupId: 'cup-u64-sapphire' },
   },
   {
-    // 22: Scott 3
+    // 22: Scott 3 — Mission Mania Rookie (2 Medals)
     stats: { topSpeed: 5, accel: 3, handling: 2 },
     archetype: 'Speedster',
     palette: {
@@ -414,10 +414,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#243252',
     },
     hornPitchHz: 360,
-    unlockCondition: { type: 'trophies', count: 7 },
+    unlockCondition: { type: 'missions', count: 2 },
   },
   {
-    // 23: Jared 3
+    // 23: Jared 3 — Mission Mania Challenger (5 Medals)
     stats: { topSpeed: 5, accel: 2, handling: 3 },
     archetype: 'Heavyweight',
     palette: {
@@ -431,10 +431,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#331547',
     },
     hornPitchHz: 247,
-    unlockCondition: { type: 'trophies', count: 8 },
+    unlockCondition: { type: 'missions', count: 5 },
   },
   {
-    // 24: D-Love 3
+    // 24: D-Love 3 — Mission Mania Veteran (10 Medals)
     stats: { topSpeed: 3, accel: 5, handling: 3 },
     archetype: 'Accel Ace',
     palette: {
@@ -448,10 +448,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#451a34',
     },
     hornPitchHz: 640,
-    unlockCondition: { type: 'trophies', count: 9 },
+    unlockCondition: { type: 'missions', count: 10 },
   },
   {
-    // 25: Panyard 3
+    // 25: Panyard 3 — Mission Mania Ace (14 Medals)
     stats: { topSpeed: 4, accel: 4, handling: 3 },
     archetype: 'All-Rounder',
     palette: {
@@ -465,10 +465,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#1c3b47',
     },
     hornPitchHz: 430,
-    unlockCondition: { type: 'trophies', count: 10 },
+    unlockCondition: { type: 'missions', count: 14 },
   },
   {
-    // 26: C-Wade 3
+    // 26: C-Wade 3 — Trophy Collector (8 Cup Trophies)
     stats: { topSpeed: 4, accel: 4, handling: 3 },
     archetype: 'Speedster',
     palette: {
@@ -482,10 +482,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#2d3b42',
     },
     hornPitchHz: 380,
-    unlockCondition: { type: 'trophies', count: 11 },
+    unlockCondition: { type: 'trophies', count: 8 },
   },
   {
-    // 27: Mowissa 3
+    // 27: Mowissa 3 — Trophy Master (16 Cup Trophies)
     stats: { topSpeed: 2, accel: 4, handling: 5 },
     archetype: 'Drifter',
     palette: {
@@ -499,10 +499,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#2c3061',
     },
     hornPitchHz: 720,
-    unlockCondition: { type: 'trophies', count: 12 },
+    unlockCondition: { type: 'trophies', count: 16 },
   },
   {
-    // 28: Violet 3
+    // 28: Violet 3 — Grand Tour Legend (24 Cup Trophies)
     stats: { topSpeed: 3, accel: 4, handling: 4 },
     archetype: 'Accel Ace',
     palette: {
@@ -516,10 +516,10 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#2d1659',
     },
     hornPitchHz: 540,
-    unlockCondition: { type: 'trophies', count: 13 },
+    unlockCondition: { type: 'trophies', count: 24 },
   },
   {
-    // 29: Ozias 3
+    // 29: Ozias 3 — Hall of Fame Sovereign (36 Cup Trophies)
     stats: { topSpeed: 5, accel: 3, handling: 3 },
     archetype: 'Heavyweight',
     palette: {
@@ -533,7 +533,7 @@ const CHARACTER_SEEDS: readonly CharacterSeed[] = [
       seat: '#343a40',
     },
     hornPitchHz: 210,
-    unlockCondition: { type: 'trophies', count: 14 },
+    unlockCondition: { type: 'trophies', count: 36 },
   },
 ];
 
