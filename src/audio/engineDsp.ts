@@ -1,6 +1,7 @@
 import {
   GEARBOX_CURVE,
   GroundType,
+  START_REV_CONFIG,
   type KartState,
   type SimPhase,
 } from '../contracts/index.js';
@@ -236,6 +237,12 @@ export class KartEngineDsp {
   private active = false;
   private disposed = false;
 
+  // Dynamic gear-shift RPM dip/surge tracking
+  private lastKartId = -1;
+  private lastGear = -1;
+  private lastTick = -1;
+  private shiftKickTicks = 0;
+
   constructor(
     ctx: AudioContext,
     destination: AudioNode,
@@ -324,18 +331,83 @@ export class KartEngineDsp {
 
     let rpmNorm = clamp01((gearIdx / (GEARBOX_CURVE.length - 1)) * 0.56 + inGearRatio * 0.44);
 
-    // Countdown start-line revving tracks startRevCharge directly
-    if (phase === 'countdown') {
-      const revRatio = clamp01(kart.startRevCharge / 1.35);
-      rpmNorm = Math.max(rpmNorm, revRatio * 0.92);
+    // Track gear-shift dip & surge cleanly across advancing ticks
+    if (
+      this.lastKartId !== kart.id ||
+      phase === 'countdown' ||
+      tick < this.lastTick
+    ) {
+      this.lastKartId = kart.id;
+      this.lastGear = gearIdx;
+      this.lastTick = tick;
+      this.shiftKickTicks = 0;
+    } else if (tick > this.lastTick) {
+      const dtTicks = Math.min(4, tick - this.lastTick);
+      if (
+        phase === 'racing' &&
+        this.lastGear >= 0 &&
+        gearIdx > this.lastGear &&
+        gearIdx >= 1 &&
+        kart.grounded &&
+        kart.alive &&
+        kart.startRevStallTicks <= 0
+      ) {
+        this.shiftKickTicks = 14;
+      } else if (this.shiftKickTicks > 0) {
+        this.shiftKickTicks = Math.max(0, this.shiftKickTicks - dtTicks);
+      }
+      this.lastGear = gearIdx;
+      this.lastTick = tick;
     }
 
-    const boostActive = kart.boostTimer > 0 || kart.goldenTimer > 0;
-    const boostIntensity = kart.goldenTimer > 0
+    let shiftPitchMult = 1.0;
+    let shiftCutoffBonus = 0;
+    let shiftQBonus = 0;
+    let shiftTriBoost = 0;
+    if (this.shiftKickTicks > 10) {
+      // Brief crisp clutch RPM dip right at shift point
+      shiftPitchMult = 0.935;
+      shiftCutoffBonus = -110;
+    } else if (this.shiftKickTicks > 0) {
+      // Exciting post-shift harmonic pitch kick & resonant filter flare
+      const surgeEnv = this.shiftKickTicks / 10;
+      shiftPitchMult = 1 + 0.052 * surgeEnv;
+      shiftCutoffBonus = 560 * surgeEnv;
+      shiftQBonus = 1.05 * surgeEnv;
+      shiftTriBoost = 0.09 * surgeEnv;
+    }
+
+    // Countdown start-line revving tracks startRevCharge with green sweet-spot resonance
+    let countdownRevving = false;
+    let countdownSweetSpot = false;
+    let countdownNearOverRev = false;
+    if (phase === 'countdown') {
+      const revRatio = clamp01(kart.startRevCharge / START_REV_CONFIG.overRevThreshold);
+      rpmNorm = Math.max(rpmNorm, revRatio * 0.94);
+      countdownRevving = kart.startRevCharge > 0.03 && kart.startRevStallTicks <= 0;
+      countdownSweetSpot =
+        countdownRevving &&
+        gearIdx >= START_REV_CONFIG.sweetSpotMinGear &&
+        kart.startRevCharge <= START_REV_CONFIG.sweetSpotMaxCharge;
+      countdownNearOverRev =
+        countdownRevving &&
+        kart.startRevCharge > START_REV_CONFIG.sweetSpotMaxCharge;
+    }
+
+    const goldenActive = kart.goldenTimer > 0;
+    const boostActive = kart.boostTimer > 0 || goldenActive;
+    const boostIntensity = goldenActive
       ? 1.0
       : boostActive
         ? clamp01(0.45 + kart.boostTier * 0.18 + Math.min(1, kart.boostTimer) * 0.15)
         : 0;
+    const slipstreamActive =
+      phase === 'racing' &&
+      !goldenActive &&
+      (kart.slipstreamActive || kart.slipstreamTimer >= 0.45);
+    const slipstreamStrength = slipstreamActive
+      ? clamp01(0.42 + (kart.slipstreamTimer / 3.0) * 0.58)
+      : 0;
     const airborne = kart.hopActive || !kart.grounded;
 
     // Base frequency tracks 8-gear curve cleanly from warm kart idle (~58 Hz) to high-rev scream (~285 Hz)
@@ -346,8 +418,17 @@ export class KartEngineDsp {
       const sputter = 0.85 + 0.15 * Math.sin(tick * 1.15);
       baseFreq = 44 * sputter;
     } else {
+      baseFreq *= shiftPitchMult;
+      if (countdownSweetSpot) {
+        baseFreq *= 1.055;
+      } else if (countdownNearOverRev) {
+        baseFreq *= 1.09 + 0.025 * Math.sin(tick * 2.2);
+      }
       if (boostActive) {
         baseFreq *= 1 + 0.22 + boostIntensity * 0.12;
+      }
+      if (slipstreamActive) {
+        baseFreq *= 1 + 0.055 * slipstreamStrength;
       }
       if (airborne) {
         baseFreq *= 1.11;
@@ -360,17 +441,64 @@ export class KartEngineDsp {
       }
     }
 
-    // Subtle organic engine purr modulation so steady speed feels alive
-    const microFlutter = 1 + 0.008 * Math.sin(tick * 0.95);
+    // Subtle organic engine purr modulation (warmer growl while countdown revving)
+    const flutterAmp = countdownRevving ? 0.015 : 0.008;
+    const flutterRate = countdownRevving ? 1.15 : 0.95;
+    const microFlutter = 1 + flutterAmp * Math.sin(tick * flutterRate);
     const finalFreq = clamp(baseFreq * microFlutter, 36, 360);
 
-    // Triangle oscillator tracks slightly harmonic when boosting for exciting overdrive timbre
-    const triRatio = boostActive ? 1.502 : 1.003;
-    smoothParam(this.sawOsc.frequency, finalFreq, now, 0.025);
-    smoothParam(this.triOsc.frequency, clamp(finalFreq * triRatio, 36, 540), now, 0.025);
+    // Triangle oscillator adds rich harmonic shimmer on golden overdrive, boost, slipstream & sweet-spot rev
+    let triRatio = 1.003;
+    if (goldenActive) {
+      triRatio = 2.004 + 0.014 * Math.sin(tick * 1.35);
+    } else if (boostActive) {
+      triRatio = 1.502;
+    } else if (slipstreamActive) {
+      triRatio = 1.252 + 0.248 * slipstreamStrength;
+    } else if (countdownSweetSpot) {
+      triRatio = 1.498;
+    }
+    smoothParam(this.sawOsc.frequency, finalFreq, now, 0.022);
+    smoothParam(this.triOsc.frequency, clamp(finalFreq * triRatio, 36, 620), now, 0.022);
 
-    // Lowpass resonant filter opens with RPM, boost, and hop unloading
-    let cutoff = 270 + rpmNorm * 1680 + boostIntensity * 1050 + (airborne ? 340 : 0);
+    // Subtle saw/tri harmonic balance shaping
+    const targetSawMix = clamp(
+      0.55 + (countdownRevving ? 0.09 : 0) + (goldenActive ? 0.06 : 0),
+      0.45,
+      0.72
+    );
+    const targetTriMix = clamp(
+      0.65 +
+        shiftTriBoost +
+        (goldenActive ? 0.14 : 0) +
+        (slipstreamActive ? 0.09 * slipstreamStrength : 0) +
+        (countdownSweetSpot ? 0.08 : 0),
+      0.55,
+      0.86
+    );
+    smoothParam(this.sawMix.gain, targetSawMix, now, 0.035);
+    smoothParam(this.triMix.gain, targetTriMix, now, 0.035);
+
+    // Lowpass resonant filter opens with RPM, shift flare, countdown sweet spot, slipstream & overdrive
+    let cutoff =
+      270 +
+      rpmNorm * 1680 +
+      boostIntensity * 1050 +
+      shiftCutoffBonus +
+      (airborne ? 340 : 0);
+    if (countdownSweetSpot) {
+      cutoff += 640;
+    } else if (countdownNearOverRev) {
+      cutoff += 780;
+    } else if (countdownRevving) {
+      cutoff += 220;
+    }
+    if (goldenActive) {
+      cutoff += 420 + 260 * Math.sin(tick * 1.25);
+    } else if (slipstreamActive) {
+      cutoff += (480 + 260 * Math.sin(tick * 0.72)) * slipstreamStrength;
+    }
+
     if (kart.startRevStallTicks > 0) {
       cutoff = 190;
     } else if (
@@ -380,12 +508,27 @@ export class KartEngineDsp {
     ) {
       cutoff *= 0.78;
     }
-    const filterQ = clamp(2.2 + rpmNorm * 1.6 + boostIntensity * 1.7 + (airborne ? 0.5 : 0), 1.5, 6.5);
-    smoothParam(this.engineFilter.frequency, clamp(cutoff, 140, 4200), now, 0.03);
-    smoothParam(this.engineFilter.Q, filterQ, now, 0.04);
+    const filterQ = clamp(
+      2.2 +
+        rpmNorm * 1.6 +
+        boostIntensity * 1.7 +
+        shiftQBonus +
+        (countdownSweetSpot ? 1.5 : countdownNearOverRev ? 1.9 : 0) +
+        (goldenActive ? 1.0 : slipstreamActive ? 0.95 * slipstreamStrength : 0) +
+        (airborne ? 0.5 : 0),
+      1.5,
+      7.2
+    );
+    smoothParam(this.engineFilter.frequency, clamp(cutoff, 140, 4800), now, 0.026);
+    smoothParam(this.engineFilter.Q, filterQ, now, 0.035);
 
     // Engine level stays tasteful beneath arcade music and punchy SFX
-    let targetEngineGain = 0.085 + rpmNorm * 0.085 + boostIntensity * 0.045;
+    let targetEngineGain =
+      0.085 +
+      rpmNorm * 0.085 +
+      boostIntensity * 0.045 +
+      (countdownSweetSpot ? 0.02 : 0) +
+      (slipstreamActive ? 0.015 * slipstreamStrength : 0);
     if (kart.respawnTimer > 0 || !kart.alive) {
       targetEngineGain = 0.02;
     } else if (phase === 'finished' || kart.finished) {
@@ -393,7 +536,7 @@ export class KartEngineDsp {
     }
     smoothParam(this.engineGain.gain, clamp(targetEngineGain, 0, 0.24), now, 0.04);
 
-    // Tire screech channel modulated smoothly by driftState !== 'none'
+    // Tire screech channel modulated smoothly by driftState !== 'none' with electrified Tier 3 tension
     const isDrifting =
       phase === 'racing' &&
       !kart.finished &&
@@ -403,14 +546,20 @@ export class KartEngineDsp {
       speedAbs > 36;
 
     if (isDrifting) {
-      const tierNorm = clamp01(kart.driftTier / 3);
-      let screechFreq = 1220 + tierNorm * 920 + speedRatio * 260;
-      let screechQ = 5.4 + tierNorm * 3.2;
+      const driftTier = clamp(Math.floor(kart.driftTier), 0, 3);
+      const tierFreqs = [1180, 1560, 2020, 2540] as const;
+      const tierQs = [4.6, 6.2, 7.9, 9.8] as const;
+      const tierLevels = [0.052, 0.075, 0.098, 0.125] as const;
+      const wobbleAmps = [0.032, 0.042, 0.056, 0.078] as const;
+      const wobbleRates = [0.75, 0.98, 1.28, 1.95] as const;
+
+      let screechFreq: number = tierFreqs[driftTier] + speedRatio * 260;
+      let screechQ: number = tierQs[driftTier];
       let surfaceScale = 1.0;
 
       if (kart.groundType === GroundType.Ice) {
         screechFreq *= 1.22;
-        screechQ = 8.5;
+        screechQ = Math.max(8.5, screechQ + 1.2);
         surfaceScale = 0.8;
       } else if (
         kart.groundType === GroundType.Sand ||
@@ -418,24 +567,28 @@ export class KartEngineDsp {
         kart.groundType === GroundType.Snow
       ) {
         screechFreq *= 0.62;
-        screechQ = 2.6;
+        screechQ = 2.6 + driftTier * 0.45;
         surfaceScale = 0.75;
       } else if (
         kart.groundType === GroundType.Water ||
         kart.groundType === GroundType.ShallowWater
       ) {
         screechFreq *= 0.75;
-        screechQ = 2.2;
+        screechQ = 2.2 + driftTier * 0.35;
         surfaceScale = 0.85;
       }
 
-      // Slight flutter with steering drift angle
-      const wobble = 1 + 0.04 * Math.sin(tick * 0.8);
-      const screechLevel = clamp((0.055 + tierNorm * 0.06 + speedRatio * 0.045) * surfaceScale, 0, 0.18);
+      // Expressive flutter that electrifies and tightens on Tier 3 pre-release
+      const wobble = 1 + wobbleAmps[driftTier] * Math.sin(tick * wobbleRates[driftTier]);
+      const screechLevel = clamp(
+        (tierLevels[driftTier] + speedRatio * 0.042) * surfaceScale,
+        0,
+        0.19
+      );
 
-      smoothParam(this.screechFilter.frequency, clamp(screechFreq * wobble, 500, 3400), now, 0.035);
-      smoothParam(this.screechFilter.Q, screechQ, now, 0.04);
-      smoothParam(this.screechGain.gain, screechLevel, now, 0.035);
+      smoothParam(this.screechFilter.frequency, clamp(screechFreq * wobble, 500, 3800), now, 0.03);
+      smoothParam(this.screechFilter.Q, clamp(screechQ, 1.8, 11.5), now, 0.035);
+      smoothParam(this.screechGain.gain, screechLevel, now, 0.032);
     } else {
       smoothParam(this.screechGain.gain, 0, now, 0.03);
     }
@@ -452,6 +605,10 @@ export class KartEngineDsp {
   pause(): void {
     if (this.disposed) return;
     this.active = false;
+    this.lastKartId = -1;
+    this.lastGear = -1;
+    this.lastTick = -1;
+    this.shiftKickTicks = 0;
     const now = this.ctx.currentTime;
     smoothParam(this.screechGain.gain, 0, now, 0.025);
     smoothParam(this.outputGain.gain, 0, now, 0.025);
@@ -461,6 +618,10 @@ export class KartEngineDsp {
     if (this.disposed) return;
     this.disposed = true;
     this.active = false;
+    this.lastKartId = -1;
+    this.lastGear = -1;
+    this.lastTick = -1;
+    this.shiftKickTicks = 0;
     const now = this.ctx.currentTime;
 
     smoothParam(this.outputGain.gain, 0, now, 0.008);

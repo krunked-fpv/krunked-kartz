@@ -132,6 +132,17 @@ export class AudioEngine {
   private readonly activeProjectileIds = new Set<number>();
   private lastResumeAttemptMs = 0;
 
+  // Primary human kart state-transition tracking (landing, rank climb, high-gear shift)
+  private trackedKartId = -1;
+  private trackedPhase: SimState['phase'] | null = null;
+  private trackedLastTick = -1;
+  private trackedPrevGrounded = true;
+  private trackedAirTicks = 0;
+  private trackedPrevRank = -1;
+  private trackedPrevGear = -1;
+  private lastOvertakeAtSec = -100;
+  private lastGearUpshiftAtSec = -100;
+
   constructor(packManager?: PackManager) {
     this.packManager = packManager ?? null;
     if (this.packManager && typeof this.packManager.subscribe === 'function') {
@@ -255,6 +266,7 @@ export class AudioEngine {
     this.engineDsp?.pause();
     this.rouletteTickCounter = 0;
     this.prevProjectileBounces.clear();
+    this.resetKartTracking();
   }
 
   /**
@@ -275,12 +287,15 @@ export class AudioEngine {
 
     const primaryKart = listeners[0] ?? null;
 
-    // Detect final-lap event or live lap counter & golden star timer for music overrides
+    // Detect final-lap or race-go events & live lap/golden states
     let sawListenerFinalLap = false;
+    let sawRaceGo = false;
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       if (ev.type === 'finalLap' && isListenerKart(ev.kartId, listeners)) {
         sawListenerFinalLap = true;
+      } else if (ev.type === 'raceGo') {
+        sawRaceGo = true;
       }
     }
 
@@ -339,6 +354,92 @@ export class AudioEngine {
       }
     }
 
+    // Track primary human kart state transitions cleanly even if audio unlocks mid-race
+    let landingIntensity = 0;
+    let overtakeRank = 0;
+    let upshiftGear = 0;
+    const nowSec =
+      this.ctx && this.ctx.state !== 'closed'
+        ? this.ctx.currentTime
+        : state.raceTicks / 60;
+
+    if (!primaryKart) {
+      this.resetKartTracking();
+    } else if (
+      state.phase === 'countdown' ||
+      sawRaceGo ||
+      this.trackedKartId !== primaryKart.id ||
+      state.tick < this.trackedLastTick ||
+      (this.trackedPhase !== 'racing' && state.phase === 'racing')
+    ) {
+      // Seed cleanly on race start / restart / kart switch without firing false cues
+      const restarted = state.tick < this.trackedLastTick;
+      this.trackedKartId = primaryKart.id;
+      this.trackedPhase = state.phase;
+      this.trackedLastTick = state.tick;
+      this.trackedPrevGrounded = primaryKart.grounded;
+      this.trackedAirTicks = 0;
+      this.trackedPrevRank = primaryKart.rank;
+      this.trackedPrevGear = primaryKart.gear;
+      if (state.phase === 'countdown' || restarted) {
+        this.lastOvertakeAtSec = -100;
+        this.lastGearUpshiftAtSec = -100;
+      }
+    } else if (state.tick > this.trackedLastTick) {
+      const dtTicks = Math.min(4, state.tick - this.trackedLastTick);
+      const isActiveRacer =
+        state.phase === 'racing' &&
+        primaryKart.alive &&
+        !primaryKart.finished &&
+        primaryKart.respawnTimer <= 0;
+
+      if (isActiveRacer) {
+        // 1. Air-to-ground landing thump after >= 10 ticks off-ground
+        if (primaryKart.cannonTimer > 0) {
+          this.trackedAirTicks = 0;
+        } else if (!primaryKart.grounded) {
+          this.trackedAirTicks += dtTicks;
+        } else {
+          if (!this.trackedPrevGrounded && this.trackedAirTicks >= 10) {
+            landingIntensity = 0.45 + clamp01((this.trackedAirTicks - 10) / 36) * 0.55;
+          }
+          this.trackedAirTicks = 0;
+        }
+
+        // 2. Rank climb / overtake during racing after raceTicks > 120 (>= 1.2s cooldown)
+        if (
+          state.raceTicks > 120 &&
+          this.trackedPrevRank > 0 &&
+          primaryKart.rank > 0 &&
+          primaryKart.rank < this.trackedPrevRank &&
+          nowSec - this.lastOvertakeAtSec >= 1.2
+        ) {
+          overtakeRank = primaryKart.rank;
+          this.lastOvertakeAtSec = nowSec;
+        }
+
+        // 3. Subtle high-gear upshift flutter/pop (gear >= 3, cooldown-throttled)
+        if (
+          primaryKart.grounded &&
+          this.trackedPrevGear >= 0 &&
+          primaryKart.gear >= 3 &&
+          primaryKart.gear > this.trackedPrevGear &&
+          nowSec - this.lastGearUpshiftAtSec >= 0.35
+        ) {
+          upshiftGear = primaryKart.gear;
+          this.lastGearUpshiftAtSec = nowSec;
+        }
+      } else {
+        this.trackedAirTicks = 0;
+      }
+
+      this.trackedPhase = state.phase;
+      this.trackedLastTick = state.tick;
+      this.trackedPrevGrounded = primaryKart.grounded;
+      this.trackedPrevRank = primaryKart.rank;
+      this.trackedPrevGear = primaryKart.gear;
+    }
+
     // If AudioContext is unavailable or not running yet, skip Web Audio scheduling cleanly
     if (!this.ctx || this.ctx.state === 'closed') return;
     if (this.ctx.state !== 'running') {
@@ -367,6 +468,17 @@ export class AudioEngine {
 
     if (!this.synthSfx || this.settings.muted || this.settings.masterVolume <= 0.001 || this.settings.sfxVolume <= 0.001) {
       return;
+    }
+
+    // Fire expressive kart transition SFX cues cleanly within the 24-voice budget
+    if (landingIntensity > 0) {
+      this.synthSfx.playLandingThump(landingIntensity, 0.85);
+    }
+    if (overtakeRank > 0) {
+      this.synthSfx.playOvertakeWhoosh(overtakeRank, 0.85);
+    }
+    if (upshiftGear >= 3) {
+      this.synthSfx.playGearUpshift(upshiftGear, 0.45);
     }
 
     // Rapid item roulette ticking while a human kart's roulette is spinning
@@ -467,6 +579,7 @@ export class AudioEngine {
 
     this.prevProjectileBounces.clear();
     this.activeProjectileIds.clear();
+    this.resetKartTracking();
 
     try {
       this.engineGain?.disconnect();
@@ -498,6 +611,18 @@ export class AudioEngine {
   // ---------------------------------------------------------------------------
   // INTERNAL SETUP & EXHAUSTIVE EVENT ROUTING
   // ---------------------------------------------------------------------------
+
+  private resetKartTracking(): void {
+    this.trackedKartId = -1;
+    this.trackedPhase = null;
+    this.trackedLastTick = -1;
+    this.trackedPrevGrounded = true;
+    this.trackedAirTicks = 0;
+    this.trackedPrevRank = -1;
+    this.trackedPrevGear = -1;
+    this.lastOvertakeAtSec = -100;
+    this.lastGearUpshiftAtSec = -100;
+  }
 
   private initAudioGraph(): void {
     const AudioCtxCtor = getAudioContextCtor();

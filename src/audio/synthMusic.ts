@@ -789,6 +789,7 @@ export class SynthMusic {
   private readonly ctx: AudioContext;
   private readonly voiceBudget: VoiceBudget;
   private readonly noiseBuffer: AudioBuffer;
+  private readonly musicToneFilter: BiquadFilterNode;
   private readonly musicOutGain: GainNode;
 
   private activeKey: MusicTrackKey = 'title';
@@ -812,8 +813,16 @@ export class SynthMusic {
     this.voiceBudget = voiceBudget;
     this.noiseBuffer = noiseBuffer;
 
+    const now = ctx.currentTime;
+    this.musicToneFilter = ctx.createBiquadFilter();
+    this.musicToneFilter.type = 'highshelf';
+    this.musicToneFilter.frequency.setValueAtTime(2200, now);
+    this.musicToneFilter.gain.setValueAtTime(0, now);
+
     this.musicOutGain = ctx.createGain();
-    this.musicOutGain.gain.setValueAtTime(0, ctx.currentTime);
+    this.musicOutGain.gain.setValueAtTime(0, now);
+
+    this.musicToneFilter.connect(this.musicOutGain);
     this.musicOutGain.connect(destination);
   }
 
@@ -842,20 +851,32 @@ export class SynthMusic {
     this.activeTranspose = resolved.transpose;
 
     const now = this.ctx.currentTime;
+    // Smooth brighter shelf lift during Final Lap (1.12x BPM) and Golden Overdrive
+    const targetShelfDb = this.golden ? 3.8 : this.finalLap ? 2.5 : 0;
+    const targetOutGain = this.golden ? 1.03 : this.finalLap ? 1.02 : 1.0;
+    smoothParam(this.musicToneFilter.gain, targetShelfDb, now, 0.14);
+
     if (trackChanged) {
       this.stepIndex = 0;
       this.nextStepTime = now + 0.04;
       // Smooth click-free dip and swell when switching tracks
       try {
-        this.musicOutGain.gain.cancelScheduledValues(now);
-        this.musicOutGain.gain.setValueAtTime(this.musicOutGain.gain.value, now);
-        this.musicOutGain.gain.linearRampToValueAtTime(0.2, now + 0.02);
-        this.musicOutGain.gain.linearRampToValueAtTime(1.0, now + 0.085);
+        const withHold = this.musicOutGain.gain as AudioParam & {
+          cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+        };
+        if (typeof withHold.cancelAndHoldAtTime === 'function') {
+          withHold.cancelAndHoldAtTime(now);
+        } else {
+          this.musicOutGain.gain.cancelScheduledValues(now);
+          this.musicOutGain.gain.setValueAtTime(this.musicOutGain.gain.value, now);
+        }
+        this.musicOutGain.gain.linearRampToValueAtTime(0.18, now + 0.025);
+        this.musicOutGain.gain.linearRampToValueAtTime(targetOutGain, now + 0.1);
       } catch {
-        smoothParam(this.musicOutGain.gain, 1.0, now, 0.04);
+        smoothParam(this.musicOutGain.gain, targetOutGain, now, 0.045);
       }
     } else {
-      smoothParam(this.musicOutGain.gain, 1.0, now, 0.04);
+      smoothParam(this.musicOutGain.gain, targetOutGain, now, 0.06);
     }
 
     if (!this.playing) {
@@ -881,6 +902,7 @@ export class SynthMusic {
     if (this.disposed) return;
     this.playing = false;
     this.stopScheduler();
+    smoothParam(this.musicToneFilter.gain, 0, this.ctx.currentTime, 0.06);
     smoothParam(this.musicOutGain.gain, 0, this.ctx.currentTime, 0.035);
   }
 
@@ -891,6 +913,7 @@ export class SynthMusic {
     this.stopScheduler();
     try {
       this.musicOutGain.gain.setValueAtTime(0, this.ctx.currentTime);
+      this.musicToneFilter.disconnect();
       this.musicOutGain.disconnect();
     } catch {
       // Ignore closed context
@@ -947,6 +970,8 @@ export class SynthMusic {
     stepSec: number
   ): void {
     const transpose = this.activeTranspose;
+    const isDownbeat = (step & 3) === 0;
+    const beatAccent = isDownbeat ? 1.05 : 1.0;
 
     const leadNote = pattern.lead[step];
     if (leadNote > 0) {
@@ -956,7 +981,8 @@ export class SynthMusic {
         time,
         stepSec * holdSteps * pattern.leadVoice.gateRatio,
         pattern.leadVoice,
-        PRIORITY_MUSIC_MAIN
+        PRIORITY_MUSIC_MAIN,
+        beatAccent
       );
     }
 
@@ -967,7 +993,8 @@ export class SynthMusic {
         time,
         stepSec * 1.15 * pattern.bassVoice.gateRatio,
         pattern.bassVoice,
-        PRIORITY_MUSIC_MAIN
+        PRIORITY_MUSIC_MAIN,
+        isDownbeat ? 1.06 : 0.98
       );
     }
 
@@ -978,14 +1005,16 @@ export class SynthMusic {
         time,
         stepSec * pattern.arpVoice.gateRatio,
         pattern.arpVoice,
-        PRIORITY_MUSIC_BACK
+        PRIORITY_MUSIC_BACK,
+        1.0
       );
     }
 
     const drumIdx = step & 15;
     const kickVel = pattern.kick[drumIdx];
     if (kickVel > 0) {
-      this.playKick(time, kickVel, pattern.drumStyle);
+      const kickAccent = drumIdx === 0 || drumIdx === 8 ? 1.06 : 1.0;
+      this.playKick(time, kickVel * kickAccent, pattern.drumStyle);
     }
 
     const snareVel = pattern.snare[drumIdx];
@@ -1014,7 +1043,8 @@ export class SynthMusic {
     startTime: number,
     duration: number,
     voice: VoiceRecipe,
-    priority: number
+    priority: number,
+    accent = 1.0
   ): void {
     const dur = Math.max(0.035, Math.min(0.65, duration));
     const end = startTime + dur;
@@ -1040,19 +1070,23 @@ export class SynthMusic {
     if (!release) return;
 
     try {
+      const energyFilterMult = this.golden ? 1.26 : this.finalLap ? 1.16 : 1.0;
+      const startCutoff = clamp(voice.filterCutoff * energyFilterMult, 160, 7400);
+      const endCutoff = clamp(voice.filterEndCutoff * energyFilterMult, 120, 5600);
+
       osc = this.ctx.createOscillator();
       osc.type = voice.wave;
       osc.frequency.setValueAtTime(clamp(freq, 28, 4200), startTime);
 
       filter = this.ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.Q.setValueAtTime(voice.filterQ, startTime);
-      filter.frequency.setValueAtTime(voice.filterCutoff, startTime);
-      filter.frequency.exponentialRampToValueAtTime(Math.max(120, voice.filterEndCutoff), end);
+      filter.Q.setValueAtTime(voice.filterQ + (this.golden ? 0.35 : this.finalLap ? 0.2 : 0), startTime);
+      filter.frequency.setValueAtTime(startCutoff, startTime);
+      filter.frequency.exponentialRampToValueAtTime(endCutoff, end);
 
       env = this.ctx.createGain();
       const attack = Math.min(dur * 0.3, Math.max(0.002, voice.attack));
-      const peak = clamp(voice.gain, 0.005, 0.35);
+      const peak = clamp(voice.gain * accent, 0.005, 0.34);
       const decayPoint = Math.min(end - 0.004, Math.max(startTime + attack + 0.004, startTime + dur * 0.62));
       env.gain.setValueAtTime(0.0001, startTime);
       env.gain.linearRampToValueAtTime(peak, startTime + attack);
@@ -1061,7 +1095,7 @@ export class SynthMusic {
 
       osc.connect(filter);
       filter.connect(env);
-      env.connect(this.musicOutGain);
+      env.connect(this.musicToneFilter);
 
       osc.onended = () => {
         release();
@@ -1082,7 +1116,7 @@ export class SynthMusic {
   }
 
   private playKick(startTime: number, velocity: number, style: DrumKitStyle): void {
-    const dur = style === 'lounge' ? 0.11 : style === '80s' ? 0.16 : 0.12;
+    const dur = style === 'lounge' ? 0.115 : style === '80s' ? 0.165 : 0.125;
     const end = startTime + dur;
 
     let osc: OscillatorNode | null = null;
@@ -1090,7 +1124,13 @@ export class SynthMusic {
 
     const release = this.voiceBudget.acquire(PRIORITY_MUSIC_MAIN, end + 0.015, this.ctx.currentTime, () => {
       try {
-        osc?.stop(this.ctx.currentTime + 0.005);
+        if (env) {
+          const t = this.ctx.currentTime;
+          env.gain.cancelScheduledValues(t);
+          env.gain.setValueAtTime(env.gain.value, t);
+          env.gain.linearRampToValueAtTime(0, t + 0.004);
+        }
+        osc?.stop(this.ctx.currentTime + 0.006);
       } catch {
         // Ignore
       }
@@ -1101,19 +1141,23 @@ export class SynthMusic {
     try {
       osc = this.ctx.createOscillator();
       osc.type = style === 'chiptune' ? 'triangle' : 'sine';
-      const startFreq = style === '80s' ? 165 : style === 'frantic' ? 175 : 140;
-      const endFreq = style === 'lounge' ? 50 : 40;
-      osc.frequency.setValueAtTime(startFreq, startTime);
-      osc.frequency.exponentialRampToValueAtTime(endFreq, startTime + dur * 0.75);
+      const clickFreq = style === '80s' ? 215 : style === 'frantic' ? 230 : style === 'lounge' ? 145 : 195;
+      const bodyFreq = style === '80s' ? 98 : style === 'frantic' ? 105 : style === 'lounge' ? 84 : 92;
+      const endFreq = style === 'lounge' ? 48 : 38;
+      // Two-stage beater snap -> deep sub-body drop for tight arcade kick punch
+      osc.frequency.setValueAtTime(clickFreq, startTime);
+      osc.frequency.exponentialRampToValueAtTime(bodyFreq, startTime + 0.018);
+      osc.frequency.exponentialRampToValueAtTime(endFreq, startTime + dur * 0.74);
 
       env = this.ctx.createGain();
-      const peak = clamp(velocity * (style === 'lounge' ? 0.18 : 0.28), 0.01, 0.35);
+      const energyBoost = this.golden || this.finalLap ? 1.05 : 1.0;
+      const peak = clamp(velocity * energyBoost * (style === 'lounge' ? 0.19 : 0.305), 0.01, 0.36);
       env.gain.setValueAtTime(0.0001, startTime);
-      env.gain.linearRampToValueAtTime(peak, startTime + 0.004);
+      env.gain.linearRampToValueAtTime(peak, startTime + 0.0025);
       env.gain.exponentialRampToValueAtTime(0.0001, end);
 
       osc.connect(env);
-      env.connect(this.musicOutGain);
+      env.connect(this.musicToneFilter);
 
       osc.onended = () => {
         release();
@@ -1133,7 +1177,7 @@ export class SynthMusic {
   }
 
   private playSnare(startTime: number, velocity: number, style: DrumKitStyle, step: number): void {
-    const dur = style === '80s' ? 0.14 : style === 'lounge' ? 0.08 : 0.1;
+    const dur = style === '80s' ? 0.145 : style === 'lounge' ? 0.08 : 0.105;
     const end = startTime + dur;
 
     let src: AudioBufferSourceNode | null = null;
@@ -1142,7 +1186,13 @@ export class SynthMusic {
 
     const release = this.voiceBudget.acquire(PRIORITY_MUSIC_BACK, end + 0.015, this.ctx.currentTime, () => {
       try {
-        src?.stop(this.ctx.currentTime + 0.005);
+        if (env) {
+          const t = this.ctx.currentTime;
+          env.gain.cancelScheduledValues(t);
+          env.gain.setValueAtTime(env.gain.value, t);
+          env.gain.linearRampToValueAtTime(0, t + 0.004);
+        }
+        src?.stop(this.ctx.currentTime + 0.006);
       } catch {
         // Ignore
       }
@@ -1155,20 +1205,25 @@ export class SynthMusic {
       src.buffer = this.noiseBuffer;
       src.loop = true;
 
+      const energySnap = this.golden ? 1.15 : this.finalLap ? 1.08 : 1.0;
+      const startFreq = (style === '80s' ? 1850 : style === 'chiptune' ? 2400 : 2050) * energySnap;
+      const endFreq = (style === '80s' ? 1220 : style === 'chiptune' ? 1650 : 1380) * energySnap;
+
       filter = this.ctx.createBiquadFilter();
       filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(style === '80s' ? 1450 : style === 'chiptune' ? 2100 : 1750, startTime);
-      filter.Q.setValueAtTime(style === 'lounge' ? 1.8 : 1.1, startTime);
+      filter.frequency.setValueAtTime(startFreq, startTime);
+      filter.frequency.exponentialRampToValueAtTime(endFreq, end);
+      filter.Q.setValueAtTime(style === 'lounge' ? 1.7 : 1.05, startTime);
 
       env = this.ctx.createGain();
-      const peak = clamp(velocity * (style === 'lounge' ? 0.08 : 0.14), 0.005, 0.22);
+      const peak = clamp(velocity * (style === 'lounge' ? 0.09 : 0.165), 0.005, 0.24);
       env.gain.setValueAtTime(0.0001, startTime);
-      env.gain.linearRampToValueAtTime(peak, startTime + 0.003);
+      env.gain.linearRampToValueAtTime(peak, startTime + 0.0025);
       env.gain.exponentialRampToValueAtTime(0.0001, end);
 
       src.connect(filter);
       filter.connect(env);
-      env.connect(this.musicOutGain);
+      env.connect(this.musicToneFilter);
 
       src.onended = () => {
         release();
@@ -1189,7 +1244,9 @@ export class SynthMusic {
   }
 
   private playHat(startTime: number, velocity: number, style: DrumKitStyle, step: number): void {
-    const dur = style === 'lounge' ? 0.055 : 0.038;
+    const isAccent = velocity >= 0.78;
+    const baseDur = style === 'lounge' ? 0.055 : 0.038;
+    const dur = isAccent ? baseDur * 1.28 : baseDur;
     const end = startTime + dur;
 
     let src: AudioBufferSourceNode | null = null;
@@ -1198,7 +1255,13 @@ export class SynthMusic {
 
     const release = this.voiceBudget.acquire(PRIORITY_MUSIC_BACK, end + 0.01, this.ctx.currentTime, () => {
       try {
-        src?.stop(this.ctx.currentTime + 0.004);
+        if (env) {
+          const t = this.ctx.currentTime;
+          env.gain.cancelScheduledValues(t);
+          env.gain.setValueAtTime(env.gain.value, t);
+          env.gain.linearRampToValueAtTime(0, t + 0.003);
+        }
+        src?.stop(this.ctx.currentTime + 0.005);
       } catch {
         // Ignore
       }
@@ -1213,17 +1276,18 @@ export class SynthMusic {
 
       filter = this.ctx.createBiquadFilter();
       filter.type = 'highpass';
-      filter.frequency.setValueAtTime(style === 'chiptune' ? 5800 : 6800, startTime);
+      const hatFreq = (style === 'chiptune' ? 6000 : 7100) * (this.golden ? 1.06 : 1.0);
+      filter.frequency.setValueAtTime(hatFreq, startTime);
 
       env = this.ctx.createGain();
-      const peak = clamp(velocity * (style === 'lounge' ? 0.04 : 0.065), 0.002, 0.12);
+      const peak = clamp(velocity * (style === 'lounge' ? 0.042 : 0.07), 0.002, 0.125);
       env.gain.setValueAtTime(0.0001, startTime);
       env.gain.linearRampToValueAtTime(peak, startTime + 0.002);
       env.gain.exponentialRampToValueAtTime(0.0001, end);
 
       src.connect(filter);
       filter.connect(env);
-      env.connect(this.musicOutGain);
+      env.connect(this.musicToneFilter);
 
       src.onended = () => {
         release();

@@ -66,58 +66,106 @@ export class SynthSfx {
 
     const now = this.ctx.currentTime;
     const pitch = value === 3 ? 440 : value === 2 ? 493.88 : 587.33;
+    const tension = value === 1 ? 1.14 : value === 2 ? 1.05 : 1.0;
+
+    // Deep punchy chest-thump sub horn body
     this.triggerTone({
-      type: 'square',
-      freqStart: pitch,
-      freqEnd: pitch * 0.99,
+      type: 'sine',
+      freqStart: pitch * 0.5,
+      freqEnd: pitch * 0.44,
       startTime: now,
-      duration: 0.17,
+      duration: 0.21,
       gain: 0.22,
-      attack: 0.006,
-      filterFreq: 2400,
+      attack: 0.004,
+      exponentialPitch: true,
       priority: PRIORITY_HIGH,
     });
+    // Rich warm lower-octave arcade brass synth horn
     this.triggerTone({
-      type: 'triangle',
-      freqStart: pitch * 0.5,
+      type: 'sawtooth',
+      freqStart: pitch * 0.494,
       freqEnd: pitch * 0.5,
       startTime: now,
-      duration: 0.19,
-      gain: 0.18,
-      attack: 0.005,
+      duration: 0.22,
+      gain: 0.19,
+      attack: 0.007,
+      filterFreq: 1900 * tension,
+      filterEndFreq: 680,
       priority: PRIORITY_HIGH,
     });
+    // Crisp bright lead arcade horn bite
+    this.triggerTone({
+      type: 'square',
+      freqStart: pitch * 0.992,
+      freqEnd: pitch,
+      startTime: now,
+      duration: 0.18,
+      gain: 0.19,
+      attack: 0.005,
+      filterFreq: 2800 * tension,
+      filterEndFreq: 1200,
+      priority: PRIORITY_HIGH,
+    });
+    // Final countdown "1" adds a taut upper-fifth anticipation glint
+    if (value === 1) {
+      this.triggerTone({
+        type: 'triangle',
+        freqStart: pitch * 1.5,
+        freqEnd: pitch * 1.505,
+        startTime: now + 0.012,
+        duration: 0.16,
+        gain: 0.11,
+        attack: 0.004,
+        priority: PRIORITY_MED,
+      });
+    }
   }
 
   playRaceGo(): void {
     if (this.tryPlayCustomClip('sfx/race-go', 0.95, 1.0, PRIORITY_HIGH)) return;
 
     const now = this.ctx.currentTime;
-    // Heroic bright major fanfare chord (C5 - E5 - G5 - C6)
+    // Explosive low-end launch punch
+    this.triggerTone({
+      type: 'sine',
+      freqStart: 165,
+      freqEnd: 46,
+      startTime: now,
+      duration: 0.22,
+      gain: 0.28,
+      attack: 0.003,
+      exponentialPitch: true,
+      priority: PRIORITY_HIGH,
+    });
+
+    // Victorious bright arcade brass fanfare chord (C5 - E5 - G5 - C6)
     const chord = [523.25, 659.25, 783.99, 1046.5];
     for (let i = 0; i < chord.length; i++) {
       const f = chord[i];
       this.triggerTone({
         type: i % 2 === 0 ? 'sawtooth' : 'square',
-        freqStart: f * 0.96,
-        freqEnd: f,
-        startTime: now + i * 0.015,
-        duration: 0.44,
-        gain: 0.14,
+        freqStart: f * 0.945,
+        freqEnd: f * (i === chord.length - 1 ? 1.004 : 1.0),
+        startTime: now + i * 0.014,
+        duration: 0.52,
+        gain: i === 0 || i === chord.length - 1 ? 0.15 : 0.135,
         attack: 0.008,
-        filterFreq: 3800,
-        filterEndFreq: 1600,
+        filterFreq: 4600,
+        filterEndFreq: 1650,
         priority: PRIORITY_HIGH,
       });
     }
+
+    // Brief cheering crowd noise swell bursting on GO!
     this.triggerNoise({
-      startTime: now,
-      duration: 0.14,
-      gain: 0.09,
+      startTime: now + 0.01,
+      duration: 0.52,
+      gain: 0.145,
+      attack: 0.085,
       filterType: 'bandpass',
-      freqStart: 1200,
-      freqEnd: 2800,
-      q: 1.8,
+      freqStart: 720,
+      freqEnd: 2450,
+      q: 1.1,
       priority: PRIORITY_MED,
     });
   }
@@ -280,33 +328,72 @@ export class SynthSfx {
     if (this.tryPlayCustomClip(`sfx/drift-tier-${tier}`, 0.85 * scale, 1.0, PRIORITY_HIGH)) return;
 
     const now = this.ctx.currentTime;
-    // Ascending heroic fifth/octave orchestra stabs: T1=D5, T2=F#5, T3=A5+sparkle
+    // Ascending heroic brassy fifth/octave orchestra stabs: T1=D5, T2=F#5, T3=A5+euphoric sparkle
     const roots = [587.33, 739.99, 880.0] as const;
     const root = roots[tier - 1];
-    const intervals = tier === 3 ? [1, 1.5, 2.0] : [1, 1.5];
+    const dur = 0.15 + tier * 0.04;
 
-    for (let i = 0; i < intervals.length; i++) {
-      const f = root * intervals[i];
+    // Punchy brassy root hit
+    this.triggerTone({
+      type: 'sawtooth',
+      freqStart: root * 0.975,
+      freqEnd: root,
+      startTime: now,
+      duration: dur,
+      gain: (0.15 + tier * 0.016) * scale,
+      attack: 0.004,
+      filterFreq: 4600,
+      filterEndFreq: 1400,
+      priority: PRIORITY_HIGH,
+    });
+    // Crisp arcade fifth harmony
+    this.triggerTone({
+      type: 'square',
+      freqStart: root * 1.49,
+      freqEnd: root * 1.5,
+      startTime: now + 0.008,
+      duration: dur * 0.95,
+      gain: (0.13 + tier * 0.014) * scale,
+      attack: 0.004,
+      filterFreq: 4400,
+      filterEndFreq: 1500,
+      priority: PRIORITY_HIGH,
+    });
+    // Rising octave brass lift on Tier 2 & Tier 3
+    if (tier >= 2) {
       this.triggerTone({
-        type: i === 0 ? 'sawtooth' : 'square',
-        freqStart: f * 0.985,
-        freqEnd: f,
-        startTime: now,
-        duration: 0.14 + tier * 0.035,
-        gain: (0.14 + tier * 0.015) * scale,
+        type: 'sawtooth',
+        freqStart: root * 1.985,
+        freqEnd: root * 2.0,
+        startTime: now + 0.014,
+        duration: dur * 1.05,
+        gain: (tier === 3 ? 0.135 : 0.095) * scale,
         attack: 0.004,
-        filterFreq: 4200,
-        filterEndFreq: 1300,
+        filterFreq: 5000,
+        filterEndFreq: 1900,
         priority: PRIORITY_HIGH,
       });
     }
+    // Shimmering crystalline sparkle harmonic (climbs higher and brighter per tier!)
+    const sparkleMult = tier === 3 ? 3.0 : tier === 2 ? 2.5 : 2.0;
+    this.triggerTone({
+      type: 'sine',
+      freqStart: root * sparkleMult,
+      freqEnd: root * sparkleMult * 1.018,
+      startTime: now + 0.024,
+      duration: 0.16 + tier * 0.048,
+      gain: (0.085 + tier * 0.02) * scale,
+      attack: 0.003,
+      priority: PRIORITY_MED,
+    });
+    // High-energy spark sizzle transient
     this.triggerNoise({
       startTime: now,
-      duration: 0.065,
-      gain: 0.08 * scale,
+      duration: 0.065 + tier * 0.01,
+      gain: (0.075 + tier * 0.01) * scale,
       filterType: 'highpass',
-      freqStart: 2200,
-      freqEnd: 4600,
+      freqStart: 2400 + tier * 300,
+      freqEnd: 5200,
       q: 1.0,
       priority: PRIORITY_MED,
     });
@@ -317,7 +404,21 @@ export class SynthSfx {
     if (scale <= 0.01) return;
     if (this.tryPlayCustomClip('sfx/drift-release', 0.85 * scale, 0.92 + tier * 0.08, PRIORITY_HIGH)) return;
 
-    this.playBoost(tier, 'pad', scale * 0.92);
+    const now = this.ctx.currentTime;
+    // Snappy tire-hook launch chirp right into the full layered boost ignition
+    this.triggerTone({
+      type: 'triangle',
+      freqStart: 230 + tier * 35,
+      freqEnd: 510 + tier * 75,
+      startTime: now,
+      duration: 0.06,
+      gain: 0.13 * scale,
+      attack: 0.003,
+      exponentialPitch: true,
+      priority: PRIORITY_MED,
+    });
+
+    this.playBoost(tier, 'pad', scale * 0.96);
   }
 
   playBoost(
@@ -333,8 +434,21 @@ export class SynthSfx {
     if (this.tryPlayCustomClip(customKey, 0.9 * scale, 0.94 + tier * 0.06, PRIORITY_HIGH)) return;
 
     const now = this.ctx.currentTime;
-    const dur = 0.26 + tier * 0.08;
+    const dur = 0.28 + tier * 0.085;
     const tierMult = 0.9 + tier * 0.16;
+
+    // Punchy sub-bass ignition thump
+    this.triggerTone({
+      type: 'sine',
+      freqStart: 128 * (0.9 + tier * 0.11),
+      freqEnd: 42,
+      startTime: now,
+      duration: 0.14 + tier * 0.025,
+      gain: (0.24 + tier * 0.03) * scale,
+      attack: 0.003,
+      exponentialPitch: true,
+      priority: PRIORITY_HIGH,
+    });
 
     // Turbo jet whoosh (swept bandpass noise)
     this.triggerNoise({
@@ -342,40 +456,59 @@ export class SynthSfx {
       duration: dur,
       gain: (0.19 + tier * 0.03) * scale,
       filterType: 'bandpass',
-      freqStart: 380 * tierMult,
-      freqEnd: 2600 * tierMult,
-      q: 1.6,
+      freqStart: 360 * tierMult,
+      freqEnd: 3000 * tierMult,
+      q: 1.5,
       priority: PRIORITY_HIGH,
     });
 
-    // Turbine ignition synth sweep
+    // Energetic sweeping jet turbine harmonic
     this.triggerTone({
       type: 'sawtooth',
-      freqStart: 190 * tierMult,
-      freqEnd: 640 * tierMult,
+      freqStart: 185 * tierMult,
+      freqEnd: 690 * tierMult,
       startTime: now,
       duration: dur * 0.85,
-      gain: 0.14 * scale,
-      attack: 0.012,
-      filterFreq: 2600,
+      gain: (0.135 + tier * 0.015) * scale,
+      attack: 0.01,
+      filterFreq: 3200,
+      filterEndFreq: 1650,
       exponentialPitch: true,
       priority: PRIORITY_HIGH,
     });
 
-    // Extra flourish on start-line boost or golden invincibility surge
+    // Celebratory sparkle chime on Start Boost, Golden Overdrive, or Tier 2 / Tier 3 surges!
     if (source === 'start' || source === 'golden') {
-      const notes = source === 'golden' ? [783.99, 1046.5, 1318.51] : [523.25, 783.99, 1046.5];
+      const notes =
+        source === 'golden'
+          ? [783.99, 1046.5, 1567.98]
+          : [523.25, 783.99, 1046.5];
       for (let i = 0; i < notes.length; i++) {
         this.triggerTone({
-          type: 'square',
+          type: i === notes.length - 1 ? 'sine' : 'square',
           freqStart: notes[i],
-          freqEnd: notes[i],
-          startTime: now + i * 0.045,
-          duration: 0.14,
-          gain: 0.13 * scale,
-          attack: 0.004,
-          filterFreq: 3400,
+          freqEnd: notes[i] * (i === notes.length - 1 ? 1.015 : 1.0),
+          startTime: now + i * 0.042,
+          duration: i === notes.length - 1 ? 0.22 : 0.13,
+          gain: 0.135 * scale,
+          attack: 0.003,
+          filterFreq: 3800,
           priority: PRIORITY_HIGH,
+        });
+      }
+    } else if (tier >= 2) {
+      const sparkleNotes =
+        tier === 3 ? [1318.51, 1975.53] : [1046.5, 1567.98];
+      for (let i = 0; i < sparkleNotes.length; i++) {
+        this.triggerTone({
+          type: 'sine',
+          freqStart: sparkleNotes[i],
+          freqEnd: sparkleNotes[i] * 1.014,
+          startTime: now + 0.025 + i * 0.046,
+          duration: 0.16 + tier * 0.025,
+          gain: (0.095 + tier * 0.014) * scale,
+          attack: 0.003,
+          priority: PRIORITY_MED,
         });
       }
     }
@@ -469,27 +602,35 @@ export class SynthSfx {
     if (this.tryPlayCustomClip('sfx/roulette-lock', 0.85 * scale, 1.0, PRIORITY_HIGH)) return;
 
     const now = this.ctx.currentTime;
-    this.triggerTone({
-      type: 'square',
-      freqStart: 783.99,
-      freqEnd: 783.99,
-      startTime: now,
-      duration: 0.085,
-      gain: 0.17 * scale,
-      attack: 0.003,
-      filterFreq: 3400,
-      priority: PRIORITY_HIGH,
-    });
+    // Snappy mechanical slot-machine latch thump
     this.triggerTone({
       type: 'triangle',
-      freqStart: 1174.66,
-      freqEnd: 1174.66,
-      startTime: now + 0.065,
-      duration: 0.24,
-      gain: 0.2 * scale,
-      attack: 0.004,
-      priority: PRIORITY_HIGH,
+      freqStart: 360,
+      freqEnd: 175,
+      startTime: now,
+      duration: 0.042,
+      gain: 0.14 * scale,
+      attack: 0.002,
+      exponentialPitch: true,
+      priority: PRIORITY_MED,
     });
+    // Rich major-triad sparkle chime lock-in (G5 - B5 - D6 - G6)
+    const triad = [783.99, 987.77, 1174.66, 1567.98] as const;
+    for (let i = 0; i < triad.length; i++) {
+      const isTop = i === triad.length - 1;
+      const type: OscillatorType = isTop ? 'sine' : i < 2 ? 'square' : 'triangle';
+      this.triggerTone({
+        type,
+        freqStart: triad[i],
+        freqEnd: isTop ? triad[i] * 1.012 : triad[i],
+        startTime: now + i * 0.032,
+        duration: isTop ? 0.28 : 0.095,
+        gain: (isTop ? 0.185 : 0.145) * scale,
+        attack: 0.003,
+        filterFreq: type === 'square' ? 3600 : undefined,
+        priority: PRIORITY_HIGH,
+      });
+    }
   }
 
   playItemUse(item: PowerupId, volumeScale = 1.0): void {
@@ -1249,7 +1390,162 @@ export class SynthSfx {
   }
 
   // ---------------------------------------------------------------------------
-  // 7. UI NAVIGATION SOUNDS
+  // 7. EXPRESSIVE POLISH CUES (LANDING, GEAR UPSHIFT, OVERTAKE)
+  // ---------------------------------------------------------------------------
+
+  playLandingThump(intensity = 0.7, volumeScale = 1.0): void {
+    const scale = clamp01(volumeScale) * clamp(intensity, 0.25, 1.2);
+    if (scale <= 0.02) return;
+    if (!this.allowCooldown('landing-thump', 0.14)) return;
+    if (this.tryPlayCustomClip('sfx/landing', 0.75 * Math.min(1, scale), 1.0, PRIORITY_MED)) return;
+
+    const now = this.ctx.currentTime;
+    const clamped = Math.min(1, scale);
+    // Crisp rubbery suspension landing thud
+    this.triggerTone({
+      type: 'sine',
+      freqStart: 132,
+      freqEnd: 46,
+      startTime: now,
+      duration: 0.095,
+      gain: 0.23 * clamped,
+      attack: 0.003,
+      exponentialPitch: true,
+      priority: PRIORITY_MED,
+    });
+    // Suspension spring rebound body
+    this.triggerTone({
+      type: 'triangle',
+      freqStart: 195,
+      freqEnd: 112,
+      startTime: now + 0.006,
+      duration: 0.072,
+      gain: 0.125 * clamped,
+      attack: 0.003,
+      exponentialPitch: true,
+      priority: PRIORITY_LOW,
+    });
+    // Subtle tire-slap road puff
+    this.triggerNoise({
+      startTime: now,
+      duration: 0.052,
+      gain: 0.09 * clamped,
+      filterType: 'lowpass',
+      freqStart: 880,
+      freqEnd: 250,
+      q: 1.0,
+      priority: PRIORITY_LOW,
+    });
+  }
+
+  playGearUpshift(gear: number, volumeScale = 1.0): void {
+    const scale = clamp01(volumeScale);
+    if (scale <= 0.01) return;
+    if (!this.allowCooldown('gear-upshift', 0.28)) return;
+    const safeGear = clamp(Math.floor(gear), 1, 7);
+    if (this.tryPlayCustomClip('sfx/gear-upshift', 0.45 * scale, 0.94 + safeGear * 0.03, PRIORITY_LOW)) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    // Ultra-subtle crisp turbo wastegate flutter on high-gear shifts
+    this.triggerNoise({
+      startTime: now,
+      duration: 0.055,
+      gain: 0.055 * scale,
+      filterType: 'bandpass',
+      freqStart: 1280 + safeGear * 140,
+      freqEnd: 760 + safeGear * 90,
+      q: 3.4,
+      priority: PRIORITY_LOW,
+    });
+    // Tasteful low-volume arcade exhaust pop
+    this.triggerTone({
+      type: 'triangle',
+      freqStart: 165 + safeGear * 12,
+      freqEnd: 76,
+      startTime: now,
+      duration: 0.048,
+      gain: 0.075 * scale,
+      attack: 0.002,
+      exponentialPitch: true,
+      priority: PRIORITY_LOW,
+    });
+  }
+
+  playOvertakeWhoosh(rank: number, volumeScale = 1.0): void {
+    const scale = clamp01(volumeScale);
+    if (scale <= 0.01) return;
+    if (!this.allowCooldown('overtake-whoosh', 1.15)) return;
+    const isFirst = rank === 1;
+    if (
+      this.tryPlayCustomClip(
+        isFirst ? 'sfx/overtake-first' : 'sfx/overtake',
+        0.82 * scale,
+        1.0,
+        PRIORITY_MED
+      )
+    ) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    // Quick crisp air pass whoosh
+    this.triggerNoise({
+      startTime: now,
+      duration: 0.18,
+      gain: 0.125 * scale,
+      attack: 0.018,
+      filterType: 'bandpass',
+      freqStart: 720,
+      freqEnd: 2950,
+      q: 2.1,
+      priority: PRIORITY_LOW,
+    });
+
+    if (isFirst) {
+      // Extra euphoric 1st-place celebratory sparkle triad (C6 - E6 - G6 - C7)
+      const sparkle = [1046.5, 1318.51, 1567.98, 2093.0] as const;
+      for (let i = 0; i < sparkle.length; i++) {
+        const isLast = i === sparkle.length - 1;
+        this.triggerTone({
+          type: isLast ? 'sine' : 'triangle',
+          freqStart: sparkle[i],
+          freqEnd: isLast ? sparkle[i] * 1.015 : sparkle[i],
+          startTime: now + 0.018 + i * 0.04,
+          duration: isLast ? 0.25 : 0.1,
+          gain: (isLast ? 0.15 : 0.12) * scale,
+          attack: 0.003,
+          priority: isLast ? PRIORITY_HIGH : PRIORITY_MED,
+        });
+      }
+    } else {
+      // Bright uplifting two-note arcade pass chime
+      this.triggerTone({
+        type: 'triangle',
+        freqStart: 880.0,
+        freqEnd: 880.0,
+        startTime: now + 0.015,
+        duration: 0.085,
+        gain: 0.12 * scale,
+        attack: 0.003,
+        priority: PRIORITY_MED,
+      });
+      this.triggerTone({
+        type: 'sine',
+        freqStart: 1318.51,
+        freqEnd: 1335.0,
+        startTime: now + 0.068,
+        duration: 0.18,
+        gain: 0.135 * scale,
+        attack: 0.003,
+        priority: PRIORITY_MED,
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 8. UI NAVIGATION SOUNDS
   // ---------------------------------------------------------------------------
 
   playUiSound(kind: UiSoundKind): void {
@@ -1259,69 +1555,115 @@ export class SynthSfx {
     const now = this.ctx.currentTime;
     switch (kind) {
       case 'move': {
+        // Crisp glassy arcade blip
         this.triggerTone({
-          type: 'triangle',
-          freqStart: 660,
-          freqEnd: 820,
+          type: 'sine',
+          freqStart: 780,
+          freqEnd: 1080,
           startTime: now,
-          duration: 0.042,
-          gain: 0.14,
-          attack: 0.003,
+          duration: 0.036,
+          gain: 0.125,
+          attack: 0.002,
           exponentialPitch: true,
           priority: PRIORITY_HIGH,
+        });
+        this.triggerTone({
+          type: 'triangle',
+          freqStart: 1560,
+          freqEnd: 1780,
+          startTime: now,
+          duration: 0.028,
+          gain: 0.055,
+          attack: 0.002,
+          exponentialPitch: true,
+          priority: PRIORITY_MED,
         });
         break;
       }
       case 'confirm': {
+        // Bright snappy major-fifth chime + glossy high sparkle
         this.triggerTone({
-          type: 'square',
-          freqStart: 523.25,
-          freqEnd: 523.25,
+          type: 'triangle',
+          freqStart: 659.25,
+          freqEnd: 659.25,
           startTime: now,
-          duration: 0.06,
-          gain: 0.13,
-          attack: 0.003,
-          filterFreq: 2800,
+          duration: 0.068,
+          gain: 0.14,
+          attack: 0.002,
           priority: PRIORITY_HIGH,
         });
         this.triggerTone({
-          type: 'triangle',
-          freqStart: 783.99,
-          freqEnd: 1046.5,
-          startTime: now + 0.05,
-          duration: 0.12,
-          gain: 0.16,
-          attack: 0.003,
+          type: 'square',
+          freqStart: 987.77,
+          freqEnd: 987.77,
+          startTime: now + 0.038,
+          duration: 0.11,
+          gain: 0.125,
+          attack: 0.002,
+          filterFreq: 3400,
           priority: PRIORITY_HIGH,
+        });
+        this.triggerTone({
+          type: 'sine',
+          freqStart: 1318.51,
+          freqEnd: 1334.0,
+          startTime: now + 0.066,
+          duration: 0.155,
+          gain: 0.12,
+          attack: 0.003,
+          priority: PRIORITY_MED,
         });
         break;
       }
       case 'back': {
+        // Clean downward whoosh-click
         this.triggerTone({
           type: 'triangle',
-          freqStart: 520,
-          freqEnd: 310,
+          freqStart: 560,
+          freqEnd: 270,
           startTime: now,
-          duration: 0.09,
-          gain: 0.15,
-          attack: 0.003,
+          duration: 0.085,
+          gain: 0.145,
+          attack: 0.002,
           exponentialPitch: true,
           priority: PRIORITY_HIGH,
+        });
+        this.triggerNoise({
+          startTime: now,
+          duration: 0.065,
+          gain: 0.058,
+          filterType: 'bandpass',
+          freqStart: 1800,
+          freqEnd: 640,
+          q: 2.2,
+          priority: PRIORITY_MED,
         });
         break;
       }
       case 'toggle': {
+        // Crisp springy switch click
         this.triggerTone({
           type: 'square',
-          freqStart: 740,
-          freqEnd: 988,
+          freqStart: 920,
+          freqEnd: 1380,
           startTime: now,
-          duration: 0.055,
-          gain: 0.12,
+          duration: 0.036,
+          gain: 0.11,
           attack: 0.002,
-          filterFreq: 2600,
+          filterFreq: 3200,
           exponentialPitch: true,
           priority: PRIORITY_HIGH,
+        });
+        this.triggerTone({
+          type: 'sine',
+          freqStart: 1240,
+          freqEnd: 1560,
+          startTime: now + 0.022,
+          duration: 0.044,
+          gain: 0.095,
+          attack: 0.002,
+          exponentialPitch: true,
+          priority: PRIORITY_MED,
         });
         break;
       }
@@ -1548,6 +1890,7 @@ export class SynthSfx {
     startTime: number;
     duration: number;
     gain: number;
+    attack?: number;
     filterType: BiquadFilterType;
     freqStart: number;
     freqEnd: number;
@@ -1559,6 +1902,7 @@ export class SynthSfx {
     const start = Math.max(this.ctx.currentTime, spec.startTime);
     const dur = Math.max(0.025, spec.duration);
     const end = start + dur;
+    const attack = Math.min(dur * 0.45, Math.max(0.003, spec.attack ?? 0.006));
 
     let src: AudioBufferSourceNode | null = null;
     let filter: BiquadFilterNode | null = null;
@@ -1596,7 +1940,7 @@ export class SynthSfx {
       env = this.ctx.createGain();
       const peak = clamp(spec.gain, 0.001, 0.5);
       env.gain.setValueAtTime(0.0001, start);
-      env.gain.linearRampToValueAtTime(peak, start + 0.006);
+      env.gain.linearRampToValueAtTime(peak, start + attack);
       env.gain.exponentialRampToValueAtTime(0.0001, end);
 
       src.connect(filter);

@@ -723,12 +723,21 @@ export class InputManager {
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       switch (ev.type) {
-        case 'countdownTick':
-          consider(0.12, 0.25, 55, null);
+        case 'countdownTick': {
+          const stepBoost = (3 - ev.value) * 0.04;
+          consider(0.12 + stepBoost, 0.25 + stepBoost * 1.25, 55, null);
           break;
+        }
         case 'raceGo':
           consider(0.45, 0.55, 130, null);
           break;
+        case 'hop': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            consider(0.08, 0.22, 35, slot);
+          }
+          break;
+        }
         case 'driftTierUp': {
           const slot = humanSlotOf(ev.kartId);
           if (slot >= 0) {
@@ -747,6 +756,13 @@ export class InputManager {
           const slot = humanSlotOf(ev.kartId);
           if (slot >= 0) {
             consider(0.24 + ev.tier * 0.12, 0.36 + ev.tier * 0.15, 100 + ev.tier * 25, slot);
+          }
+          break;
+        }
+        case 'slipstreamTrigger': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            consider(0.28, 0.52, 120, slot);
           }
           break;
         }
@@ -770,6 +786,20 @@ export class InputManager {
           }
           break;
         }
+        case 'itemRouletteLock': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            consider(0.18, 0.42, 65, slot);
+          }
+          break;
+        }
+        case 'itemUse': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            consider(0.22, 0.34, 60, slot);
+          }
+          break;
+        }
         case 'itemHit': {
           const victimSlot = humanSlotOf(ev.victimId);
           const attackerSlot = humanSlotOf(ev.attackerId);
@@ -790,10 +820,63 @@ export class InputManager {
         case 'explosion':
           consider(0.78, 0.72, 210, null);
           break;
+        case 'ringCollect': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            consider(0.04, 0.16, 28, slot);
+          }
+          break;
+        }
+        case 'ringChainBonus': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            consider(0.32, 0.58, 115, slot);
+          }
+          break;
+        }
+        case 'goldenShroomCollect': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            consider(0.4, 0.55, 130, slot);
+          }
+          break;
+        }
+        case 'lapComplete': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            consider(0.26, 0.46, 105, slot);
+          }
+          break;
+        }
+        case 'finalLap': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            consider(0.48, 0.64, 165, slot);
+          }
+          break;
+        }
+        case 'kartFinish': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            if (ev.rank <= 3) {
+              consider(0.54, 0.68, 185, slot);
+            } else {
+              consider(0.34, 0.48, 125, slot);
+            }
+          }
+          break;
+        }
         case 'pitfallRespawn': {
           const slot = humanSlotOf(ev.kartId);
           if (slot >= 0) {
             consider(0.65, 0.5, 180, slot);
+          }
+          break;
+        }
+        case 'cannonLaunch': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            consider(0.65, 0.6, 180, slot);
           }
           break;
         }
@@ -815,6 +898,32 @@ export class InputManager {
           } else if (attackerSlot >= 0) {
             consider(0.45, 0.6, 140, attackerSlot);
           }
+          break;
+        }
+        case 'relicSteal': {
+          const thiefSlot = humanSlotOf(ev.thiefId);
+          const prevSlot = ev.prevHolderId !== null ? humanSlotOf(ev.prevHolderId) : -1;
+          if (thiefSlot >= 0) {
+            consider(0.38, 0.56, 115, thiefSlot);
+          } else if (prevSlot >= 0) {
+            consider(0.5, 0.45, 130, prevSlot);
+          }
+          break;
+        }
+        case 'glovePunch': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            if (ev.hit) {
+              consider(0.55, 0.65, 130, slot);
+            } else {
+              consider(0.14, 0.28, 45, slot);
+            }
+          }
+          break;
+        }
+        case 'missionComplete': {
+          const highMedal = ev.medal === 'gold' || ev.medal === 'master';
+          consider(highMedal ? 0.56 : 0.42, highMedal ? 0.7 : 0.56, highMedal ? 195 : 150, null);
           break;
         }
         default:
