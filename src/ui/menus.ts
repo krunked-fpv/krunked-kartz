@@ -308,7 +308,7 @@ function escapeHtml(text: string): string {
 function renderStarsHtml(rating: number): string {
   let out = '<div class="kk-stars">';
   for (let i = 1; i <= 5; i++) {
-    out += `<span class="kk-star${i <= rating ? ' is-filled' : ''}"></span>`;
+    out += `<span class="kk-star${i <= rating ? ' is-filled' : ''}" style="--star-i:${i - 1};"></span>`;
   }
   out += '</div>';
   return out;
@@ -465,6 +465,12 @@ export class MenusManager {
   private ctrlTesterRefs: ControllerTesterRefs | null = null;
   private lastCtrlListKey = '';
   private lastCtrlButtonsKey = '';
+  private animateNextRender = false;
+  private turntableRafId: number | null = null;
+  private turntableAngle = 15;
+  private turntableLastStepMs = 0;
+  private confettiRafId: number | null = null;
+  private confettiCanvas: HTMLCanvasElement | null = null;
   private readonly onOverlayPointerDownBound: (e: PointerEvent) => void;
 
   constructor(
@@ -574,7 +580,9 @@ export class MenusManager {
       this.overlay.classList.add('kk-menu-backdrop');
     }
 
+    this.animateNextRender = isScreenChange;
     this.renderCurrent(save);
+    this.animateNextRender = false;
     this.nav.syncFocus({
       preferPrimary: isScreenChange,
       preserveKey,
@@ -725,6 +733,8 @@ export class MenusManager {
   }
 
   dispose(): void {
+    this.stopTurntable();
+    this.stopConfetti();
     this.overlay.removeEventListener('pointerdown', this.onOverlayPointerDownBound);
     this.nav.clearFocus();
     this.overlay.remove();
@@ -732,7 +742,31 @@ export class MenusManager {
     this.previewCache.clear();
   }
 
+  private stopTurntable(): void {
+    if (this.turntableRafId !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.turntableRafId);
+      }
+      this.turntableRafId = null;
+    }
+  }
+
+  private stopConfetti(): void {
+    if (this.confettiRafId !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.confettiRafId);
+      }
+      this.confettiRafId = null;
+    }
+    if (this.confettiCanvas) {
+      this.confettiCanvas.remove();
+      this.confettiCanvas = null;
+    }
+  }
+
   private resetLiveDomRefs(): void {
+    this.stopTurntable();
+    this.stopConfetti();
     this.promptBarEl = null;
     this.promptBarOpts = {};
     this.lastPromptKey = '';
@@ -799,21 +833,30 @@ export class MenusManager {
   }
 
   // ---------------------------------------------------------------------------
-  // Preview Cache
+  // Preview Cache, 360° Turntable & Celebration Confetti
   // ---------------------------------------------------------------------------
 
-  private getPreviewClone(char: CharacterDef, angleIndex = 16): HTMLCanvasElement {
+  private getCachedPreviewCanvas(char: CharacterDef, angleIndex = 16): HTMLCanvasElement {
     const key = `${this.lastPackStatus.mode}:${this.lastPackStatus.loadedSpriteCount}:${this.lastPackStatus.loadedPaletteCount}`;
     if (key !== this.previewCacheKey) {
       this.previewCache.clear();
       this.previewCacheKey = key;
     }
-    const cacheId = `${char.id}_${angleIndex}`;
+    const clamped =
+      ((Math.floor(angleIndex) % SPRITESHEET_CONFIG.angleSlices) +
+        SPRITESHEET_CONFIG.angleSlices) %
+      SPRITESHEET_CONFIG.angleSlices;
+    const cacheId = `${char.id}_${clamped}`;
     let cached = this.previewCache.get(cacheId);
     if (!cached) {
-      cached = renderCharacterPreviewCanvas(char, this.packManager, this.builtinPack, angleIndex);
+      cached = renderCharacterPreviewCanvas(char, this.packManager, this.builtinPack, clamped);
       this.previewCache.set(cacheId, cached);
     }
+    return cached;
+  }
+
+  private getPreviewClone(char: CharacterDef, angleIndex = 16): HTMLCanvasElement {
+    const cached = this.getCachedPreviewCanvas(char, angleIndex);
     const clone = document.createElement('canvas');
     clone.width = cached.width;
     clone.height = cached.height;
@@ -824,6 +867,173 @@ export class MenusManager {
       ctx.drawImage(cached, 0, 0);
     }
     return clone;
+  }
+
+  /**
+   * Drives a lightweight, zero-GC 360° 25-angle turntable loop for the selected
+   * character inside Character Select, reusing cached decoded canvases across
+   * both Built-In RGBA and Custom Pack pmap+LUT sheets.
+   */
+  private startCharacterTurntable(char: CharacterDef, canvas: HTMLCanvasElement): void {
+    this.stopTurntable();
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.imageSmoothingEnabled = false;
+
+    const drawAngle = (angleIdx: number): void => {
+      const frame = this.getCachedPreviewCanvas(char, angleIdx);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+    };
+
+    // Immediately blit current angle so frame 0 is never blank
+    drawAngle(this.turntableAngle);
+
+    if (typeof requestAnimationFrame !== 'function') return;
+
+    const STEP_INTERVAL_MS = 92; // ~11 slices/sec => smooth 2.3s full 360° rotation
+    this.turntableLastStepMs = typeof performance !== 'undefined' ? performance.now() : 0;
+
+    const tick = (now: number): void => {
+      if (this.currentScreen !== 'characterSelect' || !canvas.isConnected) {
+        this.stopTurntable();
+        return;
+      }
+      if (now - this.turntableLastStepMs >= STEP_INTERVAL_MS) {
+        const steps = Math.max(1, Math.min(3, Math.floor((now - this.turntableLastStepMs) / STEP_INTERVAL_MS)));
+        this.turntableLastStepMs = now;
+        this.turntableAngle = (this.turntableAngle + steps) % SPRITESHEET_CONFIG.angleSlices;
+        drawAngle(this.turntableAngle);
+      }
+      this.turntableRafId = requestAnimationFrame(tick);
+    };
+
+    this.turntableRafId = requestAnimationFrame(tick);
+  }
+
+  /**
+   * Renders a lightweight pre-allocated HTML5 Canvas Confetti Rain behind
+   * Podium and celebratory Race Results screens (cleaned up automatically on
+   * screen transition or dispose).
+   */
+  private startConfetti(festiveLevel: 'normal' | 'grand' = 'normal'): void {
+    this.stopConfetti();
+    if (typeof document === 'undefined') return;
+
+    const canvas = document.createElement('canvas');
+    canvas.className = 'kk-confetti-canvas';
+    const initW = Math.max(320, this.overlay.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280));
+    const initH = Math.max(240, this.overlay.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 720));
+    canvas.width = initW;
+    canvas.height = initH;
+    this.overlay.prepend(canvas);
+    this.confettiCanvas = canvas;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const COLORS = ['#ffd43b', '#00e5ff', '#ff2bd6', '#38ff7a', '#ff8c24', '#ffffff'] as const;
+    const count = festiveLevel === 'grand' ? 115 : 78;
+
+    interface ConfettiPiece {
+      x: number;
+      y: number;
+      vx: number;
+      vy: number;
+      w: number;
+      h: number;
+      rot: number;
+      vrot: number;
+      flip: number;
+      vflip: number;
+      swayAmp: number;
+      swayPhase: number;
+      color: string;
+    }
+
+    const pieces: ConfettiPiece[] = [];
+    for (let i = 0; i < count; i++) {
+      // Deterministic-feeling spread with immediate visual presence across upper 65%
+      const r1 = Math.random();
+      const r2 = Math.random();
+      const r3 = Math.random();
+      pieces.push({
+        x: r1 * initW,
+        y: r2 * initH * 0.78 - initH * 0.14,
+        vx: (r3 - 0.5) * 42,
+        vy: 56 + Math.random() * 98,
+        w: 6 + Math.random() * 7,
+        h: 4 + Math.random() * 5,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 5.2,
+        flip: Math.random() * Math.PI * 2,
+        vflip: 3.4 + Math.random() * 4.8,
+        swayAmp: 14 + Math.random() * 24,
+        swayPhase: Math.random() * Math.PI * 2,
+        color: COLORS[i % COLORS.length],
+      });
+    }
+
+    const drawFrame = (dt: number, elapsedSec: number): void => {
+      const targetW = Math.max(320, this.overlay.clientWidth || canvas.width);
+      const targetH = Math.max(240, this.overlay.clientHeight || canvas.height);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      for (let i = 0; i < pieces.length; i++) {
+        const p = pieces[i];
+        p.x += (p.vx + Math.sin(elapsedSec * 2.1 + p.swayPhase) * p.swayAmp) * dt;
+        p.y += p.vy * dt;
+        p.rot += p.vrot * dt;
+        p.flip += p.vflip * dt;
+
+        if (p.y > canvas.height + 16) {
+          p.y = -14;
+          p.x = Math.random() * canvas.width;
+        } else if (p.x < -20) {
+          p.x = canvas.width + 16;
+        } else if (p.x > canvas.width + 20) {
+          p.x = -16;
+        }
+
+        const scaleY = Math.cos(p.flip);
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.scale(1, Math.abs(scaleY) < 0.14 ? 0.14 : scaleY);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+        ctx.restore();
+      }
+    };
+
+    // Paint initial frame immediately
+    drawFrame(0.016, 0);
+
+    if (typeof requestAnimationFrame !== 'function') return;
+
+    let lastTime = typeof performance !== 'undefined' ? performance.now() : 0;
+    const startTime = lastTime;
+
+    const tick = (now: number): void => {
+      if (
+        !canvas.isConnected ||
+        (this.currentScreen !== 'cupPodium' && this.currentScreen !== 'raceResults')
+      ) {
+        this.stopConfetti();
+        return;
+      }
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) * 0.001));
+      lastTime = now;
+      drawFrame(dt, (now - startTime) * 0.001);
+      this.confettiRafId = requestAnimationFrame(tick);
+    };
+
+    this.confettiRafId = requestAnimationFrame(tick);
   }
 
   // ---------------------------------------------------------------------------
@@ -975,7 +1185,7 @@ export class MenusManager {
 
     this.overlay.innerHTML = '';
     const layout = document.createElement('div');
-    layout.className = 'kk-title-layout';
+    layout.className = `kk-title-layout${this.animateNextRender ? ' is-entering' : ''}`;
 
     const top = document.createElement('div');
     top.className = 'kk-title-top';
@@ -985,6 +1195,7 @@ export class MenusManager {
     logoWrap.innerHTML = `
       <div class="kk-logo-kicker"><span>MULTI-ERA RETRO 3D ARCADE RACER</span><span>•</span><span>60 HZ SIM</span></div>
       <h1 class="kk-logo-title">KRUNKED KARTZ</h1>
+      <div class="kk-logo-stripe" aria-hidden="true"></div>
       <div class="kk-logo-sub">${CUPS.length} Cups • ${TRACKS.length} Tracks • ${ARENAS.length} Arenas • ${MISSIONS.length} Missions • ${CHARACTERS.length} Racers • 1P–4P Split-Screen</div>
     `;
 
@@ -1107,9 +1318,11 @@ export class MenusManager {
       },
     ];
 
-    for (const item of menuItems) {
+    for (let idx = 0; idx < menuItems.length; idx++) {
+      const item = menuItems[idx];
       const btn = document.createElement('button');
-      btn.className = `kk-btn${item.primary ? ' kk-btn-primary' : ''}`;
+      btn.className = `kk-btn${item.primary ? ' kk-btn-primary kk-title-cta' : ''}`;
+      btn.style.setProperty('--stagger-idx', String(idx));
       btn.setAttribute('data-nav-id', item.id);
       if (item.primary) {
         btn.setAttribute('data-nav-primary', 'true');
@@ -1151,7 +1364,7 @@ export class MenusManager {
   private renderSplitScreenSetup(save: SaveData): void {
     this.overlay.innerHTML = '';
     const shell = document.createElement('div');
-    shell.className = 'kk-screen-shell';
+    shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
     shell.innerHTML = `
       <div class="kk-screen-header">
@@ -1324,7 +1537,7 @@ export class MenusManager {
   private renderCharacterSelect(save: SaveData): void {
     this.overlay.innerHTML = '';
     const shell = document.createElement('div');
-    shell.className = 'kk-screen-shell';
+    shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
     const destTitle: Record<PendingDestination, string> = {
       grandPrix: 'GRAND PRIX — SELECT RACER',
@@ -1412,14 +1625,30 @@ export class MenusManager {
       grid.appendChild(tile);
     }
 
-    // Right: Showcase & Speed Class / Mirror controls
+    // Right: Live 360° Turntable Showcase & Speed Class / Mirror controls
     const selectedChar = getCharacterDef(activeCharId);
     const detail = document.createElement('div');
     detail.className = 'kk-char-detail';
 
     const showcase = document.createElement('div');
     showcase.className = 'kk-char-showcase';
-    showcase.appendChild(this.getPreviewClone(selectedChar, 15));
+
+    const turntableStage = document.createElement('div');
+    turntableStage.className = 'kk-turntable-stage';
+    const turntableRing = document.createElement('div');
+    turntableRing.className = 'kk-turntable-ring';
+    const turntableTag = document.createElement('span');
+    turntableTag.className = 'kk-turntable-tag';
+    turntableTag.textContent = '360°';
+    const turntableCanvas = document.createElement('canvas');
+    turntableCanvas.width = SPRITESHEET_CONFIG.cellSize;
+    turntableCanvas.height = SPRITESHEET_CONFIG.cellSize;
+    turntableCanvas.className = 'kk-pixel kk-turntable-canvas';
+    turntableStage.appendChild(turntableRing);
+    turntableStage.appendChild(turntableCanvas);
+    turntableStage.appendChild(turntableTag);
+    showcase.appendChild(turntableStage);
+
     const showName = document.createElement('div');
     showName.style.fontSize = '20px';
     showName.style.fontWeight = '900';
@@ -1535,6 +1764,9 @@ export class MenusManager {
     shell.appendChild(body);
     shell.appendChild(footer);
     this.overlay.appendChild(shell);
+
+    // Start live 360° 25-angle turntable AFTER canvas is mounted in DOM
+    this.startCharacterTurntable(selectedChar, turntableCanvas);
   }
 
   // ---------------------------------------------------------------------------
@@ -1544,7 +1776,7 @@ export class MenusManager {
   private renderCupSelect(save: SaveData): void {
     this.overlay.innerHTML = '';
     const shell = document.createElement('div');
-    shell.className = 'kk-screen-shell';
+    shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
     const scLabel = SPEED_CLASSES[save.selectedSpeedClass]?.label ?? '100cc';
     const cupEraCounts: Record<EraId, number> = {
@@ -1721,7 +1953,7 @@ export class MenusManager {
   private renderTrackSelect(save: SaveData): void {
     this.overlay.innerHTML = '';
     const shell = document.createElement('div');
-    shell.className = 'kk-screen-shell';
+    shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
     const isTT = this.destination === 'timeTrial';
     const scLabel = SPEED_CLASSES[save.selectedSpeedClass]?.label ?? '100cc';
@@ -1908,7 +2140,7 @@ export class MenusManager {
   private renderBattleSelect(save: SaveData): void {
     this.overlay.innerHTML = '';
     const shell = document.createElement('div');
-    shell.className = 'kk-screen-shell';
+    shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
     const layoutCounts: Record<ArenaLayoutKind, number> = {
       ultra3d: 0,
@@ -2160,7 +2392,7 @@ export class MenusManager {
   private renderMissionSelect(save: SaveData): void {
     this.overlay.innerHTML = '';
     const shell = document.createElement('div');
-    shell.className = 'kk-screen-shell';
+    shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
     const typeCounts: Record<MissionType, number> = {
       gates: 0,
@@ -2371,7 +2603,7 @@ export class MenusManager {
   private renderPaused(): void {
     this.overlay.innerHTML = '';
     const modal = document.createElement('div');
-    modal.className = 'kk-modal-center';
+    modal.className = `kk-modal-center${this.animateNextRender ? ' is-entering' : ''}`;
     modal.innerHTML = `
       <h2 class="kk-screen-title" style="margin:0;">PAUSED</h2>
       <div class="kk-screen-sub">Take a breather — press ESC or B to resume</div>
@@ -2438,7 +2670,7 @@ export class MenusManager {
   private renderOptions(save: SaveData): void {
     this.overlay.innerHTML = '';
     const shell = document.createElement('div');
-    shell.className = 'kk-screen-shell';
+    shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
     shell.innerHTML = `
       <div class="kk-screen-header">
@@ -3099,7 +3331,7 @@ export class MenusManager {
   private renderRaceResults(_save: SaveData): void {
     this.overlay.innerHTML = '';
     const shell = document.createElement('div');
-    shell.className = 'kk-screen-shell';
+    shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
     const sum = this.lastFinishSummary;
     if (!sum) {
@@ -3143,13 +3375,42 @@ export class MenusManager {
       </div>
       ${
         mode === 'mission'
-          ? `<span class="kk-pill kk-medal-${state.missionMedal}" style="font-size:14px;padding:6px 14px;">★ ${formatTrophyLabel(state.missionMedal)}</span>`
+          ? `<span class="kk-pill kk-medal-${state.missionMedal}${state.missionMedal !== 'none' ? ' kk-trophy-gleam' : ''}" style="font-size:14px;padding:6px 14px;">★ ${formatTrophyLabel(state.missionMedal)}</span>`
           : ''
       }
     `;
 
     const body = document.createElement('div');
     body.className = 'kk-screen-body';
+
+    // Gleaming Celebration Badge Bursts (NEW RECORD!, NEW BEST LAP!, GHOST SAVED!, UNLOCKED RACER!)
+    const bursts: Array<{ label: string; mod?: string }> = [];
+    if (sum.isNewBestRace) {
+      bursts.push({ label: '★ NEW RECORD!' });
+    }
+    if (sum.isNewBestLap) {
+      bursts.push({ label: '⚡ NEW BEST LAP!', mod: 'kk-badge-burst--cyan' });
+    }
+    if (sum.ghostSaved) {
+      bursts.push({ label: '👻 GHOST SAVED!', mod: 'kk-badge-burst--cyan' });
+    }
+    if (sum.newlyUnlockedIds.length > 0) {
+      const names = sum.newlyUnlockedIds.map((id) => getCharacterDef(id).displayName).join(', ');
+      bursts.push({ label: `★ UNLOCKED RACER: ${names}!`, mod: 'kk-badge-burst--magenta' });
+    }
+    if (bursts.length > 0) {
+      const burstRow = document.createElement('div');
+      burstRow.className = 'kk-badge-burst-row';
+      for (let bi = 0; bi < bursts.length; bi++) {
+        const b = bursts[bi];
+        const chip = document.createElement('span');
+        chip.className = `kk-badge-burst${b.mod ? ` ${b.mod}` : ''}`;
+        chip.style.setProperty('--burst-i', String(bi));
+        chip.textContent = b.label;
+        burstRow.appendChild(chip);
+      }
+      body.appendChild(burstRow);
+    }
 
     const sorted = [...state.karts].sort((a, b) => a.rank - b.rank);
     const table = document.createElement('table');
@@ -3270,6 +3531,20 @@ export class MenusManager {
     shell.appendChild(body);
     shell.appendChild(footer);
     this.overlay.appendChild(shell);
+
+    // Trigger celebratory confetti canvas for top-3 race finishes, Time Trials, Battle wins, and Mission Complete!
+    const humanTop3 = state.karts.some((k) => k.isHuman && k.rank <= 3);
+    const battleHumanWon =
+      mode === 'battle' &&
+      Boolean(state.karts.find((k) => k.id === state.winnerKartId && k.isHuman));
+    const shouldCelebrate =
+      (mode === 'mission' && state.missionSucceeded) ||
+      battleHumanWon ||
+      mode === 'timeTrial' ||
+      ((mode === 'quickRace' || mode === 'grandPrix') && humanTop3);
+    if (shouldCelebrate) {
+      this.startConfetti(sum.isNewBestRace || sum.newlyUnlockedIds.length > 0 ? 'grand' : 'normal');
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -3279,7 +3554,7 @@ export class MenusManager {
   private renderCupPodium(_save: SaveData): void {
     this.overlay.innerHTML = '';
     const shell = document.createElement('div');
-    shell.className = 'kk-screen-shell';
+    shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
     const sum = this.lastFinishSummary;
     const gp = sum?.gpSession;
@@ -3297,13 +3572,25 @@ export class MenusManager {
         <h2 class="kk-screen-title">🏆 GRAND PRIX PODIUM — ${escapeHtml(cup.name)}</h2>
         <div class="kk-screen-sub">Final Championship Standings • Trophy Awarded: ${formatTrophyLabel(trophy)}</div>
       </div>
-      <span class="kk-pill kk-medal-${trophy}" style="font-size:15px;padding:7px 16px;">🏆 ${formatTrophyLabel(trophy)} CUP</span>
+      <span class="kk-pill kk-medal-${trophy}${trophy !== 'none' ? ' kk-trophy-gleam' : ''}" style="font-size:15px;padding:7px 16px;">🏆 ${formatTrophyLabel(trophy)} CUP</span>
     `;
 
     const body = document.createElement('div');
     body.className = 'kk-screen-body';
 
-    // Animated 3-step podium (2nd - 1st - 3rd visual layout)
+    if (sum && sum.newlyUnlockedIds.length > 0) {
+      const names = sum.newlyUnlockedIds.map((id) => getCharacterDef(id).displayName).join(', ');
+      const burstRow = document.createElement('div');
+      burstRow.className = 'kk-badge-burst-row';
+      burstRow.style.justifyContent = 'center';
+      const chip = document.createElement('span');
+      chip.className = 'kk-badge-burst kk-badge-burst--magenta';
+      chip.textContent = `★ UNLOCKED RACER: ${names}!`;
+      burstRow.appendChild(chip);
+      body.appendChild(burstRow);
+    }
+
+    // Animated staggered 3-step podium (2nd - 1st - 3rd visual layout; rises 3rd -> 2nd -> 1st!)
     const stage = document.createElement('div');
     stage.className = 'kk-podium-stage';
     const order = [standings[1], standings[0], standings[2]];
@@ -3314,7 +3601,7 @@ export class MenusManager {
       const entry = order[i];
       if (!entry) continue;
       const slot = document.createElement('div');
-      slot.className = 'kk-podium-slot';
+      slot.className = `kk-podium-slot slot-${blockClasses[i]}`;
       const ch = getCharacterDef(entry.characterId);
       const canvas = this.getPreviewClone(ch, 16);
       canvas.style.animationDelay = `${i * 0.22}s`;
@@ -3401,6 +3688,8 @@ export class MenusManager {
     shell.appendChild(body);
     shell.appendChild(footer);
     this.overlay.appendChild(shell);
+
+    this.startConfetti(trophy !== 'none' ? 'grand' : 'normal');
   }
 
   // ---------------------------------------------------------------------------

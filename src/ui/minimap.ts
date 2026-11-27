@@ -1,7 +1,8 @@
 // ============================================================================
 // KRUNKED KARTZ — 2D CANVAS MINIMAP RENDERER
 // Traces CompiledTrack spline (respecting mirror) or ArenaDef bounds/obstacles,
-// rendering color-coded CPU kart dots and directional human kart chevrons.
+// rendering pulsing human radar halos, boost/golden rings, checkered start/finish,
+// danger beacons for Battle Relic & Mission Boss, and directional player chevrons.
 // ============================================================================
 
 import type {
@@ -21,7 +22,24 @@ interface MapTransform {
   offsetY: number;
 }
 
+interface StartLineGeom {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  cx: number;
+  cy: number;
+  angle: number;
+  length: number;
+}
+
 const HUMAN_COLORS = ['#ffd43b', '#00e5ff', '#38ff7a', '#ff2bd6'] as const;
+const HUMAN_GLOW_RGBA = [
+  '255, 212, 59',
+  '0, 229, 255',
+  '56, 255, 122',
+  '255, 43, 214',
+] as const;
 
 export class MinimapRenderer {
   readonly canvas: HTMLCanvasElement;
@@ -32,7 +50,7 @@ export class MinimapRenderer {
   private compiledTrack: CompiledTrack | null = null;
   private arena: ArenaDef | null = null;
   private trackPoints: Array<{ x: number; y: number }> = [];
-  private startLine: { x1: number; y1: number; x2: number; y2: number } | null = null;
+  private startLine: StartLineGeom | null = null;
   private transform: MapTransform = {
     minX: -100,
     maxX: 100,
@@ -42,6 +60,9 @@ export class MinimapRenderer {
     offsetX: 0,
     offsetY: 0,
   };
+
+  // Scratch coordinate object to avoid per-frame allocations
+  private readonly tmpPt = { x: 0, y: 0 };
 
   constructor() {
     this.canvas = document.createElement('canvas');
@@ -76,14 +97,29 @@ export class MinimapRenderer {
     const step = Math.max(1, Math.floor(compiled.samples.length / 128));
     for (let i = 0; i < compiled.samples.length; i += step) {
       const s = compiled.samples[i];
-      this.trackPoints.push(this.worldToCanvas(s.x, s.z));
+      this.worldToCanvasInto(s.x, s.z, this.tmpPt);
+      this.trackPoints.push({ x: this.tmpPt.x, y: this.tmpPt.y });
     }
 
     const s0 = compiled.samples[0];
-    const hw = Math.max(8, s0.halfWidth * 1.15);
+    const hw = Math.max(8, s0.halfWidth * 1.25);
     const pL = this.worldToCanvas(s0.x - s0.rx * hw, s0.z - s0.rz * hw);
     const pR = this.worldToCanvas(s0.x + s0.rx * hw, s0.z + s0.rz * hw);
-    this.startLine = { x1: pL.x, y1: pL.y, x2: pR.x, y2: pR.y };
+    const dx = pR.x - pL.x;
+    const dy = pR.y - pL.y;
+    const rawLen = Math.hypot(dx, dy);
+    const length = Math.max(14, rawLen);
+    const angle = Math.atan2(dy, dx);
+    this.startLine = {
+      x1: pL.x,
+      y1: pL.y,
+      x2: pR.x,
+      y2: pR.y,
+      cx: (pL.x + pR.x) * 0.5,
+      cy: (pL.y + pR.y) * 0.5,
+      angle,
+      length,
+    };
   }
 
   setArena(arena: ArenaDef | null): void {
@@ -109,6 +145,12 @@ export class MinimapRenderer {
     const h = this.size;
     ctx.clearRect(0, 0, w, h);
 
+    const tick = state.tick;
+    const pulse = 0.5 + 0.5 * Math.sin(tick * 0.14);
+    const fastPulse = 0.5 + 0.5 * Math.sin(tick * 0.28);
+    const ping = (tick % 48) / 48;
+    const dangerPing = (tick % 36) / 36;
+
     // Subtle radar grid
     ctx.strokeStyle = 'rgba(0, 229, 255, 0.08)';
     ctx.lineWidth = 1;
@@ -127,15 +169,32 @@ export class MinimapRenderer {
       this.drawArena(ctx, this.arena);
     }
 
-    // Active Relic or Mission Boss markers
+    // Active Relic beacon with pulsing danger/treasure ring
     for (let i = 0; i < state.pickups.length; i++) {
       const pk = state.pickups[i];
       if (!pk.active) continue;
       if (pk.kind === 'relic') {
-        const pt = this.worldToCanvas(pk.x, pk.z);
+        this.worldToCanvasInto(pk.x, pk.z, this.tmpPt);
+        const rx = this.tmpPt.x;
+        const ry = this.tmpPt.y;
+
+        // Expanding golden radar wave
         ctx.save();
-        ctx.translate(pt.x, pt.y);
-        ctx.rotate(Math.PI / 4);
+        ctx.strokeStyle = `rgba(255, 212, 59, ${(1 - dangerPing) * 0.85})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(rx, ry, 7 + dangerPing * 14, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Warm pulsing core glow
+        ctx.fillStyle = `rgba(255, 196, 36, ${0.22 + pulse * 0.24})`;
+        ctx.beginPath();
+        ctx.arc(rx, ry, 9 + pulse * 3, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Crisp golden relic diamond
+        ctx.translate(rx, ry);
+        ctx.rotate(Math.PI / 4 + Math.sin(tick * 0.08) * 0.14);
         ctx.fillStyle = '#ffd43b';
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 2;
@@ -145,61 +204,193 @@ export class MinimapRenderer {
       }
     }
 
+    // Mission Boss marker with pulsing crimson danger ring & target ticks
     if (state.bossMaxHp > 0 && state.bossHp > 0) {
-      const pt = this.worldToCanvas(state.bossX, state.bossZ);
+      this.worldToCanvasInto(state.bossX, state.bossZ, this.tmpPt);
+      const bx = this.tmpPt.x;
+      const by = this.tmpPt.y;
+
+      ctx.save();
+      // Expanding danger wave
+      ctx.strokeStyle = `rgba(255, 59, 92, ${(1 - dangerPing) * 0.9})`;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(bx, by, 8 + dangerPing * 15, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Inner pulsing crimson halo
+      ctx.fillStyle = `rgba(255, 40, 82, ${0.24 + fastPulse * 0.28})`;
+      ctx.beginPath();
+      ctx.arc(bx, by, 10 + fastPulse * 3, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Rotating danger reticle ticks
+      ctx.translate(bx, by);
+      ctx.rotate(tick * 0.05);
+      ctx.strokeStyle = '#ffd43b';
+      ctx.lineWidth = 1.6;
+      const rIn = 8.5;
+      const rOut = 12.5;
+      ctx.beginPath();
+      ctx.moveTo(rIn, 0); ctx.lineTo(rOut, 0);
+      ctx.moveTo(-rIn, 0); ctx.lineTo(-rOut, 0);
+      ctx.moveTo(0, rIn); ctx.lineTo(0, rOut);
+      ctx.moveTo(0, -rIn); ctx.lineTo(0, -rOut);
+      ctx.stroke();
+
+      // Boss core
       ctx.fillStyle = '#ff3b5c';
       ctx.strokeStyle = '#ffd43b';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, 6.5, 0, Math.PI * 2);
+      ctx.arc(0, 0, 6.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+      ctx.restore();
     }
 
     // Draw CPU karts first so human chevrons stay cleanly on top
     for (let i = 0; i < state.karts.length; i++) {
       const k = state.karts[i];
       if (!k.alive || k.isHuman) continue;
-      const pt = this.worldToCanvas(k.x, k.z);
+      this.worldToCanvasInto(k.x, k.z, this.tmpPt);
+      const px = this.tmpPt.x;
+      const py = this.tmpPt.y;
+
+      // Boost, Golden, or Relic highlight ring around active CPU karts
+      if (k.goldenTimer > 0) {
+        ctx.strokeStyle = `rgba(255, 224, 64, ${0.65 + fastPulse * 0.35})`;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(px, py, 7.6 + fastPulse * 2.2, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (k.boostTimer > 0 || k.slipstreamActive) {
+        ctx.strokeStyle =
+          k.boostTier >= 3
+            ? '#ffd43b'
+            : k.boostTier === 2
+              ? '#38ff7a'
+              : '#00e5ff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(px, py, 7.2 + pulse * 1.4, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      if (k.hasRelic) {
+        ctx.strokeStyle = `rgba(255, 212, 59, ${0.65 + pulse * 0.35})`;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(px, py, 9.5 + pulse * 2.5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
       const col = characters[k.characterId]?.palette.primary ?? '#7ea0d6';
       ctx.fillStyle = col;
       ctx.strokeStyle = '#060914';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, 4.4, 0, Math.PI * 2);
+      ctx.arc(px, py, 4.4, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }
 
     // Ghost kart marker in Time Trial
     if (state.ghostPlayback && state.ghostPlayback.active) {
-      const gp = this.worldToCanvas(state.ghostPlayback.x, state.ghostPlayback.z);
-      ctx.fillStyle = 'rgba(0, 229, 255, 0.72)';
+      this.worldToCanvasInto(state.ghostPlayback.x, state.ghostPlayback.z, this.tmpPt);
+      const gx = this.tmpPt.x;
+      const gy = this.tmpPt.y;
+      ctx.strokeStyle = `rgba(0, 229, 255, ${0.35 + pulse * 0.35})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(gx, gy, 6.8 + pulse * 1.5, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(0, 229, 255, 0.78)';
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.arc(gp.x, gp.y, 4.2, 0, Math.PI * 2);
+      ctx.arc(gx, gy, 4.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }
 
-    // Draw human kart directional chevrons
+    // Draw human kart directional chevrons + radar glow halos & boost rings
     for (let i = 0; i < state.karts.length; i++) {
       const k = state.karts[i];
       if (!k.alive || !k.isHuman) continue;
-      const pt = this.worldToCanvas(k.x, k.z);
+      this.worldToCanvasInto(k.x, k.z, this.tmpPt);
+      const hx = this.tmpPt.x;
+      const hy = this.tmpPt.y;
       const isFocus = k.humanIndex === focusHumanIndex;
-      const fill = HUMAN_COLORS[Math.max(0, k.humanIndex) % HUMAN_COLORS.length];
+      const colorIdx = Math.max(0, k.humanIndex) % HUMAN_COLORS.length;
+      const fill = HUMAN_COLORS[colorIdx];
+      const glowRgb = HUMAN_GLOW_RGBA[colorIdx];
+
+      // Pulsing radar glow halo + expanding ping ring behind focused player chevron
+      if (isFocus) {
+        const haloR = 13 + pulse * 4.5;
+        const grad = ctx.createRadialGradient(hx, hy, 2, hx, hy, haloR);
+        grad.addColorStop(0, `rgba(${glowRgb}, ${0.42 + pulse * 0.22})`);
+        grad.addColorStop(0.6, `rgba(${glowRgb}, ${0.14 + pulse * 0.1})`);
+        grad.addColorStop(1, `rgba(${glowRgb}, 0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(hx, hy, haloR, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Crisp expanding radar ping wave
+        ctx.strokeStyle = `rgba(${glowRgb}, ${(1 - ping) * 0.72})`;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 8 + ping * 13, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Bright gold/cyan speed-boost or golden overdrive ring around human kart
+      if (k.goldenTimer > 0) {
+        ctx.strokeStyle = `rgba(255, 236, 92, ${0.75 + fastPulse * 0.25})`;
+        ctx.lineWidth = 2.8;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 11.2 + fastPulse * 2.5, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(255, 140, 36, ${0.5 + fastPulse * 0.35})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 14.5 + fastPulse * 2.5, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (k.boostTimer > 0 || k.slipstreamActive) {
+        const boostCol =
+          k.boostTier >= 3
+            ? '#ffd43b'
+            : k.boostTier === 2
+              ? '#38ff7a'
+              : '#00e5ff';
+        ctx.strokeStyle = boostCol;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 10.6 + pulse * 2.2, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      if (k.hasRelic) {
+        ctx.strokeStyle = `rgba(255, 212, 59, ${0.7 + pulse * 0.3})`;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 13.5 + pulse * 2.4, 0, Math.PI * 2);
+        ctx.stroke();
+      }
 
       // Matching worldToCanvas where +Z is UP and -X is RIGHT:
       // fwd = (sin(yaw), cos(yaw)) -> canvas dir = (-sin(yaw), -cos(yaw))
       const angle = Math.atan2(-Math.cos(k.yaw), -Math.sin(k.yaw));
 
       ctx.save();
-      ctx.translate(pt.x, pt.y);
+      ctx.translate(hx, hy);
       ctx.rotate(angle);
       ctx.beginPath();
-      const r = isFocus ? 8.5 : 7.0;
+      const r = isFocus ? 8.8 : 7.2;
       ctx.moveTo(r, 0);
       ctx.lineTo(-r * 0.75, -r * 0.65);
       ctx.lineTo(-r * 0.35, 0);
@@ -210,6 +401,18 @@ export class MinimapRenderer {
       ctx.lineWidth = 2.2;
       ctx.fill();
       ctx.stroke();
+
+      // Subtle inner highlight glint on focused player chevron
+      if (isFocus) {
+        ctx.beginPath();
+        ctx.moveTo(r * 0.62, 0);
+        ctx.lineTo(-r * 0.32, -r * 0.28);
+        ctx.lineTo(-r * 0.12, 0);
+        ctx.lineTo(-r * 0.32, r * 0.28);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+        ctx.fill();
+      }
       ctx.restore();
     }
   }
@@ -240,6 +443,12 @@ export class MinimapRenderer {
     };
   }
 
+  private worldToCanvasInto(x: number, z: number, out: { x: number; y: number }): void {
+    const t = this.transform;
+    out.x = t.offsetX + (t.maxX - x) * t.scale;
+    out.y = t.offsetY + (t.maxZ - z) * t.scale;
+  }
+
   private drawTrack(ctx: CanvasRenderingContext2D): void {
     const pts = this.trackPoints;
     ctx.lineJoin = 'round';
@@ -252,28 +461,54 @@ export class MinimapRenderer {
       ctx.lineTo(pts[i].x, pts[i].y);
     }
     ctx.closePath();
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
-    ctx.lineWidth = 11;
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.88)';
+    ctx.lineWidth = 11.5;
     ctx.stroke();
 
     // Inner track ribbon
-    ctx.strokeStyle = 'rgba(182, 212, 255, 0.86)';
+    ctx.strokeStyle = 'rgba(182, 212, 255, 0.88)';
     ctx.lineWidth = 6.5;
     ctx.stroke();
 
     // Center accent groove
-    ctx.strokeStyle = 'rgba(0, 229, 255, 0.48)';
+    ctx.strokeStyle = 'rgba(0, 229, 255, 0.52)';
     ctx.lineWidth = 1.6;
     ctx.stroke();
 
-    // Start/Finish line bar
+    // Crisp 2-row checkered Start/Finish marker framed in gold
     if (this.startLine) {
+      const sl = this.startLine;
+      const barLen = Math.min(20, Math.max(14, sl.length));
+      const barThick = 6;
+      const cols = 6;
+      const rows = 2;
+      const cellW = barLen / cols;
+      const cellH = barThick / rows;
+
+      ctx.save();
+      ctx.translate(sl.cx, sl.cy);
+      ctx.rotate(sl.angle);
+
+      // Gold frame backing
+      ctx.fillStyle = '#060914';
+      ctx.fillRect(-barLen * 0.5 - 1.5, -barThick * 0.5 - 1.5, barLen + 3, barThick + 3);
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          ctx.fillStyle = (r + c) % 2 === 0 ? '#ffffff' : '#0a0f22';
+          ctx.fillRect(
+            -barLen * 0.5 + c * cellW,
+            -barThick * 0.5 + r * cellH,
+            cellW + 0.25,
+            cellH + 0.25
+          );
+        }
+      }
+
       ctx.strokeStyle = '#ffd43b';
-      ctx.lineWidth = 3.5;
-      ctx.beginPath();
-      ctx.moveTo(this.startLine.x1, this.startLine.y1);
-      ctx.lineTo(this.startLine.x2, this.startLine.y2);
-      ctx.stroke();
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(-barLen * 0.5 - 0.8, -barThick * 0.5 - 0.8, barLen + 1.6, barThick + 1.6);
+      ctx.restore();
     }
   }
 
@@ -284,11 +519,16 @@ export class MinimapRenderer {
     const rw = br.x - tl.x;
     const rh = br.y - tl.y;
 
-    ctx.fillStyle = 'rgba(26, 38, 68, 0.72)';
-    ctx.strokeStyle = 'rgba(0, 229, 255, 0.75)';
+    ctx.fillStyle = 'rgba(26, 38, 68, 0.74)';
+    ctx.strokeStyle = 'rgba(0, 229, 255, 0.8)';
     ctx.lineWidth = 2.5;
     ctx.fillRect(tl.x, tl.y, rw, rh);
     ctx.strokeRect(tl.x, tl.y, rw, rh);
+
+    // Subtle inner arena accent border
+    ctx.strokeStyle = 'rgba(255, 212, 59, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(tl.x + 4, tl.y + 4, Math.max(0, rw - 8), Math.max(0, rh - 8));
 
     // Obstacles
     for (let i = 0; i < arena.obstacles.length; i++) {
@@ -296,10 +536,10 @@ export class MinimapRenderer {
       const p1 = this.worldToCanvas(ob.x + ob.hw, ob.z + ob.hd);
       const p2 = this.worldToCanvas(ob.x - ob.hw, ob.z - ob.hd);
       ctx.fillStyle = ob.isBoost
-        ? 'rgba(255, 212, 59, 0.75)'
+        ? 'rgba(255, 212, 59, 0.82)'
         : ob.isRamp
-          ? 'rgba(0, 229, 255, 0.65)'
-          : 'rgba(130, 150, 190, 0.65)';
+          ? 'rgba(0, 229, 255, 0.72)'
+          : 'rgba(130, 150, 190, 0.68)';
       ctx.fillRect(p1.x, p1.y, Math.max(2, p2.x - p1.x), Math.max(2, p2.y - p1.y));
     }
   }

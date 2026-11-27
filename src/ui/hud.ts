@@ -1,18 +1,24 @@
 // ============================================================================
 // KRUNKED KARTZ — RESPONSIVE ARCADE RACING HUD (1P FULL + 2P/3P/4P SPLIT-SCREEN)
-// Live roulette strip slicing from PackManager, countdown/banners/wrong-way,
-// Battle & Mission gauges, rings + 6-chain, speedometer/gear, drift charge & minimap.
+// Screen-space radial speedlines, reactive edge vignettes & impact flashes,
+// zero-allocation pooled arcade action callouts, tactile micro-animations,
+// live roulette strip slicing, countdown/rev gauge, Battle/Mission HUD & minimap.
 // ============================================================================
 
 import {
   DRIFT_CONFIG,
+  GEARBOX_CURVE,
+  GOLDEN_BLINK_WARN_SEC,
   GOLDEN_BOOST_LIFE_SEC,
   MAX_LOCAL_PLAYERS,
   RING_CHAIN_POWERUP_THRESHOLD,
   SIM_DT,
+  SPEED_CLASSES,
   SPRITESHEET_CONFIG,
+  START_REV_CONFIG,
   type ArenaDef,
   type CharacterDef,
+  type DriftTier,
   type InputDeviceStatus,
   type InputFrame,
   type KartState,
@@ -41,10 +47,90 @@ export function formatOrdinal(rank: number): { num: string; suffix: string } {
   return { num: String(r), suffix };
 }
 
+type CalloutTone =
+  | 'cyan'
+  | 'emerald'
+  | 'gold'
+  | 'gold-green'
+  | 'orange'
+  | 'magenta'
+  | 'red';
+
+type SpeedlineTier = 'none' | 'tier1' | 'tier2' | 'tier3' | 'golden';
+type FlashKind = 'flash-boost-cyan' | 'flash-boost-emerald' | 'flash-boost-gold' | 'flash-hit';
+
+const CALLOUT_POOL_SIZE = 4;
+const SPEEDLINE_RAY_COUNT = 36;
+
+/**
+ * Generates a lightweight static SVG markup string of 36 radial tapered speed
+ * streaks split across two counter-pulsing rings around the outer screen edges
+ * (leaving the central road & kart sightline 100% clear).
+ */
+function buildSpeedlinesSvgHtml(): string {
+  const cx = 500;
+  const cy = 500;
+  let ringA = '';
+  let ringB = '';
+
+  for (let i = 0; i < SPEEDLINE_RAY_COUNT; i++) {
+    const baseAngle = (i / SPEEDLINE_RAY_COUNT) * Math.PI * 2;
+    const jitter = ((i * 37) % 11 - 5) * 0.008;
+    const angle = baseAngle + jitter;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const px = -sin;
+    const py = cos;
+
+    // Leave center 56-68% completely unobstructed so track readability stays crisp
+    const innerR = 355 + ((i * 53) % 95);
+    const outerR = 760;
+    const halfBase = 6 + ((i * 29) % 10);
+    const op = (0.34 + ((i * 19) % 10) * 0.062).toFixed(2);
+
+    const tipX = (cx + cos * innerR).toFixed(1);
+    const tipY = (cy + sin * innerR).toFixed(1);
+    const base1X = (cx + cos * outerR + px * halfBase).toFixed(1);
+    const base1Y = (cy + sin * outerR + py * halfBase).toFixed(1);
+    const base2X = (cx + cos * outerR - px * halfBase).toFixed(1);
+    const base2Y = (cy + sin * outerR - py * halfBase).toFixed(1);
+
+    const isAccent = i % 2 === 1;
+    const fill = isAccent ? 'var(--kk-sl-accent, #ffffff)' : 'currentColor';
+    const poly = `<polygon points="${tipX},${tipY} ${base1X},${base1Y} ${base2X},${base2Y}" fill="${fill}" opacity="${op}"/>`;
+    if (isAccent) {
+      ringB += poly;
+    } else {
+      ringA += poly;
+    }
+  }
+
+  return (
+    `<svg class="kk-speedlines-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">` +
+    `<g class="kk-sl-ring kk-sl-ring-a">${ringA}</g>` +
+    `<g class="kk-sl-ring kk-sl-ring-b">${ringB}</g>` +
+    `</svg>`
+  );
+}
+
+const SPEEDLINES_SVG_HTML = buildSpeedlinesSvgHtml();
+
+function retriggerClass(el: HTMLElement, cls: string): void {
+  el.classList.remove(cls);
+  void el.offsetWidth;
+  el.classList.add(cls);
+}
+
 interface PaneRefs {
   root: HTMLDivElement;
+  speedlines: HTMLDivElement;
+  vignette: HTMLDivElement;
+  flash: HTMLDivElement;
+  calloutPool: HTMLDivElement[];
+  calloutCursor: number;
   playerTag: HTMLDivElement;
   mirrorFrame: HTMLDivElement;
+  itemBoxWrap: HTMLDivElement;
   itemBox: HTMLDivElement;
   itemCanvas: HTMLCanvasElement;
   itemCtx: CanvasRenderingContext2D | null;
@@ -58,6 +144,7 @@ interface PaneRefs {
   orbitPipEls: HTMLSpanElement[];
   countdown: HTMLDivElement;
   revMeter: HTMLDivElement;
+  revLabel: HTMLDivElement;
   revFill: HTMLDivElement;
   wrongWay: HTMLDivElement;
   banner: HTMLDivElement;
@@ -65,23 +152,52 @@ interface PaneRefs {
   lapRow: HTMLDivElement;
   lapVal: HTMLSpanElement;
   timerVal: HTMLDivElement;
+  ringStat: HTMLSpanElement;
   ringVal: HTMLSpanElement;
   shroomVal: HTMLSpanElement;
+  chainPips: HTMLDivElement;
   chainPipEls: HTMLSpanElement[];
   slipBadge: HTMLDivElement;
   posBox: HTMLDivElement;
   posNum: HTMLSpanElement;
   posOrd: HTMLSpanElement;
   posOf: HTMLSpanElement;
+  speedCard: HTMLDivElement;
   speedNum: HTMLSpanElement;
   gearPill: HTMLSpanElement;
+  driftWrap: HTMLDivElement;
   driftLabel: HTMLSpanElement;
   driftFill: HTMLDivElement;
   koBanner: HTMLDivElement;
-  // Dirty-tracking state to avoid DOM thrashing at 120 FPS
+
+  // Dirty-tracking & transition detection (zero DOM thrashing at 120 FPS!)
+  lastProcessedTick: number;
   lastDrawnItem: PowerupId | null;
   lastDrawnRevision: number;
+  lastItemNameText: string;
   lastLapSeen: number;
+  lastLapText: string;
+  lastTimerText: string;
+  lastRingCount: number;
+  lastShroomText: string;
+  lastChainLit: number;
+  lastRank: number;
+  lastRankClass: string;
+  lastRankOfText: string;
+  lastRankCalloutTick: number;
+  lastSpeedText: string;
+  lastGear: number;
+  lastDriftPct: number;
+  lastDriftTier: DriftTier;
+  lastSpeedlineTier: SpeedlineTier;
+  lastSpeedlineAlpha: string;
+  lastRevState: 'idle' | 'sweet' | 'overrev';
+  wasSpinning: boolean;
+  prevHeldItem: PowerupId | null;
+  prevBoostTimer: number;
+  prevHitFlashTimer: number;
+  prevSpinoutTimer: number;
+  prevStartRevStallTicks: number;
   bannerTicksLeft: number;
   bannerText: string;
   bannerFinal: boolean;
@@ -258,14 +374,60 @@ export class HudManager {
 
   resetTransientState(): void {
     for (const p of this.panes) {
+      p.lastProcessedTick = -1;
       p.lastDrawnItem = null;
       p.lastDrawnRevision = -1;
+      p.lastItemNameText = '';
       p.lastLapSeen = 0;
+      p.lastLapText = '';
+      p.lastTimerText = '';
+      p.lastRingCount = -1;
+      p.lastShroomText = '';
+      p.lastChainLit = -1;
+      p.lastRank = 0;
+      p.lastRankClass = 'rank-1';
+      p.lastRankOfText = '';
+      p.lastRankCalloutTick = -999;
+      p.lastSpeedText = '';
+      p.lastGear = 1;
+      p.lastDriftPct = -1;
+      p.lastDriftTier = 0;
+      p.lastSpeedlineTier = 'none';
+      p.lastSpeedlineAlpha = '0';
+      p.lastRevState = 'idle';
+      p.wasSpinning = false;
+      p.prevHeldItem = null;
+      p.prevBoostTimer = 0;
+      p.prevHitFlashTimer = 0;
+      p.prevSpinoutTimer = 0;
+      p.prevStartRevStallTicks = 0;
       p.bannerTicksLeft = 0;
       p.bannerText = '';
       p.bannerFinal = false;
       p.lastCountdownText = '';
       p.lastModeHtml = '';
+      p.calloutCursor = 0;
+
+      // Clear active transient classes cleanly
+      p.root.classList.remove('is-hit-shake');
+      p.speedlines.className = 'kk-speedlines';
+      p.speedlines.style.setProperty('--kk-sl-alpha', '0');
+      p.vignette.className = 'kk-pane-vignette';
+      p.flash.className = 'kk-pane-flash';
+      p.itemBoxWrap.classList.remove('is-lock-pop');
+      p.itemBox.classList.remove('is-lock-pop', 'is-fire-recoil');
+      p.posBox.classList.remove('is-rank-pop');
+      p.gearPill.classList.remove('is-upshift');
+      p.ringStat.classList.remove('is-ring-pop');
+      p.chainPips.classList.remove('is-chain-flash');
+      p.driftWrap.classList.remove('is-overcharge');
+      p.speedCard.className = 'kk-speed-card';
+      p.revMeter.className = 'kk-rev-meter';
+      p.revLabel.textContent = 'START BOOST REV';
+      for (let i = 0; i < p.calloutPool.length; i++) {
+        p.calloutPool[i].className = 'kk-callout';
+        p.calloutPool[i].textContent = '';
+      }
     }
   }
 
@@ -325,6 +487,32 @@ export class HudManager {
     root.className = 'kk-hud-pane';
     root.style.display = playerIndex === 0 ? 'block' : 'none';
 
+    // Screen-space racing juice overlays (z-index 1..3, pointer-events: none)
+    const speedlines = document.createElement('div');
+    speedlines.className = 'kk-speedlines';
+    speedlines.innerHTML = SPEEDLINES_SVG_HTML;
+    root.appendChild(speedlines);
+
+    const vignette = document.createElement('div');
+    vignette.className = 'kk-pane-vignette';
+    root.appendChild(vignette);
+
+    const flash = document.createElement('div');
+    flash.className = 'kk-pane-flash';
+    root.appendChild(flash);
+
+    // Pooled Floating Arcade Action Callouts (zero DOM creation per tick!)
+    const calloutAnchor = document.createElement('div');
+    calloutAnchor.className = 'kk-callout-anchor';
+    const calloutPool: HTMLDivElement[] = [];
+    for (let c = 0; c < CALLOUT_POOL_SIZE; c++) {
+      const el = document.createElement('div');
+      el.className = 'kk-callout';
+      calloutAnchor.appendChild(el);
+      calloutPool.push(el);
+    }
+    root.appendChild(calloutAnchor);
+
     const playerTag = document.createElement('div');
     playerTag.className = 'kk-hud-player-tag';
     playerTag.textContent = `P${playerIndex + 1}`;
@@ -338,8 +526,17 @@ export class HudManager {
     const tl = document.createElement('div');
     tl.className = 'kk-hud-tl';
 
+    const itemBoxWrap = document.createElement('div');
+    itemBoxWrap.className = 'kk-item-box-wrap';
+
+    const itemRingBurst = document.createElement('span');
+    itemRingBurst.className = 'kk-item-ring-burst';
+
     const itemBox = document.createElement('div');
     itemBox.className = 'kk-item-box';
+
+    const itemReelSheen = document.createElement('span');
+    itemReelSheen.className = 'kk-item-reel-sheen';
 
     const itemCanvas = document.createElement('canvas');
     itemCanvas.className = 'kk-item-canvas kk-pixel';
@@ -354,6 +551,9 @@ export class HudManager {
 
     itemBox.appendChild(itemCanvas);
     itemBox.appendChild(itemEmpty);
+    itemBox.appendChild(itemReelSheen);
+    itemBoxWrap.appendChild(itemRingBurst);
+    itemBoxWrap.appendChild(itemBox);
 
     const itemName = document.createElement('div');
     itemName.className = 'kk-item-name';
@@ -388,7 +588,7 @@ export class HudManager {
       orbitPipEls.push(pip);
     }
 
-    tl.appendChild(itemBox);
+    tl.appendChild(itemBoxWrap);
     tl.appendChild(itemName);
     tl.appendChild(badges);
     tl.appendChild(subBar);
@@ -408,6 +608,7 @@ export class HudManager {
     const revMeter = document.createElement('div');
     revMeter.className = 'kk-rev-meter';
     revMeter.innerHTML = `<div class="kk-rev-label">START BOOST REV</div><div class="kk-rev-track"><div class="kk-rev-sweet"></div><div class="kk-rev-fill"></div></div>`;
+    const revLabel = revMeter.querySelector('.kk-rev-label') as HTMLDivElement;
     const revFill = revMeter.querySelector('.kk-rev-fill') as HTMLDivElement;
 
     const wrongWay = document.createElement('div');
@@ -561,8 +762,14 @@ export class HudManager {
 
     return {
       root,
+      speedlines,
+      vignette,
+      flash,
+      calloutPool,
+      calloutCursor: 0,
       playerTag,
       mirrorFrame,
+      itemBoxWrap,
       itemBox,
       itemCanvas,
       itemCtx,
@@ -576,6 +783,7 @@ export class HudManager {
       orbitPipEls,
       countdown,
       revMeter,
+      revLabel,
       revFill,
       wrongWay,
       banner,
@@ -583,22 +791,50 @@ export class HudManager {
       lapRow,
       lapVal,
       timerVal,
+      ringStat,
       ringVal,
       shroomVal,
+      chainPips,
       chainPipEls,
       slipBadge,
       posBox,
       posNum,
       posOrd,
       posOf,
+      speedCard,
       speedNum,
       gearPill,
+      driftWrap,
       driftLabel,
       driftFill,
       koBanner,
+      lastProcessedTick: -1,
       lastDrawnItem: null,
       lastDrawnRevision: -1,
+      lastItemNameText: '',
       lastLapSeen: 0,
+      lastLapText: '',
+      lastTimerText: '',
+      lastRingCount: -1,
+      lastShroomText: '',
+      lastChainLit: -1,
+      lastRank: 0,
+      lastRankClass: 'rank-1',
+      lastRankOfText: '',
+      lastRankCalloutTick: -999,
+      lastSpeedText: '',
+      lastGear: 1,
+      lastDriftPct: -1,
+      lastDriftTier: 0,
+      lastSpeedlineTier: 'none',
+      lastSpeedlineAlpha: '0',
+      lastRevState: 'idle',
+      wasSpinning: false,
+      prevHeldItem: null,
+      prevBoostTimer: 0,
+      prevHitFlashTimer: 0,
+      prevSpinoutTimer: 0,
+      prevStartRevStallTicks: 0,
       bannerTicksLeft: 0,
       bannerText: '',
       bannerFinal: false,
@@ -607,16 +843,47 @@ export class HudManager {
     };
   }
 
+  private spawnCallout(pane: PaneRefs, text: string, tone: CalloutTone): void {
+    const slot = pane.calloutPool[pane.calloutCursor];
+    const slotIndex = pane.calloutCursor;
+    pane.calloutCursor = (pane.calloutCursor + 1) % CALLOUT_POOL_SIZE;
+
+    // Slight vertical stagger so consecutive rapid callouts remain cleanly legible
+    slot.style.top = `${50 + (slotIndex % 2 === 0 ? -6 : 14)}%`;
+    slot.className = `kk-callout tone-${tone}`;
+    slot.textContent = text;
+    void slot.offsetWidth;
+    slot.classList.add('is-pop');
+  }
+
+  private triggerPaneFlash(pane: PaneRefs, kind: FlashKind, shake = false): void {
+    pane.flash.className = 'kk-pane-flash';
+    void pane.flash.offsetWidth;
+    pane.flash.classList.add(kind);
+
+    if (shake) {
+      retriggerClass(pane.root, 'is-hit-shake');
+    }
+  }
+
   private drawRouletteIcon(pane: PaneRefs, itemId: PowerupId | null): void {
     if (!itemId) {
-      pane.itemCanvas.style.display = 'none';
-      pane.itemEmpty.style.display = 'inline';
+      if (pane.itemCanvas.style.display !== 'none') {
+        pane.itemCanvas.style.display = 'none';
+      }
+      if (pane.itemEmpty.style.display !== 'inline') {
+        pane.itemEmpty.style.display = 'inline';
+      }
       pane.lastDrawnItem = null;
       return;
     }
 
-    pane.itemCanvas.style.display = 'block';
-    pane.itemEmpty.style.display = 'none';
+    if (pane.itemCanvas.style.display !== 'block') {
+      pane.itemCanvas.style.display = 'block';
+    }
+    if (pane.itemEmpty.style.display !== 'none') {
+      pane.itemEmpty.style.display = 'none';
+    }
 
     if (pane.lastDrawnItem === itemId && pane.lastDrawnRevision === this.packRevision) {
       return;
@@ -644,6 +911,297 @@ export class HudManager {
     }
   }
 
+  private processTickEventsAndJuice(
+    pane: PaneRefs,
+    kart: KartState,
+    state: SimState,
+    showRank: boolean
+  ): void {
+    // Handle restart/new session rewind cleanly
+    if (state.tick < pane.lastProcessedTick) {
+      pane.lastProcessedTick = -1;
+      pane.lastRank = 0;
+      pane.lastRingCount = -1;
+      pane.lastRankCalloutTick = -999;
+      pane.prevBoostTimer = 0;
+      pane.prevHitFlashTimer = 0;
+      pane.prevSpinoutTimer = 0;
+      pane.prevStartRevStallTicks = 0;
+      pane.wasSpinning = false;
+      pane.prevHeldItem = null;
+    }
+
+    if (state.tick === pane.lastProcessedTick) {
+      return;
+    }
+    pane.lastProcessedTick = state.tick;
+
+    let hitFlashTriggered = false;
+    let boostFlashTier: 0 | 1 | 2 | 3 = 0;
+    let lockBurstTriggered = false;
+    let itemFiredTriggered = false;
+    let directHitEmitted = false;
+
+    // 1. Process SimEvents deduped strictly per state.tick
+    const events = state.events;
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      switch (ev.type) {
+        case 'driftRelease':
+          if (ev.kartId === kart.id) {
+            if (ev.tier === 3) {
+              this.spawnCallout(pane, 'ULTRA TURBO!!', 'gold');
+              boostFlashTier = Math.max(boostFlashTier, 3) as 0 | 1 | 2 | 3;
+            } else if (ev.tier === 2) {
+              this.spawnCallout(pane, 'SUPER TURBO!', 'emerald');
+              boostFlashTier = Math.max(boostFlashTier, 2) as 0 | 1 | 2 | 3;
+            } else {
+              this.spawnCallout(pane, 'MINI TURBO!', 'cyan');
+              boostFlashTier = Math.max(boostFlashTier, 1) as 0 | 1 | 2 | 3;
+            }
+          }
+          break;
+
+        case 'boostTrigger':
+          if (ev.kartId === kart.id) {
+            boostFlashTier = Math.max(boostFlashTier, ev.tier) as 0 | 1 | 2 | 3;
+            if (ev.source === 'start') {
+              this.spawnCallout(pane, 'ROCKET START!!', 'gold-green');
+            }
+          }
+          break;
+
+        case 'slipstreamTrigger':
+          if (ev.kartId === kart.id) {
+            this.spawnCallout(pane, 'SLIPSTREAM BOOST!', 'cyan');
+            boostFlashTier = Math.max(boostFlashTier, 1) as 0 | 1 | 2 | 3;
+          }
+          break;
+
+        case 'ringChainBonus':
+          if (ev.kartId === kart.id) {
+            this.spawnCallout(pane, '6x RING CHAIN!', 'gold');
+            retriggerClass(pane.chainPips, 'is-chain-flash');
+            boostFlashTier = Math.max(boostFlashTier, 2) as 0 | 1 | 2 | 3;
+          }
+          break;
+
+        case 'shieldBlock':
+          if (ev.kartId === kart.id) {
+            this.spawnCallout(pane, 'SHIELD BLOCKED!', 'emerald');
+          }
+          break;
+
+        case 'itemHit':
+          if (ev.victimId === kart.id) {
+            hitFlashTriggered = true;
+          } else if (ev.attackerId === kart.id && !directHitEmitted) {
+            directHitEmitted = true;
+            this.spawnCallout(pane, 'DIRECT HIT!', 'orange');
+          }
+          break;
+
+        case 'battleHit':
+          if (ev.victimId === kart.id) {
+            hitFlashTriggered = true;
+          } else if (ev.attackerId === kart.id && !directHitEmitted) {
+            directHitEmitted = true;
+            this.spawnCallout(pane, 'DIRECT HIT!', 'orange');
+          }
+          break;
+
+        case 'battleKO':
+          if (ev.attackerId === kart.id && ev.victimId !== kart.id) {
+            this.spawnCallout(pane, 'KNOCKOUT!', 'magenta');
+          }
+          break;
+
+        case 'relicSteal':
+          if (ev.thiefId === kart.id) {
+            this.spawnCallout(pane, 'RELIC STOLEN!', 'gold');
+          }
+          break;
+
+        case 'cannonLaunch':
+          if (ev.kartId === kart.id) {
+            this.spawnCallout(pane, 'CANNON LAUNCH!', 'cyan');
+            boostFlashTier = Math.max(boostFlashTier, 3) as 0 | 1 | 2 | 3;
+          }
+          break;
+
+        case 'itemRouletteLock':
+          if (ev.kartId === kart.id) {
+            lockBurstTriggered = true;
+          }
+          break;
+
+        case 'itemUse':
+          if (ev.kartId === kart.id) {
+            itemFiredTriggered = true;
+          }
+          break;
+
+        default:
+          break;
+      }
+    }
+
+    // 2. State-transition fallback triggers (deduped cleanly per tick)
+    if (kart.startRevStallTicks > 0 && pane.prevStartRevStallTicks === 0) {
+      this.spawnCallout(pane, 'OVER-REV STALL!', 'red');
+      hitFlashTriggered = true;
+    }
+
+    if (
+      !hitFlashTriggered &&
+      ((kart.hitFlashTimer > pane.prevHitFlashTimer + 0.08 && kart.hitFlashTimer >= 0.22) ||
+        kart.spinoutTimer > pane.prevSpinoutTimer + 0.1)
+    ) {
+      hitFlashTriggered = true;
+    }
+
+    if (boostFlashTier === 0 && kart.boostTimer > pane.prevBoostTimer + 0.22) {
+      boostFlashTier = Math.max(1, kart.boostTier) as 1 | 2 | 3;
+    }
+
+    // Fire edge flashes (hit overrides boost flash if simultaneous)
+    if (hitFlashTriggered) {
+      this.triggerPaneFlash(pane, 'flash-hit', true);
+    } else if (boostFlashTier > 0) {
+      const flashKind: FlashKind =
+        boostFlashTier >= 3
+          ? 'flash-boost-gold'
+          : boostFlashTier === 2
+            ? 'flash-boost-emerald'
+            : 'flash-boost-cyan';
+      this.triggerPaneFlash(pane, flashKind, false);
+    }
+
+    // Item Lock-In Pop & Expanding Ring Flash / Fire Recoil Squish
+    const isSpinning = kart.rouletteTimer > 0;
+    const heldOrTrail = kart.trailingItem ?? kart.heldItem;
+    if (lockBurstTriggered || (pane.wasSpinning && !isSpinning && heldOrTrail !== null)) {
+      retriggerClass(pane.itemBox, 'is-lock-pop');
+      retriggerClass(pane.itemBoxWrap, 'is-lock-pop');
+    } else if (
+      itemFiredTriggered ||
+      (!isSpinning && pane.prevHeldItem !== null && heldOrTrail === null)
+    ) {
+      retriggerClass(pane.itemBox, 'is-fire-recoil');
+    }
+
+    // Rank Climb Callout (racing after grace ticks, cooldown-throttled)
+    if (
+      showRank &&
+      state.phase === 'racing' &&
+      !kart.finished &&
+      state.raceTicks >= 120 &&
+      pane.lastRank > 0 &&
+      kart.rank < pane.lastRank &&
+      state.tick - pane.lastRankCalloutTick >= 110
+    ) {
+      pane.lastRankCalloutTick = state.tick;
+      if (kart.rank === 1) {
+        this.spawnCallout(pane, 'TAKEN THE LEAD!!', 'gold');
+      } else {
+        this.spawnCallout(pane, `OVERTAKE! #${kart.rank}`, 'cyan');
+      }
+    }
+
+    // Ring pickup pop
+    if (pane.lastRingCount >= 0 && kart.rings > pane.lastRingCount) {
+      retriggerClass(pane.ringStat, 'is-ring-pop');
+    }
+
+    // Store transition tracking state
+    pane.wasSpinning = isSpinning;
+    pane.prevHeldItem = heldOrTrail;
+    pane.prevBoostTimer = kart.boostTimer;
+    pane.prevHitFlashTimer = kart.hitFlashTimer;
+    pane.prevSpinoutTimer = kart.spinoutTimer;
+    pane.prevStartRevStallTicks = kart.startRevStallTicks;
+  }
+
+  private updateSpeedlinesAndVignette(
+    pane: PaneRefs,
+    kart: KartState,
+    state: SimState,
+    isLapMode: boolean
+  ): void {
+    // 1. Dynamic radial speed lines intensity & tier color
+    let tier: SpeedlineTier = 'none';
+    let alpha = 0;
+
+    if (kart.goldenTimer > 0) {
+      tier = 'golden';
+      alpha = 0.94;
+    } else if (kart.boostTimer > 0) {
+      if (kart.boostTier >= 3) {
+        tier = 'tier3';
+        alpha = 0.9;
+      } else if (kart.boostTier === 2) {
+        tier = 'tier2';
+        alpha = 0.76;
+      } else {
+        tier = 'tier1';
+        alpha = 0.62;
+      }
+    } else if (kart.slipstreamActive) {
+      tier = 'tier1';
+      alpha = 0.68;
+    } else if (kart.slipstreamTimer >= 0.5) {
+      tier = 'tier1';
+      alpha = Math.min(0.42, 0.16 + ((kart.slipstreamTimer - 0.5) / 2.5) * 0.26);
+    } else if (state.phase === 'racing' && !kart.finished) {
+      const spec = SPEED_CLASSES[state.speedClass] ?? SPEED_CLASSES[2];
+      const topGearSpec = GEARBOX_CURVE[spec.baseTopGear] ?? GEARBOX_CURVE[4];
+      const topBaseSpeed = Math.max(12, topGearSpec.speedToMoveMax * spec.speedMultiplier);
+      const speedRatio = Math.abs(kart.forwardSpeed) / topBaseSpeed;
+      if (speedRatio >= 0.86 && kart.gear >= 3) {
+        tier = 'tier1';
+        alpha = Math.min(0.36, ((speedRatio - 0.86) / 0.28) * 0.36);
+      }
+    }
+
+    if (tier !== pane.lastSpeedlineTier) {
+      pane.lastSpeedlineTier = tier;
+      pane.speedlines.className =
+        tier === 'none'
+          ? 'kk-speedlines'
+          : tier === 'golden'
+            ? 'kk-speedlines is-active sl-golden'
+            : tier === 'tier3'
+              ? 'kk-speedlines is-active sl-tier-3'
+              : tier === 'tier2'
+                ? 'kk-speedlines is-active sl-tier-2'
+                : 'kk-speedlines is-active sl-tier-1';
+    }
+
+    const alphaStr = alpha <= 0.01 ? '0' : alpha.toFixed(2);
+    if (alphaStr !== pane.lastSpeedlineAlpha) {
+      pane.lastSpeedlineAlpha = alphaStr;
+      pane.speedlines.style.setProperty('--kk-sl-alpha', alphaStr);
+    }
+
+    // 2. Reactive edge vignette (Golden Overdrive > Boost Edge > Final Lap Pulse)
+    const isGolden = kart.goldenTimer > 0;
+    const isGoldenWarn = isGolden && kart.goldenTimer < GOLDEN_BLINK_WARN_SEC;
+    const isFinalLap =
+      isLapMode &&
+      state.phase === 'racing' &&
+      !kart.finished &&
+      state.laps > 1 &&
+      kart.lap === state.laps - 1;
+    const isBoostEdge = !isGolden && (kart.boostTimer > 0 || kart.slipstreamActive);
+
+    pane.vignette.classList.toggle('is-golden-overdrive', isGolden);
+    pane.vignette.classList.toggle('is-golden-warn', isGoldenWarn);
+    pane.vignette.classList.toggle('is-final-lap-edge', !isGolden && isFinalLap);
+    pane.vignette.classList.toggle('is-boost-edge', isBoostEdge);
+    pane.vignette.classList.toggle('is-boost-t2', isBoostEdge && kart.boostTier === 2);
+    pane.vignette.classList.toggle('is-boost-t3', isBoostEdge && kart.boostTier >= 3);
+  }
+
   private updatePane(
     pane: PaneRefs,
     kart: KartState,
@@ -652,9 +1210,21 @@ export class HudManager {
     input: InputFrame | undefined,
     isSinglePlayer: boolean
   ): void {
+    const isLapMode =
+      state.mode !== 'battle' && (state.mode !== 'mission' || state.missionType === 'race');
+    const showRank =
+      state.mode !== 'timeTrial' && (state.mode !== 'mission' || state.missionType === 'race');
+
+    // 0. Process tick-deduped events, popups, flashes, and screen-space juice
+    this.processTickEventsAndJuice(pane, kart, state, showRank);
+    this.updateSpeedlinesAndVignette(pane, kart, state, isLapMode);
+
     // 1. Rear-View Mirror bezel (1P only)
     const showMirror = isSinglePlayer && settings.showRearMirror && !input?.lookBack;
-    pane.mirrorFrame.style.display = showMirror ? 'block' : 'none';
+    const mirrorDisp = showMirror ? 'block' : 'none';
+    if (pane.mirrorFrame.style.display !== mirrorDisp) {
+      pane.mirrorFrame.style.display = mirrorDisp;
+    }
 
     // 2. Roulette Item Box
     const isSpinning = kart.rouletteTimer > 0;
@@ -667,85 +1237,134 @@ export class HudManager {
     pane.itemBox.classList.toggle('is-golden', kart.goldenTimer > 0);
     pane.itemBox.classList.toggle('is-shield', kart.shieldActive);
 
+    let itemNameText = '';
     if (shownItem && !isSpinning) {
-      const def = getPowerupDef(shownItem);
-      pane.itemName.textContent = def.shortName;
-      pane.itemName.style.display = 'block';
+      itemNameText = getPowerupDef(shownItem).shortName;
     } else if (isSpinning) {
-      pane.itemName.textContent = 'ROLLING...';
-      pane.itemName.style.display = 'block';
+      itemNameText = 'ROLLING...';
     } else if (kart.tomatoAmmoTimer > 0) {
-      pane.itemName.textContent = 'TOMATO!';
-      pane.itemName.style.display = 'block';
+      itemNameText = 'TOMATO!';
     } else if (kart.orbitMelons > 0) {
-      pane.itemName.textContent = `3x MELON (${kart.orbitMelons})`;
-      pane.itemName.style.display = 'block';
+      itemNameText = `3x MELON (${kart.orbitMelons})`;
     } else if (kart.goldenTimer > 0) {
-      pane.itemName.textContent = 'GOLDEN!';
-      pane.itemName.style.display = 'block';
-    } else {
-      pane.itemName.style.display = 'none';
+      itemNameText = 'GOLDEN!';
     }
 
-    pane.badgeTrail.style.display = kart.trailingItem ? 'inline-block' : 'none';
-    pane.badgeRear.style.display = input?.aimBackward ? 'inline-block' : 'none';
+    if (itemNameText !== pane.lastItemNameText) {
+      pane.lastItemNameText = itemNameText;
+      if (itemNameText) {
+        pane.itemName.textContent = itemNameText;
+        pane.itemName.style.display = 'block';
+      } else {
+        pane.itemName.style.display = 'none';
+      }
+    }
+
+    const trailDisp = kart.trailingItem ? 'inline-block' : 'none';
+    if (pane.badgeTrail.style.display !== trailDisp) {
+      pane.badgeTrail.style.display = trailDisp;
+    }
+    const rearDisp = input?.aimBackward ? 'inline-block' : 'none';
+    if (pane.badgeRear.style.display !== rearDisp) {
+      pane.badgeRear.style.display = rearDisp;
+    }
 
     // Sub-bar: Tomato ammo OR Golden overdrive timer
     if (kart.tomatoAmmoTimer > 0) {
       pane.subBar.style.display = 'block';
-      pane.subBarFill.style.width = `${Math.min(100, (kart.tomatoAmmoTimer / 4.0) * 100)}%`;
+      pane.subBarFill.style.width = `${Math.min(100, (kart.tomatoAmmoTimer / 4.0) * 100).toFixed(1)}%`;
       pane.subBarFill.style.background = 'linear-gradient(90deg, #ff3b5c, #ff8c24)';
     } else if (kart.goldenTimer > 0) {
       pane.subBar.style.display = 'block';
-      pane.subBarFill.style.width = `${Math.min(100, (kart.goldenTimer / GOLDEN_BOOST_LIFE_SEC) * 100)}%`;
+      pane.subBarFill.style.width = `${Math.min(100, (kart.goldenTimer / GOLDEN_BOOST_LIFE_SEC) * 100).toFixed(1)}%`;
       pane.subBarFill.style.background = 'linear-gradient(90deg, #ffd43b, #fff5a8)';
-    } else {
+    } else if (pane.subBar.style.display !== 'none') {
       pane.subBar.style.display = 'none';
     }
 
     // Orbit Melon pips
-    pane.orbitPips.style.display = kart.orbitMelons > 0 ? 'flex' : 'none';
-    for (let i = 0; i < 3; i++) {
-      pane.orbitPipEls[i].style.opacity = i < kart.orbitMelons ? '1' : '0.18';
+    const orbitDisp = kart.orbitMelons > 0 ? 'flex' : 'none';
+    if (pane.orbitPips.style.display !== orbitDisp) {
+      pane.orbitPips.style.display = orbitDisp;
+    }
+    if (kart.orbitMelons > 0) {
+      for (let i = 0; i < 3; i++) {
+        pane.orbitPipEls[i].style.opacity = i < kart.orbitMelons ? '1' : '0.18';
+      }
     }
 
-    // 3. Countdown & Start-Rev Gauge
+    // 3. Countdown 3-2-1-GO Spectacle & Start-Rev Gauge with Sweet Spot highlight
     let cdText = '';
-    let cdIsGo = false;
+    let cdClass = '';
     if (state.phase === 'countdown') {
-      const val = Math.ceil(state.countdownTicks / 60);
-      cdText = String(Math.max(1, Math.min(3, val)));
-      pane.revMeter.style.display = 'block';
+      const val = Math.max(1, Math.min(3, Math.ceil(state.countdownTicks / 60)));
+      cdText = String(val);
+      cdClass = `cd-${val}`;
+
+      if (pane.revMeter.style.display !== 'block') {
+        pane.revMeter.style.display = 'block';
+      }
       const revPct = Math.max(0, Math.min(100, (kart.startRevCharge / 1.45) * 100));
-      pane.revFill.style.width = `${revPct}%`;
+      pane.revFill.style.width = `${revPct.toFixed(1)}%`;
+
+      const revState: 'idle' | 'sweet' | 'overrev' =
+        kart.startRevCharge > START_REV_CONFIG.overRevThreshold
+          ? 'overrev'
+          : kart.gear >= START_REV_CONFIG.sweetSpotMinGear &&
+              kart.startRevCharge <= START_REV_CONFIG.sweetSpotMaxCharge
+            ? 'sweet'
+            : 'idle';
+
+      if (revState !== pane.lastRevState) {
+        pane.lastRevState = revState;
+        pane.revMeter.classList.toggle('is-sweet', revState === 'sweet');
+        pane.revMeter.classList.toggle('is-overrev', revState === 'overrev');
+        pane.revLabel.textContent =
+          revState === 'sweet'
+            ? '★ SWEET SPOT! ★'
+            : revState === 'overrev'
+              ? 'OVER-REV! EASE OFF!'
+              : 'START BOOST REV';
+      }
     } else {
-      pane.revMeter.style.display = 'none';
+      if (pane.revMeter.style.display !== 'none') {
+        pane.revMeter.style.display = 'none';
+      }
+      if (pane.lastRevState !== 'idle') {
+        pane.lastRevState = 'idle';
+        pane.revMeter.classList.remove('is-sweet', 'is-overrev');
+        pane.revLabel.textContent = 'START BOOST REV';
+      }
       if (state.phase === 'racing' && state.raceTicks <= 52) {
-        cdText = 'GO!';
-        cdIsGo = true;
+        cdText = 'GO!!';
+        cdClass = 'is-go';
       }
     }
 
     if (cdText) {
-      pane.countdown.style.display = 'block';
-      pane.countdown.classList.toggle('is-go', cdIsGo);
+      if (pane.countdown.style.display !== 'block') {
+        pane.countdown.style.display = 'block';
+      }
       if (pane.lastCountdownText !== cdText) {
         pane.lastCountdownText = cdText;
+        pane.countdown.className = `kk-countdown ${cdClass}`;
         pane.countdown.textContent = cdText;
-        // Retrigger crisp pop animation
+        // Retrigger slamming entrance animation cleanly
         pane.countdown.style.animation = 'none';
         void pane.countdown.offsetWidth;
         pane.countdown.style.animation = '';
       }
-    } else {
+    } else if (pane.lastCountdownText !== '') {
       pane.countdown.style.display = 'none';
       pane.lastCountdownText = '';
     }
 
     // 4. Wrong-Way Alert & Lap / Final Lap Banner
-    pane.wrongWay.style.display = kart.wrongWay ? 'block' : 'none';
+    const wwDisp = kart.wrongWay ? 'block' : 'none';
+    if (pane.wrongWay.style.display !== wwDisp) {
+      pane.wrongWay.style.display = wwDisp;
+    }
 
-    const isLapMode = state.mode !== 'battle' && (state.mode !== 'mission' || state.missionType === 'race');
     if (isLapMode && state.phase === 'racing' && kart.lap > pane.lastLapSeen) {
       pane.lastLapSeen = kart.lap;
       if (kart.lap < state.laps) {
@@ -763,10 +1382,14 @@ export class HudManager {
 
     if (pane.bannerTicksLeft > 0) {
       pane.bannerTicksLeft--;
-      pane.banner.style.display = 'block';
-      pane.banner.textContent = pane.bannerText;
+      if (pane.banner.style.display !== 'block') {
+        pane.banner.style.display = 'block';
+      }
+      if (pane.banner.textContent !== pane.bannerText) {
+        pane.banner.textContent = pane.bannerText;
+      }
       pane.banner.classList.toggle('is-final', pane.bannerFinal);
-    } else {
+    } else if (pane.banner.style.display !== 'none') {
       pane.banner.style.display = 'none';
     }
 
@@ -774,64 +1397,147 @@ export class HudManager {
     this.updateModeStrip(pane, kart, state);
 
     // 6. Top-Right Telemetry (Lap, Race Timer, Rings, 6-Chain, Shrooms)
-    pane.lapRow.style.display = isLapMode ? 'flex' : 'none';
+    const lapRowDisp = isLapMode ? 'flex' : 'none';
+    if (pane.lapRow.style.display !== lapRowDisp) {
+      pane.lapRow.style.display = lapRowDisp;
+    }
     if (isLapMode) {
       const shownLap = Math.min(state.laps, kart.lap + 1);
-      pane.lapVal.textContent = `${shownLap} / ${state.laps}`;
+      const lapTxt = `${shownLap} / ${state.laps}`;
+      if (lapTxt !== pane.lastLapText) {
+        pane.lastLapText = lapTxt;
+        pane.lapVal.textContent = lapTxt;
+      }
     }
-    pane.timerVal.textContent = formatRaceTime(state.raceTicks * SIM_DT);
-    pane.ringVal.textContent = String(kart.rings);
-    pane.shroomVal.textContent = `${kart.goldenShrooms}/${this.currentShroomQuota}`;
+
+    const timerTxt = formatRaceTime(state.raceTicks * SIM_DT);
+    if (timerTxt !== pane.lastTimerText) {
+      pane.lastTimerText = timerTxt;
+      pane.timerVal.textContent = timerTxt;
+    }
+
+    if (kart.rings !== pane.lastRingCount) {
+      pane.lastRingCount = kart.rings;
+      pane.ringVal.textContent = String(kart.rings);
+    }
+
+    const shroomTxt = `${kart.goldenShrooms}/${this.currentShroomQuota}`;
+    if (shroomTxt !== pane.lastShroomText) {
+      pane.lastShroomText = shroomTxt;
+      pane.shroomVal.textContent = shroomTxt;
+    }
 
     const chainLit = kart.ringChain % RING_CHAIN_POWERUP_THRESHOLD;
-    for (let i = 0; i < pane.chainPipEls.length; i++) {
-      pane.chainPipEls[i].classList.toggle('is-lit', i < chainLit);
+    if (chainLit !== pane.lastChainLit) {
+      pane.lastChainLit = chainLit;
+      for (let i = 0; i < pane.chainPipEls.length; i++) {
+        pane.chainPipEls[i].classList.toggle('is-lit', i < chainLit);
+      }
     }
 
-    // 7. Bottom-Right Position, Speedometer, Gear, Drift Charge, Slipstream
-    const showRank = state.mode !== 'timeTrial' && (state.mode !== 'mission' || state.missionType === 'race');
-    pane.posBox.style.display = showRank ? 'flex' : 'none';
+    // 7. Bottom-Right Position Badge, Speedometer, Gear, Drift Charge, Slipstream
+    const rankDisp = showRank ? 'flex' : 'none';
+    if (pane.posBox.style.display !== rankDisp) {
+      pane.posBox.style.display = rankDisp;
+    }
     if (showRank) {
-      const ord = formatOrdinal(kart.rank);
-      pane.posNum.textContent = ord.num;
-      pane.posOrd.textContent = ord.suffix;
-      pane.posOf.textContent = `/${state.karts.length}`;
-      const rankClass =
-        kart.rank === 1
-          ? 'rank-1'
-          : kart.rank === 2
-            ? 'rank-2'
-            : kart.rank === 3
-              ? 'rank-3'
-              : 'rank-other';
-      pane.posBox.className = `kk-pos-box ${rankClass}`;
+      const ofTxt = `/${state.karts.length}`;
+      if (ofTxt !== pane.lastRankOfText) {
+        pane.lastRankOfText = ofTxt;
+        pane.posOf.textContent = ofTxt;
+      }
+
+      if (kart.rank !== pane.lastRank) {
+        const hadPrevRank = pane.lastRank > 0;
+        pane.lastRank = kart.rank;
+
+        const ord = formatOrdinal(kart.rank);
+        pane.posNum.textContent = ord.num;
+        pane.posOrd.textContent = ord.suffix;
+
+        const rankClass =
+          kart.rank === 1
+            ? 'rank-1'
+            : kart.rank === 2
+              ? 'rank-2'
+              : kart.rank === 3
+                ? 'rank-3'
+                : 'rank-other';
+        if (rankClass !== pane.lastRankClass) {
+          pane.posBox.classList.remove(pane.lastRankClass);
+          pane.posBox.classList.add(rankClass);
+          pane.lastRankClass = rankClass;
+        }
+
+        if (hadPrevRank && state.phase === 'racing') {
+          retriggerClass(pane.posBox, 'is-rank-pop');
+        }
+      }
     }
 
     const kmh = Math.round(Math.abs(kart.forwardSpeed) * 3.6);
-    pane.speedNum.textContent = String(kmh);
-    pane.gearPill.textContent = `G${Math.max(1, Math.min(8, kart.gear + 1))}`;
+    const speedTxt = String(kmh);
+    if (speedTxt !== pane.lastSpeedText) {
+      pane.lastSpeedText = speedTxt;
+      pane.speedNum.textContent = speedTxt;
+    }
 
-    const driftPct = Math.max(0, Math.min(100, (kart.driftChargeSec / DRIFT_CONFIG.chargeGoalSec) * 100));
-    pane.driftFill.style.width = `${driftPct}%`;
-    pane.driftFill.className = `kk-drift-fill${kart.driftTier > 0 ? ` tier-${kart.driftTier}` : ''}`;
-    pane.driftLabel.textContent =
-      kart.driftTier === 3
-        ? 'MAX!'
-        : kart.driftTier === 2
-          ? 'SUPER'
-          : kart.driftTier === 1
-            ? 'MINI'
-            : '';
+    const isBoosting = kart.boostTimer > 0 || kart.slipstreamActive;
+    const isGolden = kart.goldenTimer > 0;
+    pane.speedCard.classList.toggle('is-boosting', isBoosting || isGolden);
+    pane.speedCard.classList.toggle('is-boost-t2', isBoosting && kart.boostTier === 2);
+    pane.speedCard.classList.toggle('is-boost-t3', isBoosting && kart.boostTier >= 3);
+    pane.speedCard.classList.toggle('is-golden', isGolden);
+
+    const displayGear = Math.max(1, Math.min(8, kart.gear + 1));
+    if (displayGear !== pane.lastGear) {
+      const upshifted = displayGear > pane.lastGear && state.phase === 'racing';
+      pane.lastGear = displayGear;
+      pane.gearPill.textContent = `G${displayGear}`;
+      if (upshifted) {
+        retriggerClass(pane.gearPill, 'is-upshift');
+      }
+    }
+
+    const driftPct = Math.round(
+      Math.max(0, Math.min(100, (kart.driftChargeSec / DRIFT_CONFIG.chargeGoalSec) * 100)) * 2
+    ) / 2;
+    if (driftPct !== pane.lastDriftPct) {
+      pane.lastDriftPct = driftPct;
+      pane.driftFill.style.width = `${driftPct}%`;
+    }
+
+    if (kart.driftTier !== pane.lastDriftTier) {
+      pane.lastDriftTier = kart.driftTier;
+      pane.driftFill.className = `kk-drift-fill${kart.driftTier > 0 ? ` tier-${kart.driftTier}` : ''}`;
+      pane.driftWrap.classList.toggle('is-overcharge', kart.driftTier === 3);
+      pane.driftLabel.textContent =
+        kart.driftTier === 3
+          ? 'MAX!!'
+          : kart.driftTier === 2
+            ? 'SUPER'
+            : kart.driftTier === 1
+              ? 'MINI'
+              : '';
+    }
 
     const slipOn = kart.slipstreamActive || kart.slipstreamTimer >= 0.5;
-    pane.slipBadge.style.display = slipOn ? 'block' : 'none';
+    const slipDisp = slipOn ? 'block' : 'none';
+    if (pane.slipBadge.style.display !== slipDisp) {
+      pane.slipBadge.style.display = slipDisp;
+    }
     if (slipOn) {
-      pane.slipBadge.textContent = kart.slipstreamActive ? 'SLIPSTREAM BOOST!' : 'DRAFTING...';
+      const slipTxt = kart.slipstreamActive ? 'SLIPSTREAM BOOST!' : 'DRAFTING...';
+      if (pane.slipBadge.textContent !== slipTxt) {
+        pane.slipBadge.textContent = slipTxt;
+      }
     }
 
     // Eliminated overlay in Battle Elimination
-    pane.koBanner.style.display =
-      state.mode === 'battle' && kart.battleEliminated ? 'flex' : 'none';
+    const koDisp = state.mode === 'battle' && kart.battleEliminated ? 'flex' : 'none';
+    if (pane.koBanner.style.display !== koDisp) {
+      pane.koBanner.style.display = koDisp;
+    }
   }
 
   private updateModeStrip(pane: PaneRefs, kart: KartState, state: SimState): void {
