@@ -2,9 +2,10 @@
 // KRUNKED KARTZ — 25-ANGLE PIXEL-CRISP KART BILLBOARD & ATTACHMENTS RENDERER
 // Renders up to 8 karts + Time Trial ghost kart via custom NearestFilter GLSL
 // ShaderMaterials with automatic Built-In RGBA vs Custom Pack pmap+LUT support,
-// Golden invincibility (<5s blink warning), 2-frame tire flicker, squash/hop,
-// spinout rotation, start-rev shake, grounded contact shadows, orbiting melons,
-// trailing shield item, Beeta-Blokka aura, Relic crown & Battle HP balloons!
+// Drift/Boost rim-energy aura sheen, Golden invincibility (<5s blink warning),
+// visual-only damped spring squash/rebound, boost wheelie pop, countdown idle
+// purr, victory hops, grounded contact shadows, orbiting melons, trailing item,
+// layered holographic Beeta-Blokka aura, Relic crown + halo & bouncy balloons!
 // ============================================================================
 
 import * as THREE from 'three';
@@ -18,9 +19,7 @@ import {
   type SimState,
 } from '../contracts/index.js';
 import {
-  forwardFromYaw,
   projectPointToSpline,
-  rightFromYaw,
   wrapAngle,
   type CompiledTrack,
 } from '../contracts/splineMath.js';
@@ -46,6 +45,8 @@ uniform float uGoldenMix;     // 0..1 golden invincibility overlay
 uniform float uFlashMix;      // 0..1 hit white flash
 uniform float uGhostAlpha;    // 1.0 opaque, ~0.52 for Time Trial ghost
 uniform float uTireFlicker;   // 0 or 1 fallback pixel shimmer when sheet lacks frame 1
+uniform vec3 uAuraColor;      // Drift tier / boost / slipstream rim-energy glow tint
+uniform float uAuraMix;       // 0..1 rim-energy aura intensity
 uniform float uTime;
 
 varying vec2 vLocalUv;
@@ -56,6 +57,33 @@ vec3 sampleLutIndex(sampler2D lut, float idx) {
   float row = floor(clamped / 8.0);
   vec2 lutUv = vec2((col + 0.5) / 8.0, 1.0 - (row + 0.5) / 8.0);
   return texture2D(lut, lutUv).rgb;
+}
+
+// Helper used ONLY when uAuraMix > 0.01 to detect exact 1-pixel sprite silhouette edges
+// identically across Built-In RGBA (0), Grayscale pmap (1), and RG-UV pmap (2)!
+float samplePixelSolid(vec2 localUv) {
+  if (localUv.x < 0.004 || localUv.x > 0.996 || localUv.y < 0.004 || localUv.y > 0.996) {
+    return 0.0;
+  }
+  vec4 s = texture2D(uSpriteTex, uCellOrigin + localUv * uCellSize);
+  if (s.a < 0.35) {
+    return 0.0;
+  }
+  if (uSpriteMode < 0.5) {
+    return 1.0;
+  }
+  vec2 lutUv;
+  if (uSpriteMode < 1.5) {
+    float idx = s.r * uPmapScale;
+    float clamped = clamp(floor(idx + 0.25), 0.0, 63.0);
+    lutUv = vec2((mod(clamped, 8.0) + 0.5) / 8.0, 1.0 - (floor(clamped / 8.0) + 0.5) / 8.0);
+  } else {
+    lutUv = vec2(
+      (floor(s.r * 7.999) + 0.5) / 8.0,
+      (floor(s.g * 7.999) + 0.5) / 8.0
+    );
+  }
+  return step(0.5, texture2D(uPaletteTex, lutUv).a);
 }
 
 void main() {
@@ -102,25 +130,47 @@ void main() {
     col = lutSample.rgb;
   }
 
-  // Golden Invincibility LUT swap + shimmering sunburst sheen
+  // Golden Invincibility LUT swap + radiant sunburst sheen & metallic glint
   if (uGoldenMix > 0.01) {
     vec3 goldCol;
+    float sparkle = pow(0.5 + 0.5 * sin(uTime * 16.0 + vLocalUv.y * 14.0 - vLocalUv.x * 7.0), 4.0);
     if (isPmap) {
       goldCol = texture2D(uGoldenLutTex, pmapLutUv).rgb;
-      float sheen = 0.14 * (0.5 + 0.5 * sin(uTime * 14.0 + vLocalUv.y * 10.0 + vLocalUv.x * 5.0));
-      goldCol = clamp(goldCol + vec3(sheen, sheen * 0.85, sheen * 0.25), 0.0, 1.0);
+      float sheen = 0.16 * (0.5 + 0.5 * sin(uTime * 14.0 + vLocalUv.y * 10.0 + vLocalUv.x * 5.0));
+      goldCol = clamp(
+        goldCol + vec3(sheen, sheen * 0.85, sheen * 0.25) + vec3(0.32, 0.28, 0.14) * sparkle,
+        0.0,
+        1.0
+      );
     } else {
       float luma = dot(col, vec3(0.299, 0.587, 0.114));
       if (luma < 0.08) {
         // Preserve crisp dark pixel outline as rich bronze-black
-        goldCol = vec3(0.16, 0.08, 0.01);
+        goldCol = vec3(0.18, 0.09, 0.01);
       } else {
-        float wave = 0.12 * sin(uTime * 13.0 + vLocalUv.y * 9.0 - vLocalUv.x * 4.0);
+        float wave = 0.13 * sin(uTime * 13.0 + vLocalUv.y * 9.0 - vLocalUv.x * 4.0);
         float rampIdx = clamp((luma * 0.92 + 0.08 + wave) * 63.0, 4.0, 63.0);
         goldCol = sampleLutIndex(uGoldenLutTex, rampIdx);
+        goldCol = clamp(goldCol + vec3(0.28, 0.24, 0.12) * sparkle, 0.0, 1.0);
       }
     }
     col = mix(col, goldCol, uGoldenMix);
+  }
+
+  // Drift Charge / Boost / Slipstream Rim-Energy Sheen
+  if (uAuraMix > 0.01) {
+    const float px = 1.0 / 64.0;
+    float nL = samplePixelSolid(insetUv + vec2(-px, 0.0));
+    float nR = samplePixelSolid(insetUv + vec2(px, 0.0));
+    float nD = samplePixelSolid(insetUv + vec2(0.0, -px));
+    float nU = samplePixelSolid(insetUv + vec2(0.0, px));
+    float rim = 1.0 - min(min(nL, nR), min(nD, nU));
+    float sweep = 0.5 + 0.5 * sin(uTime * 19.0 - vLocalUv.y * 13.0 + vLocalUv.x * 4.5);
+    float rimPulse = 0.78 + 0.22 * sin(uTime * 24.0 + vLocalUv.y * 8.0);
+    float bodyTint = sweep * 0.16 * uAuraMix;
+    float rimBlend = clamp(rim * 0.76 * rimPulse * uAuraMix, 0.0, 0.88);
+    col = mix(col, uAuraColor, clamp(bodyTint + rimBlend, 0.0, 0.9));
+    col = clamp(col + uAuraColor * rim * uAuraMix * 0.34, 0.0, 1.0);
   }
 
   // Hit flash highlight
@@ -246,7 +296,6 @@ export function inspectSpritesheetAsset(asset: PackVisualAsset): {
   if (spriteMode === 2) {
     const c37 = sampleCell(37);
     if (c37 && cell12) {
-      // Confirm cell 37 has real non-background pixel variation
       const bgR = c37.data[0];
       const bgG = c37.data[1];
       let fg = 0;
@@ -317,6 +366,8 @@ export function createKartShaderMaterial(
       uFlashMix: { value: 0 },
       uGhostAlpha: { value: 1.0 },
       uTireFlicker: { value: 0 },
+      uAuraColor: { value: new THREE.Color(0, 0, 0) },
+      uAuraMix: { value: 0 },
       uTime: { value: 0 },
     },
   });
@@ -335,11 +386,13 @@ export function computeKartAngleSlice(
 ): number {
   const dx = camX - kartX;
   const dz = camZ - kartZ;
-  const fwd = forwardFromYaw(kartYaw);
-  const right = rightFromYaw(kartYaw);
+  const fwdX = Math.sin(kartYaw);
+  const fwdZ = Math.cos(kartYaw);
+  const rightX = -Math.cos(kartYaw);
+  const rightZ = Math.sin(kartYaw);
   // dot(toCam, -fwd) = +1 when camera is directly behind kart
-  const backDot = -(dx * fwd.x + dz * fwd.z);
-  const rightDot = dx * right.x + dz * right.z;
+  const backDot = -(dx * fwdX + dz * fwdZ);
+  const rightDot = dx * rightX + dz * rightZ;
   const theta = Math.atan2(rightDot, backDot); // -PI..PI, 0 = directly behind
   const norm = (theta / Math.PI) * 12 + SPRITESHEET_CONFIG.centerAngleIndex;
   const idx = Math.round(norm);
@@ -399,7 +452,6 @@ function createMelonStripeTexture(): THREE.CanvasTexture {
       ctx.fillRect((x + 1) % 32, 2, 1, 12);
       ctx.fillStyle = '#0f6e2c';
     }
-    // Pixel specular highlight band
     ctx.fillStyle = '#9dffb0';
     ctx.fillRect(4, 3, 5, 2);
     ctx.fillRect(20, 3, 4, 2);
@@ -453,11 +505,24 @@ interface KartRenderSlot {
   flickerOffset: number;
   spriteKey: string;
   paletteKey: string;
+  // Visual-only spring animation state (NEVER mutates SimState!)
+  springInit: boolean;
+  prevGrounded: boolean;
+  airTimeSec: number;
+  springY: number;
+  springVelY: number;
+  prevBoostTimer: number;
+  prevBoostTier: number;
+  boostWheelie: number;
+  // Meshes & materials
   billboard: THREE.Mesh;
   material: THREE.ShaderMaterial;
   shadow: THREE.Mesh;
   shieldAura: THREE.Mesh;
+  shieldWire: THREE.Mesh;
+  shieldRing: THREE.Mesh;
   relicCrown: THREE.Mesh;
+  relicHalo: THREE.Mesh;
   trailingMesh: THREE.Mesh;
   trailingMat: THREE.MeshLambertMaterial;
   orbitMelons: THREE.Mesh[];
@@ -481,8 +546,14 @@ export class KartSpriteManager {
   private readonly trailGeo: THREE.SphereGeometry;
   private readonly shieldGeo: THREE.IcosahedronGeometry;
   private readonly shieldMat: THREE.MeshBasicMaterial;
+  private readonly shieldWireGeo: THREE.IcosahedronGeometry;
+  private readonly shieldWireMat: THREE.MeshBasicMaterial;
+  private readonly shieldRingGeo: THREE.TorusGeometry;
+  private readonly shieldRingMat: THREE.MeshBasicMaterial;
   private readonly relicGeo: THREE.OctahedronGeometry;
   private readonly relicMat: THREE.MeshBasicMaterial;
+  private readonly relicHaloGeo: THREE.TorusGeometry;
+  private readonly relicHaloMat: THREE.MeshBasicMaterial;
   private readonly balloonGeo: THREE.SphereGeometry;
   private readonly balloonMats: THREE.MeshLambertMaterial[];
 
@@ -490,7 +561,6 @@ export class KartSpriteManager {
   private readonly ghostSlot: KartRenderSlot;
 
   // Scratch vectors (zero per-frame allocations!)
-  private readonly tmpFwd = new THREE.Vector3();
   private readonly tmpUp = new THREE.Vector3(0, 1, 0);
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpRollQuat = new THREE.Quaternion();
@@ -522,18 +592,47 @@ export class KartSpriteManager {
     this.melonMat = new THREE.MeshLambertMaterial({ map: melonTex });
     this.trailGeo = new THREE.SphereGeometry(0.38, 10, 8);
 
-    this.shieldGeo = new THREE.IcosahedronGeometry(1.55, 1);
+    // Layered Beeta-Blokka Holographic Energy Bubble (translucent shell + outer wireframe + energy ring)
+    this.shieldGeo = new THREE.IcosahedronGeometry(1.52, 1);
     this.shieldMat = new THREE.MeshBasicMaterial({
       color: '#3cf0ff',
       wireframe: false,
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.28,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
 
+    this.shieldWireGeo = new THREE.IcosahedronGeometry(1.66, 1);
+    this.shieldWireMat = new THREE.MeshBasicMaterial({
+      color: '#a8fbff',
+      wireframe: true,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+    });
+
+    this.shieldRingGeo = new THREE.TorusGeometry(1.74, 0.055, 6, 24);
+    this.shieldRingGeo.rotateX(Math.PI / 2);
+    this.shieldRingMat = new THREE.MeshBasicMaterial({
+      color: '#7ef8ff',
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+
+    // Relic Crown + Golden Halo Ring beneath it
     this.relicGeo = new THREE.OctahedronGeometry(0.45, 0);
     this.relicMat = new THREE.MeshBasicMaterial({ color: '#ffe03b' });
+
+    this.relicHaloGeo = new THREE.TorusGeometry(0.68, 0.055, 6, 20);
+    this.relicHaloGeo.rotateX(Math.PI / 2);
+    this.relicHaloMat = new THREE.MeshBasicMaterial({
+      color: '#ffef78',
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+    });
 
     this.balloonGeo = new THREE.SphereGeometry(0.24, 8, 6);
     this.balloonMats = BALLOON_COLORS.map(
@@ -574,9 +673,24 @@ export class KartSpriteManager {
     shieldAura.renderOrder = 5;
     this.root.add(shieldAura);
 
+    const shieldWire = new THREE.Mesh(this.shieldWireGeo, this.shieldWireMat);
+    shieldWire.visible = false;
+    shieldWire.renderOrder = 6;
+    this.root.add(shieldWire);
+
+    const shieldRing = new THREE.Mesh(this.shieldRingGeo, this.shieldRingMat);
+    shieldRing.visible = false;
+    shieldRing.renderOrder = 6;
+    this.root.add(shieldRing);
+
     const relicCrown = new THREE.Mesh(this.relicGeo, this.relicMat);
     relicCrown.visible = false;
     this.root.add(relicCrown);
+
+    const relicHalo = new THREE.Mesh(this.relicHaloGeo, this.relicHaloMat);
+    relicHalo.visible = false;
+    relicHalo.renderOrder = 4;
+    this.root.add(relicHalo);
 
     const trailingMat = new THREE.MeshLambertMaterial({ color: '#27c952' });
     const trailingMesh = new THREE.Mesh(this.trailGeo, trailingMat);
@@ -612,16 +726,44 @@ export class KartSpriteManager {
       flickerOffset: 32,
       spriteKey: '',
       paletteKey: '',
+      springInit: false,
+      prevGrounded: true,
+      airTimeSec: 0,
+      springY: 0,
+      springVelY: 0,
+      prevBoostTimer: 0,
+      prevBoostTier: 0,
+      boostWheelie: 0,
       billboard,
       material,
       shadow,
       shieldAura,
+      shieldWire,
+      shieldRing,
       relicCrown,
+      relicHalo,
       trailingMesh,
       trailingMat,
       orbitMelons,
       balloons,
     };
+  }
+
+  /**
+   * Resets visual-only per-kart spring state on race/track reload.
+   */
+  resetVisualState(): void {
+    for (let i = 0; i < this.slots.length; i++) {
+      const s = this.slots[i];
+      s.springInit = false;
+      s.prevGrounded = true;
+      s.airTimeSec = 0;
+      s.springY = 0;
+      s.springVelY = 0;
+      s.prevBoostTimer = 0;
+      s.prevBoostTier = 0;
+      s.boostWheelie = 0;
+    }
   }
 
   private resolveSprite(key: string): SpriteTextureMeta | null {
@@ -706,18 +848,21 @@ export class KartSpriteManager {
   }
 
   /**
-   * Synchronizes kart world transforms, shadows, golden/flash timers, and attached
-   * weapons/aura/balloons ONCE per frame from SimState.
+   * Synchronizes kart world transforms, visual springs, shader aura/golden/flash
+   * uniforms, shadows, and attached weapons/aura/balloons ONCE per frame from SimState.
    */
   syncFromState(
     state: SimState,
     characters: Record<string, CharacterDef>,
     interpAlpha: number,
     compiledTrack: CompiledTrack | null,
-    timeSec: number
+    timeSec: number,
+    dt = 1 / 60
   ): void {
     const alpha = Math.max(0, Math.min(1, interpAlpha));
+    const safeDt = Math.min(0.05, Math.max(0.001, dt));
     const isBattle = state.mode === 'battle';
+    const isCountdown = state.phase === 'countdown';
 
     for (let i = 0; i < MAX_KARTS; i++) {
       const slot = this.slots[i];
@@ -738,6 +883,48 @@ export class KartSpriteManager {
       const paletteKey = charDef?.paletteKey ?? `palette/racer-${fallbackIdx}`;
       this.bindSlotAssets(slot, spriteKey, paletteKey);
 
+      // Update visual-only spring animation state (never mutates SimState!)
+      if (!slot.springInit) {
+        slot.springInit = true;
+        slot.prevGrounded = kart.grounded;
+        slot.airTimeSec = 0;
+        slot.springY = 0;
+        slot.springVelY = 0;
+        slot.prevBoostTimer = kart.boostTimer;
+        slot.prevBoostTier = kart.boostTier;
+        slot.boostWheelie = 0;
+      } else {
+        // 1) Air-to-ground landing squash & rebound
+        if (!kart.grounded) {
+          slot.airTimeSec = Math.min(2.0, slot.airTimeSec + safeDt);
+        } else {
+          if (!slot.prevGrounded && slot.airTimeSec > 0.06) {
+            const impact = Math.min(1.0, 0.36 + slot.airTimeSec * 1.45);
+            slot.springVelY -= 4.9 * impact;
+          }
+          slot.airTimeSec = 0;
+        }
+        slot.prevGrounded = kart.grounded;
+
+        // 2) Boost launch stretch / wheelie pop
+        const boostTriggered =
+          kart.boostTimer > slot.prevBoostTimer + 0.14 ||
+          (kart.boostTimer > 0 && kart.boostTier > slot.prevBoostTier);
+        if (boostTriggered) {
+          const t = Math.max(1, kart.boostTier);
+          slot.springVelY += 2.8 + t * 0.85;
+          slot.boostWheelie = Math.max(slot.boostWheelie, 0.42 + t * 0.22);
+        }
+        slot.prevBoostTimer = kart.boostTimer;
+        slot.prevBoostTier = kart.boostTier;
+
+        // Integrate damped harmonic squash-and-stretch spring
+        const accel = -195 * slot.springY - 16.5 * slot.springVelY;
+        slot.springVelY += accel * safeDt;
+        slot.springY = Math.max(-0.26, Math.min(0.24, slot.springY + slot.springVelY * safeDt));
+        slot.boostWheelie = Math.max(0, slot.boostWheelie - safeDt * 2.75);
+      }
+
       // Interpolated world position + start-rev chassis shake
       const ix = kart.prevX + (kart.x - kart.prevX) * alpha;
       const iy = kart.prevY + (kart.y - kart.prevY) * alpha;
@@ -745,14 +932,19 @@ export class KartSpriteManager {
       const dYaw = wrapAngle(kart.yaw - kart.prevYaw);
       const interpYaw = kart.prevYaw + dYaw * alpha;
 
-      // Apply start-rev shake laterally along kart right
-      const right = rightFromYaw(interpYaw);
+      const sinYaw = Math.sin(interpYaw);
+      const cosYaw = Math.cos(interpYaw);
+      const fwdX = sinYaw;
+      const fwdZ = cosYaw;
+      const rightX = -cosYaw;
+      const rightZ = sinYaw;
+
       const shake =
         kart.shakeOffset !== 0
           ? Math.sin(timeSec * 68 + kart.id * 2.1) * kart.shakeOffset
           : 0;
-      const wx = ix + right.x * shake;
-      const wz = iz + right.z * shake;
+      const wx = ix + rightX * shake;
+      const wz = iz + rightZ * shake;
 
       // Visual yaw includes drift slip angle, steering angle, and 360° spinout rotation!
       let visualYaw = interpYaw + kart.driftAngleOffset - kart.visualSteer * 0.14;
@@ -760,11 +952,36 @@ export class KartSpriteManager {
         visualYaw += kart.spinoutTimer * Math.PI * 5.2;
       }
 
+      // Idle engine purr during countdown + joyful podium hop bounce when finished!
+      let extraLiftY = slot.boostWheelie * 0.12;
+      let purrSquash = 0;
+      let victorySquash = 0;
+
+      if (isCountdown) {
+        const revAmp = 1.0 + Math.min(1.5, kart.startRevCharge * 1.1);
+        purrSquash = Math.sin(timeSec * 44 + kart.id * 1.9) * 0.018 * revAmp;
+        extraLiftY += Math.abs(Math.sin(timeSec * 22 + kart.id * 1.3)) * 0.022 * revAmp;
+      } else if (kart.finished && kart.rank <= 3) {
+        const hopSpeed = kart.rank === 1 ? 4.4 : 3.8;
+        const hopPhase = (timeSec * hopSpeed + kart.id * 0.37) % 1.0;
+        const hopArc = Math.sin(hopPhase * Math.PI);
+        const hopHeight = kart.rank === 1 ? 0.38 : 0.24;
+        extraLiftY += hopArc * hopHeight;
+        // Stretch near apex, slight squash near landing!
+        victorySquash = (hopArc - 0.32) * 0.14;
+      }
+
+      // Subtle boost wheelie tilt sway added to visualLean
+      const wheelieTilt =
+        slot.boostWheelie > 0.01
+          ? Math.sin(timeSec * 28 + kart.id) * 0.16 * slot.boostWheelie
+          : 0;
+
       slot.x = wx;
       slot.y = iy;
       slot.z = wz;
       slot.visualYaw = visualYaw;
-      slot.visualLean = kart.visualLean;
+      slot.visualLean = kart.visualLean + wheelieTilt;
       slot.tireFrame = kart.tireFlickerFrame;
 
       // Invulnerability pulse (keep kart always visible with bright arcade pulse instead of hiding!)
@@ -775,19 +992,23 @@ export class KartSpriteManager {
 
       slot.baseVisible = true;
       slot.billboard.visible = true;
-      slot.billboard.position.set(wx, iy, wz);
+      slot.billboard.position.set(wx, iy + extraLiftY, wz);
 
-      // Squash & stretch hop bounce + flattened squish timer
+      // Squash & stretch hop bounce + damped landing spring + boost stretch + flattened squish timer
       const baseSquash = Number.isFinite(kart.squashY) && kart.squashY > 0.1 ? kart.squashY : 1.0;
-      let scaleY = baseSquash;
-      let scaleX = 1.0 / Math.sqrt(Math.max(0.45, baseSquash));
+      const combinedY = Math.max(
+        0.55,
+        Math.min(1.38, baseSquash + slot.springY + slot.boostWheelie * 0.11 + purrSquash + victorySquash)
+      );
+      let scaleY = combinedY;
+      let scaleX = 1.0 / Math.sqrt(Math.max(0.45, combinedY));
       if (kart.squishTimer > 0) {
         scaleY *= 0.44;
         scaleX *= 1.38;
       }
       slot.billboard.scale.set(scaleX, scaleY, 1.0);
 
-      // Shader uniforms: Golden invincibility (with < 5.0s blink warning!) & Hit/Invuln flash
+      // Shader uniforms: Golden invincibility (with < 5.0s blink warning!), Hit flash, & Drift/Boost Aura!
       let goldenMix = 0;
       if (kart.goldenTimer > 0) {
         if (kart.goldenTimer < GOLDEN_BLINK_WARN_SEC) {
@@ -798,6 +1019,42 @@ export class KartSpriteManager {
         }
       }
       slot.material.uniforms.uGoldenMix.value = goldenMix;
+
+      const auraCol = slot.material.uniforms.uAuraColor.value as THREE.Color;
+      let auraMix = 0;
+      if (goldenMix > 0.15) {
+        auraCol.setRGB(1.0, 0.92, 0.36);
+        auraMix = 0.52 * goldenMix;
+      } else if (kart.boostTimer > 0) {
+        const pulse = 0.5 + 0.5 * Math.sin(timeSec * 22 + kart.id);
+        if (kart.boostTier >= 3) {
+          auraCol.setRGB(1.0, 0.28 + pulse * 0.26, 0.72 - pulse * 0.52);
+          auraMix = 0.86;
+        } else if (kart.boostTier === 2) {
+          auraCol.setRGB(1.0, 0.62, 0.14);
+          auraMix = 0.76;
+        } else {
+          auraCol.setRGB(0.14, 0.94, 1.0);
+          auraMix = 0.64;
+        }
+      } else if (kart.slipstreamActive) {
+        auraCol.setRGB(0.48, 0.96, 1.0);
+        auraMix = 0.62;
+      } else if (kart.driftState !== 'none' && kart.driftTier > 0) {
+        const pulse = 0.1 * Math.sin(timeSec * 18 + kart.id);
+        if (kart.driftTier === 1) {
+          auraCol.setRGB(0.08, 0.96, 1.0);
+          auraMix = 0.56 + pulse;
+        } else if (kart.driftTier === 2) {
+          auraCol.setRGB(0.18, 1.0, 0.42);
+          auraMix = 0.7 + pulse;
+        } else {
+          auraCol.setRGB(1.0, 0.46, 0.08);
+          auraMix = 0.86 + pulse;
+        }
+      }
+      slot.material.uniforms.uAuraMix.value = auraMix;
+
       const hitFlash = kart.hitFlashTimer > 0 ? Math.min(1, kart.hitFlashTimer * 4) : 0;
       slot.material.uniforms.uFlashMix.value = Math.max(hitFlash, invulnPulse);
       slot.material.uniforms.uTime.value = timeSec;
@@ -812,7 +1069,7 @@ export class KartSpriteManager {
           groundY = Math.min(iy, 0);
         }
       }
-      const airHeight = Math.max(0, iy - groundY);
+      const airHeight = Math.max(0, iy + extraLiftY - groundY);
       const shadowScale = Math.max(0.45, 1.0 - airHeight * 0.085);
       slot.shadow.visible = true;
       slot.shadow.position.set(wx, groundY + 0.045, wz);
@@ -826,7 +1083,11 @@ export class KartSpriteManager {
         if (m < melonCount) {
           const ang = timeSec * 4.4 + (m * Math.PI * 2) / Math.max(1, melonCount);
           mesh.visible = true;
-          mesh.position.set(wx + Math.cos(ang) * 1.65, iy + 0.78, wz + Math.sin(ang) * 1.65);
+          mesh.position.set(
+            wx + Math.cos(ang) * 1.65,
+            iy + 0.78 + Math.sin(timeSec * 6.5 + m * 2.1) * 0.08,
+            wz + Math.sin(ang) * 1.65
+          );
           mesh.rotation.y = ang * 2;
         } else {
           mesh.visible = false;
@@ -835,53 +1096,85 @@ export class KartSpriteManager {
 
       // Rear Trailed Shield Item
       if (kart.trailingItem) {
-        const fwd = forwardFromYaw(interpYaw);
         slot.trailingMesh.visible = true;
         slot.trailingMat.color.set(this.colorForTrailingItem(kart.trailingItem));
         slot.trailingMesh.position.set(
-          wx - fwd.x * 1.85,
-          iy + 0.56 + Math.sin(timeSec * 8) * 0.06,
-          wz - fwd.z * 1.85
+          wx - fwdX * 1.85,
+          iy + 0.56 + Math.sin(timeSec * 8) * 0.07,
+          wz - fwdZ * 1.85
         );
         slot.trailingMesh.rotation.y = timeSec * 3.5;
       } else {
         slot.trailingMesh.visible = false;
       }
 
-      // Beeta-Blokka Shield Aura Bubble
+      // Layered Beeta-Blokka Holographic Shield Aura Bubble + Counter-Rotating Wireframe & Ring
       if (kart.shieldActive) {
-        slot.shieldAura.visible = true;
-        slot.shieldAura.position.set(wx, iy + 1.05, wz);
-        slot.shieldAura.rotation.y = timeSec * 2.2;
-        slot.shieldAura.rotation.x = timeSec * 1.1;
+        const cy = iy + 1.06 + extraLiftY * 0.5;
         const pulse = 1.0 + Math.sin(timeSec * 10) * 0.05;
+        slot.shieldAura.visible = true;
+        slot.shieldAura.position.set(wx, cy, wz);
+        slot.shieldAura.rotation.set(timeSec * 1.1, timeSec * 2.2, 0);
         slot.shieldAura.scale.setScalar(pulse);
+
+        slot.shieldWire.visible = true;
+        slot.shieldWire.position.set(wx, cy, wz);
+        slot.shieldWire.rotation.set(-timeSec * 0.85, -timeSec * 1.75, timeSec * 0.65);
+        slot.shieldWire.scale.setScalar(1.0 + Math.cos(timeSec * 9) * 0.04);
+
+        slot.shieldRing.visible = true;
+        slot.shieldRing.position.set(wx, cy, wz);
+        slot.shieldRing.rotation.set(
+          Math.sin(timeSec * 2.4 + kart.id) * 0.42,
+          timeSec * 3.6,
+          Math.cos(timeSec * 2.1 + kart.id) * 0.35
+        );
+        slot.shieldRing.scale.setScalar(pulse);
       } else {
         slot.shieldAura.visible = false;
+        slot.shieldWire.visible = false;
+        slot.shieldRing.visible = false;
       }
 
-      // Battle Relic Crown / Orb hovering above holder
+      // Battle Relic Crown + Subtle Golden Halo Ring beneath it
       if (kart.hasRelic) {
+        const crownY = iy + 2.68 + Math.sin(timeSec * 6) * 0.14;
         slot.relicCrown.visible = true;
-        slot.relicCrown.position.set(wx, iy + 2.65 + Math.sin(timeSec * 6) * 0.14, wz);
-        slot.relicCrown.rotation.y = timeSec * 3.8;
+        slot.relicCrown.position.set(wx, crownY, wz);
+        slot.relicCrown.rotation.set(0.18, timeSec * 3.8, 0);
+
+        slot.relicHalo.visible = true;
+        slot.relicHalo.position.set(wx, crownY - 0.42, wz);
+        slot.relicHalo.rotation.set(
+          Math.sin(timeSec * 3.2) * 0.12,
+          -timeSec * 2.8,
+          Math.cos(timeSec * 2.6) * 0.12
+        );
+        const haloPulse = 1.0 + Math.sin(timeSec * 7.5) * 0.08;
+        slot.relicHalo.scale.setScalar(haloPulse);
       } else {
         slot.relicCrown.visible = false;
+        slot.relicHalo.visible = false;
       }
 
-      // Battle HP Balloon Pips above karts
+      // Battle HP Balloon Pips above karts (lively spring bounce + speed sway!)
       const hpCount = isBattle ? Math.min(5, Math.max(0, kart.hp)) : 0;
-      const fwd = forwardFromYaw(interpYaw);
+      const speedTrail = Math.min(0.45, Math.abs(kart.forwardSpeed) * 0.014);
       for (let b = 0; b < 5; b++) {
         const bal = slot.balloons[b];
         if (b < hpCount) {
           const spread = (b - (hpCount - 1) * 0.5) * 0.44;
+          const phase = timeSec * 6.4 + b * 1.35 + kart.id * 0.7;
+          const bob = Math.sin(phase) * 0.14 + Math.sin(phase * 2.0) * 0.03;
+          const sway = Math.cos(phase * 0.75) * 0.06;
+          const squash = Math.sin(phase) * 0.08;
           bal.visible = true;
           bal.position.set(
-            wx - fwd.x * 0.75 + right.x * spread,
-            iy + 2.38 + Math.sin(timeSec * 5.2 + b * 1.3) * 0.1,
-            wz - fwd.z * 0.75 + right.z * spread
+            wx - fwdX * (0.76 + speedTrail) + rightX * (spread + sway),
+            iy + 2.4 + bob + extraLiftY * 0.65,
+            wz - fwdZ * (0.76 + speedTrail) + rightZ * (spread + sway)
           );
+          bal.scale.set(1.0 - squash * 0.5, 1.0 + squash, 1.0 - squash * 0.5);
         } else {
           bal.visible = false;
         }
@@ -908,6 +1201,7 @@ export class KartSpriteManager {
       this.ghostSlot.billboard.visible = true;
       this.ghostSlot.billboard.position.set(ghost.x, ghost.y, ghost.z);
       this.ghostSlot.billboard.scale.set(1, 1, 1);
+      this.ghostSlot.material.uniforms.uAuraMix.value = 0;
       this.ghostSlot.material.uniforms.uTime.value = timeSec;
       this.ghostSlot.shadow.visible = true;
       this.ghostSlot.shadow.position.set(ghost.x, ghost.y + 0.04, ghost.z);
@@ -924,7 +1218,10 @@ export class KartSpriteManager {
     slot.billboard.visible = false;
     slot.shadow.visible = false;
     slot.shieldAura.visible = false;
+    slot.shieldWire.visible = false;
+    slot.shieldRing.visible = false;
     slot.relicCrown.visible = false;
+    slot.relicHalo.visible = false;
     slot.trailingMesh.visible = false;
     for (let m = 0; m < slot.orbitMelons.length; m++) slot.orbitMelons[m].visible = false;
     for (let b = 0; b < slot.balloons.length; b++) slot.balloons[b].visible = false;
@@ -948,7 +1245,6 @@ export class KartSpriteManager {
     const dz = camPos.z - slot.z;
     const facingYaw = Math.atan2(dx, dz);
 
-    this.tmpFwd.set(0, 1, 0);
     this.tmpQuat.setFromAxisAngle(this.tmpUp, facingYaw);
     if (Math.abs(slot.visualLean) > 0.005) {
       this.tmpRollQuat.setFromAxisAngle(this.tmpZAxis, -slot.visualLean * 0.14);
@@ -1008,8 +1304,14 @@ export class KartSpriteManager {
     this.trailGeo.dispose();
     this.shieldGeo.dispose();
     this.shieldMat.dispose();
+    this.shieldWireGeo.dispose();
+    this.shieldWireMat.dispose();
+    this.shieldRingGeo.dispose();
+    this.shieldRingMat.dispose();
     this.relicGeo.dispose();
     this.relicMat.dispose();
+    this.relicHaloGeo.dispose();
+    this.relicHaloMat.dispose();
     this.balloonGeo.dispose();
     for (const m of this.balloonMats) m.dispose();
     for (const slot of this.slots) {

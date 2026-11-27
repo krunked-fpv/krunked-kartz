@@ -21,10 +21,7 @@ import {
   type TrackTheme,
   type TrophyRank,
 } from '../contracts/index.js';
-import {
-  forwardFromYaw,
-  type CompiledTrack,
-} from '../contracts/splineMath.js';
+import { type CompiledTrack } from '../contracts/splineMath.js';
 import type { PackManager } from '../assets/packManager.js';
 import { ProceduralSkybox } from './skybox.js';
 import {
@@ -189,6 +186,7 @@ export class GameRenderer {
       this.activeGeometry = null;
     }
     this.compiledTrack = null;
+    this.kartSprites.resetVisualState();
     this.vfxPool.reset();
     this.cameraRig.resetAll();
     this.lastShakeTick = -1;
@@ -313,30 +311,141 @@ export class GameRenderer {
     return playerCount === 3 ? 3 : 4;
   }
 
-  private processShakeEvents(state: SimState): void {
+  private findHumanIndexByKartId(state: SimState, kartId: number): number {
+    for (let i = 0; i < state.karts.length; i++) {
+      const k = state.karts[i];
+      if (k.id === kartId) {
+        return k.isHuman && k.humanIndex >= 0 ? k.humanIndex : -1;
+      }
+    }
+    return -1;
+  }
+
+  private processCameraEvents(state: SimState): void {
     if (state.tick === this.lastShakeTick) return;
     this.lastShakeTick = state.tick;
 
     for (let i = 0; i < state.events.length; i++) {
       const ev = state.events[i];
-      if (ev.type === 'wallHit') {
-        const k = state.karts.find((item) => item.id === ev.kartId);
-        if (k && k.isHuman && k.humanIndex >= 0) {
-          this.cameraRig.triggerShake(k.humanIndex, Math.min(0.32, ev.intensity * 0.25));
-        }
-      } else if (ev.type === 'itemHit') {
-        const k = state.karts.find((item) => item.id === ev.victimId);
-        if (k && k.isHuman && k.humanIndex >= 0) {
-          this.cameraRig.triggerShake(k.humanIndex, 0.36);
-        }
-      } else if (ev.type === 'explosion') {
-        for (let j = 0; j < state.karts.length; j++) {
-          const k = state.karts[j];
-          if (!k.isHuman || k.humanIndex < 0) continue;
-          const dist = Math.hypot(k.x - ev.x, k.z - ev.z);
-          if (dist < 26) {
-            this.cameraRig.triggerShake(k.humanIndex, (1 - dist / 26) * 0.38);
+      switch (ev.type) {
+        case 'wallHit': {
+          const hIdx = this.findHumanIndexByKartId(state, ev.kartId);
+          if (hIdx >= 0) {
+            this.cameraRig.triggerShake(hIdx, Math.min(0.34, 0.07 + ev.intensity * 0.25));
+            if (ev.intensity > 0.65) {
+              this.cameraRig.triggerImpactFlinch(hIdx, Math.min(2.6, ev.intensity * 2.2));
+            }
           }
+          break;
+        }
+        case 'kartBump': {
+          const hA = this.findHumanIndexByKartId(state, ev.kartA);
+          const hB = this.findHumanIndexByKartId(state, ev.kartB);
+          if (hA >= 0) this.cameraRig.triggerShake(hA, 0.13);
+          if (hB >= 0) this.cameraRig.triggerShake(hB, 0.13);
+          break;
+        }
+        case 'itemHit': {
+          const hIdx = this.findHumanIndexByKartId(state, ev.victimId);
+          if (hIdx >= 0) {
+            this.cameraRig.triggerShake(hIdx, 0.38);
+            this.cameraRig.triggerImpactFlinch(hIdx, 3.6);
+          }
+          break;
+        }
+        case 'explosion': {
+          for (let j = 0; j < state.karts.length; j++) {
+            const k = state.karts[j];
+            if (!k.isHuman || k.humanIndex < 0) continue;
+            const dist = Math.hypot(k.x - ev.x, k.z - ev.z);
+            if (dist < 28) {
+              const falloff = 1 - dist / 28;
+              this.cameraRig.triggerShake(k.humanIndex, falloff * 0.42);
+              if (falloff > 0.35) {
+                this.cameraRig.triggerImpactFlinch(k.humanIndex, falloff * 3.8);
+              }
+            }
+          }
+          break;
+        }
+        case 'battleHit': {
+          const vIdx = this.findHumanIndexByKartId(state, ev.victimId);
+          const aIdx = this.findHumanIndexByKartId(state, ev.attackerId);
+          if (vIdx >= 0) {
+            this.cameraRig.triggerShake(vIdx, 0.35);
+            this.cameraRig.triggerImpactFlinch(vIdx, 3.2);
+          }
+          if (aIdx >= 0 && aIdx !== vIdx) {
+            this.cameraRig.triggerShake(aIdx, 0.11);
+          }
+          break;
+        }
+        case 'battleKO': {
+          const vIdx = this.findHumanIndexByKartId(state, ev.victimId);
+          const aIdx = this.findHumanIndexByKartId(state, ev.attackerId);
+          if (vIdx >= 0) {
+            this.cameraRig.triggerShake(vIdx, 0.46);
+            this.cameraRig.triggerImpactFlinch(vIdx, 4.6);
+          }
+          if (aIdx >= 0 && aIdx !== vIdx) {
+            this.cameraRig.triggerShake(aIdx, 0.18);
+          }
+          break;
+        }
+        case 'glovePunch': {
+          if (ev.hit) {
+            const hIdx = this.findHumanIndexByKartId(state, ev.kartId);
+            if (hIdx >= 0) {
+              this.cameraRig.triggerShake(hIdx, 0.22);
+            }
+          }
+          break;
+        }
+        case 'shieldBlock': {
+          const hIdx = this.findHumanIndexByKartId(state, ev.kartId);
+          if (hIdx >= 0) {
+            this.cameraRig.triggerShake(hIdx, 0.14);
+          }
+          break;
+        }
+        case 'boostTrigger': {
+          const hIdx = this.findHumanIndexByKartId(state, ev.kartId);
+          if (hIdx >= 0) {
+            const kickTier = ev.source === 'ring' ? 0.55 : ev.source === 'golden' ? 3.0 : ev.tier;
+            this.cameraRig.triggerBoostKick(hIdx, kickTier);
+          }
+          break;
+        }
+        case 'driftRelease': {
+          const hIdx = this.findHumanIndexByKartId(state, ev.kartId);
+          if (hIdx >= 0) {
+            this.cameraRig.triggerBoostKick(hIdx, ev.tier);
+          }
+          break;
+        }
+        case 'slipstreamTrigger': {
+          const hIdx = this.findHumanIndexByKartId(state, ev.kartId);
+          if (hIdx >= 0) {
+            this.cameraRig.triggerBoostKick(hIdx, 2.2);
+          }
+          break;
+        }
+        case 'cannonLaunch': {
+          const hIdx = this.findHumanIndexByKartId(state, ev.kartId);
+          if (hIdx >= 0) {
+            this.cameraRig.triggerBoostKick(hIdx, 3.0);
+            this.cameraRig.triggerShake(hIdx, 0.24);
+          }
+          break;
+        }
+        case 'raceGo': {
+          for (let j = 0; j < state.karts.length; j++) {
+            const k = state.karts[j];
+            if (k.isHuman && k.humanIndex >= 0) {
+              this.cameraRig.triggerBoostKick(k.humanIndex, k.boostTimer > 0 ? 1.8 : 0.75);
+            }
+          }
+          break;
         }
       }
     }
@@ -365,9 +474,9 @@ export class GameRenderer {
     this.activeGeometry?.update(this.elapsedSec, state.colorSwitchPhase);
 
     // Sync karts, attachments & pooled VFX once per frame
-    this.kartSprites.syncFromState(state, characters, alpha, this.compiledTrack, this.elapsedSec);
+    this.kartSprites.syncFromState(state, characters, alpha, this.compiledTrack, this.elapsedSec, dt);
     this.vfxPool.update(state, dt, alpha, this.elapsedSec);
-    this.processShakeEvents(state);
+    this.processCameraEvents(state);
 
     // Resolve local human karts (1P-4P) without allocations
     const requestedHumans = Math.max(1, Math.min(MAX_LOCAL_PLAYERS, state.humanCount || 1));
@@ -418,7 +527,9 @@ export class GameRenderer {
         aspect,
         settings.cameraMode,
         lookBack,
-        this.elapsedSec
+        this.elapsedSec,
+        state.phase,
+        state.countdownTicks
       );
 
       // Orient skybox & every kart billboard for THIS viewport's camera!
@@ -438,7 +549,8 @@ export class GameRenderer {
         const mx = Math.floor((vw - mw) * 0.5);
         const my = Math.max(0, vh - mh - Math.max(4, Math.floor(vh * 0.025)));
 
-        const fwd = forwardFromYaw(kart.yaw);
+        const fwdX = Math.sin(kart.yaw);
+        const fwdZ = Math.cos(kart.yaw);
         const kx = kart.prevX + (kart.x - kart.prevX) * alpha;
         const ky = kart.prevY + (kart.y - kart.prevY) * alpha;
         const kz = kart.prevZ + (kart.z - kart.prevZ) * alpha;
@@ -446,8 +558,8 @@ export class GameRenderer {
         this.rearMirrorCam.aspect = mw / mh;
         this.rearMirrorCam.fov = CAMERA_CONFIG.baseFovDeg + 8;
         this.rearMirrorCam.updateProjectionMatrix();
-        this.rearMirrorCam.position.set(kx - fwd.x * 1.1, ky + 2.05, kz - fwd.z * 1.1);
-        this.mirrorLookTarget.set(kx - fwd.x * 24, ky + 1.05, kz - fwd.z * 24);
+        this.rearMirrorCam.position.set(kx - fwdX * 1.1, ky + 2.05, kz - fwdZ * 1.1);
+        this.mirrorLookTarget.set(kx - fwdX * 24, ky + 1.05, kz - fwdZ * 24);
         this.rearMirrorCam.lookAt(this.mirrorLookTarget);
 
         this.skybox.update(this.elapsedSec, this.rearMirrorCam.position);
@@ -462,9 +574,15 @@ export class GameRenderer {
 
     // 3P 4th quadrant: render live overview/leader chase view so there is no dead black box!
     if (activeViews === 3) {
-      const leader =
-        state.karts.find((k) => k.rank === 1 && k.alive) ??
-        this.humanKartsScratch[0];
+      let leader: KartState | null = null;
+      for (let i = 0; i < state.karts.length; i++) {
+        const k = state.karts[i];
+        if (k.rank === 1 && k.alive) {
+          leader = k;
+          break;
+        }
+      }
+      if (!leader) leader = this.humanKartsScratch[0];
       if (leader) {
         const vp = this.viewports[3];
         const vx = vp.x + splitGap;
@@ -478,7 +596,9 @@ export class GameRenderer {
           vw / vh,
           'chase',
           false,
-          this.elapsedSec
+          this.elapsedSec,
+          state.phase,
+          state.countdownTicks
         );
         this.skybox.update(this.elapsedSec, cam.position);
         this.kartSprites.orientForCamera(cam.position, -1);
