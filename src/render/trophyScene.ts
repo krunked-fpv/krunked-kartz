@@ -3,8 +3,10 @@
 // Grand curved 12-pedestal illuminated Trophy Hall semicircle around a rotating
 // selected-racer showcase turntable (all 25 pixel-art angles), with metallic
 // Bronze / Silver / Gold / radiant prism Master Cup trophies, subtle empty
-// glass pedestal slots for unearned cups, and floating luminous Mission Medal
-// star plaques behind the turntable. Zero per-frame allocations!
+// glass pedestal slots for unearned cups, floating luminous Mission Medal
+// star plaques, a pooled celebration sparkle field, sweeping stage spotlight
+// cones, animated turntable chase-light pips, and pulsing showroom floor rings.
+// Zero per-frame allocations!
 // ============================================================================
 
 import * as THREE from 'three';
@@ -24,6 +26,7 @@ import {
 } from './kartSprites.js';
 
 const GALLERY_PEDESTAL_COUNT = 12;
+const SPARKLE_COUNT = 84;
 
 const TROPHY_ORDER: Record<TrophyRank, number> = {
   none: 0,
@@ -95,6 +98,7 @@ interface CupPedestalEntry {
   haloRingB: THREE.Mesh | null;
   prismMat: THREE.MeshPhongMaterial | null;
   auraMat: THREE.MeshBasicMaterial | null;
+  ringMat: THREE.MeshBasicMaterial | null;
 }
 
 interface MissionPlaqueEntry {
@@ -106,6 +110,15 @@ interface MissionPlaqueEntry {
   isCrest: boolean;
   prismMat: THREE.MeshPhongMaterial | null;
   rimMat: THREE.MeshBasicMaterial | null;
+}
+
+interface SpotlightBeamEntry {
+  pivot: THREE.Group;
+  mat: THREE.MeshBasicMaterial;
+  baseZ: number;
+  baseX: number;
+  phase: number;
+  speed: number;
 }
 
 function sanitizeTrophyRank(value: unknown): TrophyRank {
@@ -221,11 +234,45 @@ export class TrophyRoomScene {
   private readonly missionPlaqueGroup = new THREE.Group();
   private readonly pedestals: CupPedestalEntry[] = [];
   private readonly missionPlaques: MissionPlaqueEntry[] = [];
+  private readonly sharedEarnedMetalMats: Partial<Record<TrophyRank, THREE.MeshPhongMaterial>> = {};
+
+  // Pooled zero-allocation Celebration Sparkle Field (84 floating star motes)
+  private readonly sparkleMesh: THREE.InstancedMesh;
+  private readonly sparkleRadius = new Float32Array(SPARKLE_COUNT);
+  private readonly sparkleAngle = new Float32Array(SPARKLE_COUNT);
+  private readonly sparkleYPhase = new Float32Array(SPARKLE_COUNT);
+  private readonly sparkleSpeed = new Float32Array(SPARKLE_COUNT);
+  private readonly sparkleScale = new Float32Array(SPARKLE_COUNT);
+  private readonly sparkleSpin = new Float32Array(SPARKLE_COUNT);
+  private readonly sparkleDummy = new THREE.Object3D();
+
+  // Sweeping stage spotlight cones behind the center turntable
+  private readonly spotlightBeams: SpotlightBeamEntry[] = [];
+
+  // Animated turntable chase-light pips & pulsing showroom floor rings
+  private readonly turntablePipMats: THREE.MeshBasicMaterial[] = [];
+  private readonly turntablePipMeshes: THREE.Mesh[] = [];
+  private readonly innerRingMat: THREE.MeshBasicMaterial;
+  private readonly galleryTrackMat: THREE.MeshBasicMaterial;
+  private readonly outerRimMat: THREE.MeshBasicMaterial;
+  private readonly outerRimMesh: THREE.Mesh;
+  private readonly turntableHaloMat: THREE.MeshBasicMaterial;
+  private readonly hallArchMat: THREE.MeshBasicMaterial;
 
   // Pre-allocated scratch objects (zero per-frame allocations!)
   private readonly lookTarget = new THREE.Vector3(0, 1.95, -1.2);
   private readonly prismColor = new THREE.Color();
   private readonly prismHaloColor = new THREE.Color();
+  private readonly pipColorScratch = new THREE.Color();
+  private readonly pipGold = new THREE.Color('#ffd43b');
+  private readonly pipGoldDim = new THREE.Color('#805d14');
+  private readonly pipCyan = new THREE.Color('#38e8ff');
+  private readonly pipCyanDim = new THREE.Color('#135978');
+  private readonly pipWhiteHot = new THREE.Color('#ffffff');
+  private readonly ringGoldLow = new THREE.Color('#d49e1c');
+  private readonly ringGoldHigh = new THREE.Color('#fff199');
+  private readonly ringCyanLow = new THREE.Color('#1fb8e0');
+  private readonly ringCyanHigh = new THREE.Color('#9ef9ff');
   private readonly prismRimLight: THREE.PointLight;
 
   // Shared static geometries for dynamic gallery builds (created once, reused cleanly)
@@ -273,25 +320,25 @@ export class TrophyRoomScene {
     this.camera.lookAt(this.lookTarget);
 
     // Showroom dramatic multi-point lighting
-    const ambient = new THREE.AmbientLight('#92abe8', 0.82);
+    const ambient = new THREE.AmbientLight('#92abe8', 0.85);
     this.scene.add(ambient);
 
-    const hemi = new THREE.HemisphereLight('#78c5ff', '#161b36', 0.62);
+    const hemi = new THREE.HemisphereLight('#78c5ff', '#161b36', 0.65);
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight('#fff6de', 1.55);
+    const keyLight = new THREE.DirectionalLight('#fff6de', 1.6);
     keyLight.position.set(6, 14, 9);
     this.scene.add(keyLight);
 
-    const rimCyan = new THREE.PointLight('#2ee8ff', 2.8, 30);
+    const rimCyan = new THREE.PointLight('#2ee8ff', 2.9, 32);
     rimCyan.position.set(-8.5, 6.2, -4.5);
     this.scene.add(rimCyan);
 
-    const rimGold = new THREE.PointLight('#ffbd33', 2.6, 30);
+    const rimGold = new THREE.PointLight('#ffbd33', 2.7, 32);
     rimGold.position.set(8.5, 6.2, -4.5);
     this.scene.add(rimGold);
 
-    this.prismRimLight = new THREE.PointLight('#b466ff', 2.4, 26);
+    this.prismRimLight = new THREE.PointLight('#b466ff', 2.5, 28);
     this.prismRimLight.position.set(0, 7.2, -7.2);
     this.scene.add(this.prismRimLight);
 
@@ -304,37 +351,37 @@ export class TrophyRoomScene {
     this.disposables.push(floorTex, floorGeo, floorMat);
 
     // Glowing concentric showroom floor rings framing the turntable & 12-pedestal semicircle
-    const innerRingGeo = new THREE.TorusGeometry(3.3, 0.06, 8, 48);
+    const innerRingGeo = new THREE.TorusGeometry(3.3, 0.065, 8, 48);
     innerRingGeo.rotateX(Math.PI / 2);
-    const innerRingMat = new THREE.MeshBasicMaterial({ color: '#ffd43b' });
-    const innerRing = new THREE.Mesh(innerRingGeo, innerRingMat);
+    this.innerRingMat = new THREE.MeshBasicMaterial({ color: '#ffd43b' });
+    const innerRing = new THREE.Mesh(innerRingGeo, this.innerRingMat);
     innerRing.position.y = 0.04;
     this.scene.add(innerRing);
 
-    const galleryTrackGeo = new THREE.TorusGeometry(7.2, 0.09, 8, 64);
+    const galleryTrackGeo = new THREE.TorusGeometry(7.2, 0.095, 8, 64);
     galleryTrackGeo.rotateX(Math.PI / 2);
-    const galleryTrackMat = new THREE.MeshBasicMaterial({ color: '#38e8ff' });
-    const galleryTrack = new THREE.Mesh(galleryTrackGeo, galleryTrackMat);
+    this.galleryTrackMat = new THREE.MeshBasicMaterial({ color: '#38e8ff' });
+    const galleryTrack = new THREE.Mesh(galleryTrackGeo, this.galleryTrackMat);
     galleryTrack.position.y = 0.05;
     this.scene.add(galleryTrack);
 
-    const outerRimGeo = new THREE.TorusGeometry(8.9, 0.1, 8, 64);
+    const outerRimGeo = new THREE.TorusGeometry(8.9, 0.11, 8, 64);
     outerRimGeo.rotateX(Math.PI / 2);
-    const outerRimMat = new THREE.MeshBasicMaterial({
+    this.outerRimMat = new THREE.MeshBasicMaterial({
       color: '#ff2bd6',
       transparent: true,
       opacity: 0.65,
     });
-    const outerRim = new THREE.Mesh(outerRimGeo, outerRimMat);
-    outerRim.position.y = 0.04;
-    this.scene.add(outerRim);
+    this.outerRimMesh = new THREE.Mesh(outerRimGeo, this.outerRimMat);
+    this.outerRimMesh.position.y = 0.04;
+    this.scene.add(this.outerRimMesh);
     this.disposables.push(
       innerRingGeo,
-      innerRingMat,
+      this.innerRingMat,
       galleryTrackGeo,
-      galleryTrackMat,
+      this.galleryTrackMat,
       outerRimGeo,
-      outerRimMat
+      this.outerRimMat
     );
 
     // Grand Trophy Hall architectural light-columns & upper halo arch behind the semicircle
@@ -350,7 +397,7 @@ export class TrophyRoomScene {
     const archGeo = new THREE.TorusGeometry(10.1, 0.11, 8, 48, Math.PI * 1.16);
     archGeo.rotateZ(-Math.PI * 0.08);
     archGeo.rotateX(-Math.PI / 2);
-    const archMat = new THREE.MeshBasicMaterial({
+    this.hallArchMat = new THREE.MeshBasicMaterial({
       color: '#38e8ff',
       transparent: true,
       opacity: 0.55,
@@ -362,7 +409,7 @@ export class TrophyRoomScene {
       stripCyanMat,
       stripGoldMat,
       archGeo,
-      archMat
+      this.hallArchMat
     );
 
     const pillarCount = 7;
@@ -390,11 +437,55 @@ export class TrophyRoomScene {
       this.scene.add(strip);
     }
 
-    const hallArch = new THREE.Mesh(archGeo, archMat);
+    const hallArch = new THREE.Mesh(archGeo, this.hallArchMat);
     hallArch.position.y = 7.4;
     this.scene.add(hallArch);
 
-    // Center rotating turntable podium
+    // Sweeping Stage Spotlight Cones behind the center turntable!
+    const spotBeamGeo = new THREE.CylinderGeometry(0.22, 2.35, 13.8, 16, 1, true);
+    spotBeamGeo.translate(0, -6.9, 0); // pivot at ceiling mount apex
+    this.disposables.push(spotBeamGeo);
+
+    const spotSpecs: Array<{
+      x: number;
+      y: number;
+      z: number;
+      color: string;
+      baseZ: number;
+      baseX: number;
+      phase: number;
+      speed: number;
+    }> = [
+      { x: -6.4, y: 9.8, z: -5.4, color: '#38e8ff', baseZ: 0.36, baseX: 0.14, phase: 0.0, speed: 0.58 },
+      { x: -2.2, y: 10.2, z: -6.8, color: '#ffd84d', baseZ: 0.14, baseX: 0.22, phase: 1.5, speed: 0.46 },
+      { x: 2.2, y: 10.2, z: -6.8, color: '#ff5cf4', baseZ: -0.14, baseX: 0.22, phase: 3.1, speed: 0.52 },
+      { x: 6.4, y: 9.8, z: -5.4, color: '#45d4ff', baseZ: -0.36, baseX: 0.14, phase: 4.4, speed: 0.62 },
+    ];
+    for (const sp of spotSpecs) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: sp.color,
+        transparent: true,
+        opacity: 0.075,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      this.disposables.push(mat);
+      const pivot = new THREE.Group();
+      pivot.position.set(sp.x, sp.y, sp.z);
+      pivot.add(new THREE.Mesh(spotBeamGeo, mat));
+      this.scene.add(pivot);
+      this.spotlightBeams.push({
+        pivot,
+        mat,
+        baseZ: sp.baseZ,
+        baseX: sp.baseX,
+        phase: sp.phase,
+        speed: sp.speed,
+      });
+    }
+
+    // Center rotating turntable podium with animated chase-light rim pips!
     const baseGeo = new THREE.CylinderGeometry(2.75, 3.15, 0.44, 28);
     const baseMat = new THREE.MeshPhongMaterial({
       color: '#1e264a',
@@ -410,10 +501,19 @@ export class TrophyRoomScene {
       specular: '#9ec5ff',
       shininess: 95,
     });
-    const topRingGeo = new THREE.TorusGeometry(2.46, 0.045, 6, 36);
+    const topRingGeo = new THREE.TorusGeometry(2.46, 0.05, 6, 36);
     topRingGeo.rotateX(Math.PI / 2);
     const topRingMat = new THREE.MeshBasicMaterial({ color: '#38e8ff' });
-    const markerGeo = new THREE.BoxGeometry(0.18, 0.06, 0.36);
+    const haloDiscGeo = new THREE.RingGeometry(1.15, 1.95, 32);
+    haloDiscGeo.rotateX(-Math.PI / 2);
+    this.turntableHaloMat = new THREE.MeshBasicMaterial({
+      color: '#38e8ff',
+      transparent: true,
+      opacity: 0.24,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const markerGeo = new THREE.BoxGeometry(0.20, 0.08, 0.38);
 
     const baseMesh = new THREE.Mesh(baseGeo, baseMat);
     baseMesh.position.y = 0.22;
@@ -431,12 +531,22 @@ export class TrophyRoomScene {
     topRing.position.y = 0.69;
     this.turntableGroup.add(topRing);
 
+    const haloDisc = new THREE.Mesh(haloDiscGeo, this.turntableHaloMat);
+    haloDisc.position.y = 0.695;
+    this.turntableGroup.add(haloDisc);
+
     for (let i = 0; i < 8; i++) {
       const a = (i * Math.PI) / 4;
-      const pip = new THREE.Mesh(markerGeo, (i & 1) === 0 ? trimMat : topRingMat);
-      pip.position.set(Math.sin(a) * 2.15, 0.7, Math.cos(a) * 2.15);
+      const pipMat = new THREE.MeshBasicMaterial({
+        color: (i & 1) === 0 ? '#ffd43b' : '#38e8ff',
+      });
+      this.disposables.push(pipMat);
+      const pip = new THREE.Mesh(markerGeo, pipMat);
+      pip.position.set(Math.sin(a) * 2.15, 0.71, Math.cos(a) * 2.15);
       pip.rotation.y = a;
       this.turntableGroup.add(pip);
+      this.turntablePipMats.push(pipMat);
+      this.turntablePipMeshes.push(pip);
     }
 
     this.scene.add(this.turntableGroup);
@@ -449,8 +559,43 @@ export class TrophyRoomScene {
       topMat,
       topRingGeo,
       topRingMat,
+      haloDiscGeo,
+      this.turntableHaloMat,
       markerGeo
     );
+
+    // Pooled Zero-Allocation Floating Celebration Sparkle Field (84 star motes)
+    const sparkleGeo = new THREE.OctahedronGeometry(0.085, 0);
+    const sparkleMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.sparkleMesh = new THREE.InstancedMesh(sparkleGeo, sparkleMat, SPARKLE_COUNT);
+    this.sparkleMesh.frustumCulled = false;
+    const sparklePalette = ['#ffe45e', '#3ef4ff', '#ff5cf4', '#fff7d6'] as const;
+    const initCol = new THREE.Color();
+    for (let i = 0; i < SPARKLE_COUNT; i++) {
+      // Deterministic distribution: inner showcase spiral (~32) + outer pedestal gallery (~52)
+      const isInner = i < 32;
+      const frac = ((i * 73) % 100) / 100;
+      const frac2 = ((i * 37 + 19) % 100) / 100;
+      this.sparkleRadius[i] = isInner ? 2.4 + frac * 2.2 : 5.4 + frac * 4.4;
+      this.sparkleAngle[i] = i * 2.39996; // golden angle spiral spread
+      this.sparkleYPhase[i] = (i / SPARKLE_COUNT + frac2 * 0.25) % 1;
+      this.sparkleSpeed[i] = 0.085 + frac2 * 0.085;
+      this.sparkleScale[i] = 0.65 + frac * 0.95;
+      this.sparkleSpin[i] = (i & 1 ? 1 : -1) * (2.0 + frac2 * 2.8);
+      initCol.set(sparklePalette[i % sparklePalette.length]);
+      this.sparkleMesh.setColorAt(i, initCol);
+    }
+    if (this.sparkleMesh.instanceColor) {
+      this.sparkleMesh.instanceColor.needsUpdate = true;
+    }
+    this.scene.add(this.sparkleMesh);
+    this.disposables.push(sparkleGeo, sparkleMat);
 
     // Pre-allocate shared pedestal, trophy, glass slot, and star plaque geometries
     this.pedLowerGeo = new THREE.CylinderGeometry(0.62, 0.74, 0.24, 14);
@@ -652,8 +797,8 @@ export class TrophyRoomScene {
         color: '#ffffff',
         specular: '#ffffff',
         emissive: new THREE.Color('#66f7ff'),
-        emissiveIntensity: 0.9,
-        shininess: 160,
+        emissiveIntensity: 0.95,
+        shininess: 165,
       });
       const ringAMat = new THREE.MeshBasicMaterial({ color: '#78f9ff' });
       const ringBMat = new THREE.MeshBasicMaterial({ color: '#ff70f8' });
@@ -923,6 +1068,9 @@ export class TrophyRoomScene {
     }
     this.pedestals.length = 0;
     this.missionPlaques.length = 0;
+    this.sharedEarnedMetalMats.bronze = undefined;
+    this.sharedEarnedMetalMats.silver = undefined;
+    this.sharedEarnedMetalMats.gold = undefined;
     for (const d of this.dynamicDisposables) d.dispose();
     this.dynamicDisposables.length = 0;
   }
@@ -990,6 +1138,7 @@ export class TrophyRoomScene {
       });
       this.dynamicDisposables.push(mat);
       sharedMetalMats[r] = mat;
+      this.sharedEarnedMetalMats[r] = mat;
     }
 
     // Build curved 12-pedestal illuminated Trophy Hall semicircle
@@ -1041,7 +1190,7 @@ export class TrophyRoomScene {
         auraMat = new THREE.MeshBasicMaterial({
           color: RANK_VISUALS[slot.rank].glow,
           transparent: true,
-          opacity: slot.rank === 'master' ? 0.18 : 0.11,
+          opacity: slot.rank === 'master' ? 0.20 : 0.12,
           side: THREE.DoubleSide,
           depthWrite: false,
           blending: THREE.AdditiveBlending,
@@ -1074,6 +1223,7 @@ export class TrophyRoomScene {
         haloRingB: built.haloRingB,
         prismMat: built.prismMat,
         auraMat,
+        ringMat: slot.rank === 'master' ? ringMat : null,
       });
     }
 
@@ -1143,13 +1293,58 @@ export class TrophyRoomScene {
     this.prismColor.setHSL(hueBase, 0.85, 0.62);
     this.prismRimLight.color.copy(this.prismColor);
 
-    // Spin turntable + cycle kart cleanly through ALL 25 pixel-art angles
+    // Pulsing showroom floor ring shimmer & upper arch breath
+    const floorWaveA = 0.5 + 0.5 * Math.sin(timeSec * 2.4);
+    const floorWaveB = 0.5 + 0.5 * Math.cos(timeSec * 2.1);
+    this.innerRingMat.color.lerpColors(this.ringGoldLow, this.ringGoldHigh, floorWaveA);
+    this.galleryTrackMat.color.lerpColors(this.ringCyanLow, this.ringCyanHigh, floorWaveB);
+    this.outerRimMat.opacity = 0.45 + 0.32 * floorWaveA;
+    this.outerRimMesh.scale.setScalar(1.0 + Math.sin(timeSec * 1.8) * 0.012);
+    this.turntableHaloMat.opacity = 0.16 + 0.16 * floorWaveB;
+    this.hallArchMat.opacity = 0.42 + 0.24 * floorWaveB;
+
+    // Sweeping stage spotlight cones behind the center turntable
+    for (let i = 0; i < this.spotlightBeams.length; i++) {
+      const sb = this.spotlightBeams[i];
+      sb.pivot.rotation.z = sb.baseZ + Math.sin(timeSec * sb.speed + sb.phase) * 0.28;
+      sb.pivot.rotation.x = sb.baseX + Math.cos(timeSec * (sb.speed * 0.78) + sb.phase) * 0.16;
+      sb.mat.opacity = 0.055 + 0.045 * (0.5 + 0.5 * Math.sin(timeSec * 1.6 + sb.phase));
+    }
+
+    // Spin turntable + chase-light animation around the 8 rim markers!
     const spinYaw = timeSec * 1.15;
     this.turntableGroup.rotation.y = spinYaw;
 
-    // Orient billboard toward showroom camera
+    const chaseHeadA = (timeSec * 6.4) % 8;
+    const chaseHeadB = (chaseHeadA + 4) % 8;
+    for (let i = 0; i < this.turntablePipMats.length; i++) {
+      const dA = Math.min(Math.abs(chaseHeadA - i), 8 - Math.abs(chaseHeadA - i));
+      const dB = Math.min(Math.abs(chaseHeadB - i), 8 - Math.abs(chaseHeadB - i));
+      const peak = Math.max(0, 1 - Math.min(dA, dB) * 0.85);
+      const isGold = (i & 1) === 0;
+      this.pipColorScratch.lerpColors(
+        isGold ? this.pipGoldDim : this.pipCyanDim,
+        isGold ? this.pipGold : this.pipCyan,
+        0.42 + peak * 0.58
+      );
+      if (peak > 0.55) {
+        this.pipColorScratch.lerp(this.pipWhiteHot, (peak - 0.55) * 1.6);
+      }
+      this.turntablePipMats[i].color.copy(this.pipColorScratch);
+      this.turntablePipMeshes[i].scale.set(
+        1.0 + peak * 0.18,
+        1.0 + peak * 0.95,
+        1.0 + peak * 0.18
+      );
+    }
+
+    // Orient showcase kart billboard toward showroom camera + lively bob & engine-idle purr!
     const facingYaw = Math.atan2(this.camera.position.x, this.camera.position.z);
     this.kartMesh.rotation.set(0, facingYaw, 0);
+    const gentleBob = Math.sin(timeSec * 2.5) * 0.045;
+    const idlePurr = Math.sin(timeSec * 34.0) * 0.011;
+    this.kartMesh.position.y = 0.68 + gentleBob + idlePurr;
+    this.kartMesh.scale.set(1.0 - idlePurr * 0.45, 1.0 + idlePurr * 0.8, 1.0);
 
     const slice = computeKartAngleSlice(
       0,
@@ -1167,6 +1362,42 @@ export class TrophyRoomScene {
     );
     this.kartMat.uniforms.uTime.value = timeSec;
 
+    // Pooled Floating Celebration Sparkle Field drifting upward in a spiral (zero allocations!)
+    for (let i = 0; i < SPARKLE_COUNT; i++) {
+      const life = ((timeSec * this.sparkleSpeed[i] + this.sparkleYPhase[i]) % 1 + 1) % 1;
+      const r = this.sparkleRadius[i] + Math.sin(timeSec * 0.9 + i) * 0.25;
+      const ang = this.sparkleAngle[i] + timeSec * (0.24 + (i % 5) * 0.045) + life * 1.5;
+      const y = 0.45 + life * 7.6;
+      const env = Math.sin(life * Math.PI);
+      const twinkle = 0.58 + 0.42 * Math.sin(timeSec * 7.2 + i * 1.7);
+      const sc = Math.max(0.005, this.sparkleScale[i] * env * twinkle);
+      this.sparkleDummy.position.set(Math.sin(ang) * r, y, -Math.cos(ang) * r * 0.92 - 1.0);
+      this.sparkleDummy.rotation.set(
+        timeSec * this.sparkleSpin[i],
+        timeSec * this.sparkleSpin[i] * 0.75 + i,
+        0
+      );
+      this.sparkleDummy.scale.set(sc * 0.85, sc * 1.25, sc * 0.85);
+      this.sparkleDummy.updateMatrix();
+      this.sparkleMesh.setMatrixAt(i, this.sparkleDummy.matrix);
+    }
+    this.sparkleMesh.instanceMatrix.needsUpdate = true;
+
+    // Subtle rich metallic gleam shimmer on earned Bronze / Silver / Gold cup materials
+    const gleam = 0.5 + 0.5 * Math.sin(timeSec * 2.6);
+    if (this.sharedEarnedMetalMats.bronze) {
+      this.sharedEarnedMetalMats.bronze.emissiveIntensity =
+        RANK_VISUALS.bronze.intensity + gleam * 0.14;
+    }
+    if (this.sharedEarnedMetalMats.silver) {
+      this.sharedEarnedMetalMats.silver.emissiveIntensity =
+        RANK_VISUALS.silver.intensity + gleam * 0.16;
+    }
+    if (this.sharedEarnedMetalMats.gold) {
+      this.sharedEarnedMetalMats.gold.emissiveIntensity =
+        RANK_VISUALS.gold.intensity + gleam * 0.22;
+    }
+
     // Animate 12 gallery pedestals
     for (let i = 0; i < this.pedestals.length; i++) {
       const p = this.pedestals[i];
@@ -1176,34 +1407,48 @@ export class TrophyRoomScene {
         continue;
       }
 
-      p.trophyMesh.rotation.y = timeSec * 1.35 + i * 0.55;
-      p.trophyMesh.position.y = p.baseY + Math.sin(timeSec * 2.4 + i * 0.7) * 0.08;
+      p.trophyMesh.rotation.y = timeSec * 1.45 + i * 0.55;
+      p.trophyMesh.position.y = p.baseY + Math.sin(timeSec * 2.4 + i * 0.7) * 0.09;
+
+      if (p.auraMat && p.rank !== 'master') {
+        p.auraMat.opacity = 0.09 + 0.06 * (0.5 + 0.5 * Math.sin(timeSec * 2.8 + i * 0.8));
+      }
 
       if (p.rank === 'gold' && p.haloRingA) {
-        p.haloRingA.position.y = 1.72 + Math.sin(timeSec * 3.4 + i) * 0.05;
+        p.haloRingA.position.y = 1.72 + Math.sin(timeSec * 3.4 + i) * 0.055;
+        p.haloRingA.rotation.y = timeSec * 1.8 + i;
+        p.haloRingA.rotation.x = Math.sin(timeSec * 2.2 + i) * 0.14;
       } else if (p.rank === 'master') {
         const slotHue = (hueBase + i * 0.09) % 1;
-        this.prismColor.setHSL(slotHue, 0.92, 0.56);
-        this.prismHaloColor.setHSL((slotHue + 0.35) % 1, 0.95, 0.66);
+        const prismPulse = 0.5 + 0.5 * Math.sin(timeSec * 4.2 + i);
+        this.prismColor.setHSL(slotHue, 0.95, 0.56 + prismPulse * 0.08);
+        this.prismHaloColor.setHSL((slotHue + 0.35) % 1, 0.96, 0.68);
 
         if (p.prismMat) {
           p.prismMat.emissive.copy(this.prismColor);
           p.prismMat.color.copy(this.prismHaloColor);
+          p.prismMat.emissiveIntensity = 0.82 + prismPulse * 0.36;
         }
         if (p.auraMat) {
           p.auraMat.color.copy(this.prismColor);
-          p.auraMat.opacity = 0.14 + Math.sin(timeSec * 3.8 + i) * 0.05;
+          p.auraMat.opacity = 0.15 + prismPulse * 0.09;
+        }
+        if (p.ringMat) {
+          p.ringMat.color.copy(this.prismHaloColor);
         }
         if (p.diamondMesh) {
-          p.diamondMesh.rotation.y = -timeSec * 2.6;
-          p.diamondMesh.rotation.x = timeSec * 1.4;
-          p.diamondMesh.position.y = 1.92 + Math.sin(timeSec * 3.6 + i) * 0.07;
+          p.diamondMesh.rotation.y = -timeSec * 2.8;
+          p.diamondMesh.rotation.x = timeSec * 1.5;
+          p.diamondMesh.position.y = 1.92 + Math.sin(timeSec * 3.6 + i) * 0.08;
+          p.diamondMesh.scale.setScalar(0.95 + prismPulse * 0.16);
         }
         if (p.haloRingA) {
-          p.haloRingA.rotation.z = timeSec * 2.1;
+          p.haloRingA.rotation.z = timeSec * 2.3;
+          p.haloRingA.scale.setScalar(0.96 + prismPulse * 0.10);
         }
         if (p.haloRingB) {
-          p.haloRingB.rotation.z = -timeSec * 1.8;
+          p.haloRingB.rotation.z = -timeSec * 2.0;
+          p.haloRingB.scale.setScalar(1.04 - prismPulse * 0.08);
         }
       }
     }

@@ -2,8 +2,12 @@
 // KRUNKED KARTZ — 3D TRACK & BATTLE ARENA GEOMETRY BUILDER
 // Builds complete, watertight, retro-3D tracks from CompiledTrack and full
 // Battle Arenas (including cyber Cage Manifolds) from ArenaDef.
-// Zero void tears, vertex-aligned UVs, nearest-filtered pixel textures,
-// instanced scenery props, animated boost pads & prism color-switch strips.
+// Features zero void tears, live countdown/GO gantry lights + fluttering
+// checkered flags, animated instanced scenery (cheering grandstands, swaying
+// foliage, bouncing mushrooms, erupting volcano embers, hovering crystal
+// halos, spinning ring-gate energy rings, banking thruster ships), glowing
+// boost/ramp guide rails, animated Water/Lava/Conveyor/Color-Switch surfaces,
+// and vibrant pulsing Battle Arenas. Zero per-frame heap allocations!
 // ============================================================================
 
 import * as THREE from 'three';
@@ -13,6 +17,7 @@ import {
   type GroundTypeId,
   type SceneryAnchor,
   type SceneryKind,
+  type SimState,
   type TrackDef,
 } from '../contracts/index.js';
 import {
@@ -36,7 +41,7 @@ import {
 
 export interface SceneGeometryHandle {
   root: THREE.Group;
-  update: (timeSec: number, colorSwitchPhase: number) => void;
+  update: (timeSec: number, colorSwitchPhase: number, state?: SimState) => void;
   dispose: () => void;
 }
 
@@ -94,6 +99,107 @@ function surfaceTintColor(surface: GroundTypeId, target: THREE.Color): THREE.Col
     default:
       return target.set('#ffffff');
   }
+}
+
+/**
+ * Generates a crisp nearest-filtered translucent surface sheen texture for
+ * Water shimmer, molten Lava pulse, or Conveyor directional treads.
+ */
+function createSurfaceOverlayTexture(kind: 'water' | 'lava' | 'conveyor'): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, size, size);
+    if (kind === 'water') {
+      // Sparkling pixel water ripples & white foam glints
+      ctx.fillStyle = 'rgba(72, 224, 255, 0.24)';
+      ctx.fillRect(0, 0, size, size);
+      for (let y = 0; y < size; y += 8) {
+        const shift = ((y >> 3) & 1) * 16;
+        ctx.fillStyle = 'rgba(220, 252, 255, 0.62)';
+        ctx.fillRect((4 + shift) % size, y + 1, 14, 2);
+        ctx.fillRect((34 + shift) % size, y + 4, 10, 2);
+        ctx.fillStyle = 'rgba(130, 240, 255, 0.42)';
+        ctx.fillRect((18 + shift) % size, y + 2, 12, 2);
+      }
+    } else if (kind === 'lava') {
+      // Incandescent molten veins & bright magma pockets
+      ctx.fillStyle = 'rgba(255, 64, 16, 0.28)';
+      ctx.fillRect(0, 0, size, size);
+      for (let y = 0; y < size; y += 8) {
+        const shift = ((y >> 3) * 11) % size;
+        ctx.fillStyle = 'rgba(255, 198, 46, 0.72)';
+        ctx.fillRect((shift + 6) % size, y + 2, 14, 3);
+        ctx.fillStyle = 'rgba(255, 124, 24, 0.58)';
+        ctx.fillRect((shift + 28) % size, y + 4, 18, 3);
+      }
+    } else {
+      // Crisp industrial/cyber conveyor chevrons
+      ctx.fillStyle = 'rgba(100, 145, 255, 0.16)';
+      ctx.fillRect(0, 0, size, size);
+      for (let i = 0; i < 4; i++) {
+        const baseY = i * 16;
+        ctx.fillStyle = 'rgba(164, 225, 255, 0.65)';
+        for (let x = 8; x < size - 8; x++) {
+          const dist = Math.abs(x - size / 2);
+          const y = (baseY + Math.floor(dist * 0.45)) % size;
+          ctx.fillRect(x, y, 1, 4);
+        }
+      }
+      ctx.fillStyle = 'rgba(255, 214, 66, 0.75)';
+      ctx.fillRect(0, 0, 3, size);
+      ctx.fillRect(size - 3, 0, 3, size);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Creates a crisp checkered racing flag texture for gantry rooftop flags.
+ */
+function createCheckeredFlagTexture(accentHex: string): THREE.CanvasTexture {
+  const w = 64;
+  const h = 40;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.imageSmoothingEnabled = false;
+    const sq = 8;
+    for (let y = 0; y < h; y += sq) {
+      for (let x = 0; x < w; x += sq) {
+        const dark = ((x / sq + y / sq) & 1) === 0;
+        ctx.fillStyle = dark ? '#111420' : '#fafcff';
+        ctx.fillRect(x, y, sq, sq);
+      }
+    }
+    ctx.fillStyle = accentHex || '#ffd43b';
+    ctx.fillRect(0, 0, w, 3);
+    ctx.fillRect(0, h - 3, w, 3);
+    ctx.fillRect(0, 0, 3, h);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /**
@@ -261,12 +367,10 @@ function buildWallExtrusionGeometry(
     const v1 = (i === n - 1 ? s0.dist + 2 : s1.dist) / 6;
 
     if (side === 1) {
-      // Right wall: inner face looks -R (left toward road), outer looks +R
       pushQuad(pIn0, pInTop0, pInTop1, pIn1, v0, v1);
       pushQuad(pOutTop0, pOut0, pOut1, pOutTop1, v0, v1);
       pushQuad(pInTop0, pOutTop0, pOutTop1, pInTop1, v0, v1);
     } else {
-      // Left wall: inner face looks +R (right toward road), outer looks -R
       pushQuad(pInTop0, pIn0, pIn1, pInTop1, v0, v1);
       pushQuad(pOut0, pOutTop0, pOutTop1, pOut1, v0, v1);
       pushQuad(pOutTop0, pInTop0, pInTop1, pOutTop1, v0, v1);
@@ -283,12 +387,9 @@ function buildWallExtrusionGeometry(
 
 /**
  * Helper to orient a 3D object aligned with a SplineSample's (R, N, T) basis.
+ * Local +Z = T (forward), +Y = N (up), +X = -R (track left).
  */
 function setBasisFromSample(obj: THREE.Object3D, sm: SplineSample): void {
-  // Basis columns: X = -R (so local +Z = T forward, +Y = N up, +X = N x T = -R? Wait!)
-  // Check right-handedness: In our world, R x T = N, so T x N = R, N x R = T -> (R, T, N) is right-handed!
-  // For standard Three.js object where +Z = forward (T), +Y = up (N):
-  // +X = Y x Z = N x T = -R!
   const m = new THREE.Matrix4().makeBasis(
     new THREE.Vector3(-sm.rx, -sm.ry, -sm.rz),
     new THREE.Vector3(sm.nx, sm.ny, sm.nz),
@@ -303,10 +404,6 @@ function setBasisFromSample(obj: THREE.Object3D, sm: SplineSample): void {
 function createWedgeRampGeometry(width: number, height: number, length: number): THREE.BufferGeometry {
   const hw = width * 0.5;
   const hl = length * 0.5;
-  // Vertices:
-  // Back-bottom (low start at -Z): BL(-hw,0,-hl), BR(hw,0,-hl)
-  // Front-bottom (+Z): FL(-hw,0,hl), FR(hw,0,hl)
-  // Front-top (+Z launch lip): TL(-hw,height,hl), TR(hw,height,hl)
   const positions = new Float32Array([
     // Sloped top deck (CCW facing +Y, -Z)
     -hw, 0, -hl,  -hw, height, hl,   hw, height, hl,
@@ -334,14 +431,21 @@ function createWedgeRampGeometry(width: number, height: number, length: number):
   return geo;
 }
 
+interface GantryController {
+  group: THREE.Group;
+  update: (timeSec: number, state?: SimState) => void;
+}
+
 /**
- * Builds the iconic Start/Finish Checkered Line & Overhead `KRUNKED KARTZ` Gantry Arch.
+ * Builds the iconic Start/Finish Checkered Line & Overhead `KRUNKED KARTZ` Gantry Arch
+ * with live countdown-synced starting lights, GO green strobe, racing chase-light tower
+ * bands, and twin fluttering rooftop checkered flags!
  */
 function buildStartGantry(
   track: TrackDef,
   compiled: CompiledTrack,
   tracker: ResourceTracker
-): THREE.Group {
+): GantryController {
   const group = new THREE.Group();
   const s0 = sampleSplineAtS(compiled, 0);
   const hw = s0.halfWidth;
@@ -367,17 +471,20 @@ function buildStartGantry(
   lineMesh.position.y = 0.045;
   anchor.add(lineMesh);
 
-  // Twin side gantry towers
+  // Twin side gantry towers with 3 independently animated chase-light accent tiers
   const towerDist = hw + 2.1;
   const towerH = 9.2;
   const towerGeo = tracker.trackGeo(new THREE.BoxGeometry(1.4, towerH, 1.4));
   const towerMat = tracker.trackMat(
     new THREE.MeshLambertMaterial({ color: track.theme.wallColor })
   );
-  const accentMat = tracker.trackMat(
-    new THREE.MeshBasicMaterial({ color: track.theme.accentGlow })
-  );
-  const bandGeo = tracker.trackGeo(new THREE.BoxGeometry(1.56, 0.55, 1.56));
+  const bandGeo = tracker.trackGeo(new THREE.BoxGeometry(1.6, 0.56, 1.6));
+  const bandMats: THREE.MeshBasicMaterial[] = [];
+  for (let b = 0; b < 3; b++) {
+    bandMats.push(
+      tracker.trackMat(new THREE.MeshBasicMaterial({ color: track.theme.accentGlow }))
+    );
+  }
 
   for (const side of [-1, 1]) {
     const tower = new THREE.Mesh(towerGeo, towerMat);
@@ -385,10 +492,44 @@ function buildStartGantry(
     anchor.add(tower);
 
     for (let b = 0; b < 3; b++) {
-      const band = new THREE.Mesh(bandGeo, accentMat);
+      const band = new THREE.Mesh(bandGeo, bandMats[b]);
       band.position.set(side * towerDist, 1.8 + b * 2.8, 0);
       anchor.add(band);
     }
+  }
+
+  // Twin celebratory checkered flags fluttering atop the gantry towers!
+  const poleGeo = tracker.trackGeo(new THREE.CylinderGeometry(0.09, 0.12, 3.4, 6));
+  const poleMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#d8e4ff' }));
+  const finialGeo = tracker.trackGeo(new THREE.SphereGeometry(0.22, 8, 6));
+  const finialMat = tracker.trackMat(new THREE.MeshBasicMaterial({ color: '#ffd84a' }));
+  const flagTex = tracker.trackTex(createCheckeredFlagTexture(track.theme.accentGlow));
+  const flagMat = tracker.trackMat(
+    new THREE.MeshBasicMaterial({ map: flagTex, side: THREE.DoubleSide })
+  );
+
+  const flagMeshes: Array<{ geo: THREE.PlaneGeometry; basePos: Float32Array; phase: number; flipX: number }> = [];
+  for (const side of [-1, 1]) {
+    const pole = new THREE.Mesh(poleGeo, poleMat);
+    pole.position.set(side * towerDist, towerH + 1.15, 0);
+    anchor.add(pole);
+
+    const finial = new THREE.Mesh(finialGeo, finialMat);
+    finial.position.set(side * towerDist, towerH + 2.92, 0);
+    anchor.add(finial);
+
+    // 6-segment cloth strip anchored at x=0 and extending outward
+    const flagGeo = tracker.trackGeo(new THREE.PlaneGeometry(2.6, 1.45, 6, 1));
+    flagGeo.translate(1.3, 0, 0); // pin left edge at flagpole
+    const posAttr = flagGeo.getAttribute('position') as THREE.BufferAttribute;
+    const basePos = new Float32Array(posAttr.array as Float32Array);
+    const flagMesh = new THREE.Mesh(flagGeo, flagMat);
+    flagMesh.position.set(side * towerDist, towerH + 2.08, 0);
+    // Point outer flag tips away from center beam for regal symmetry
+    const flipX = side;
+    flagMesh.scale.x = flipX;
+    anchor.add(flagMesh);
+    flagMeshes.push({ geo: flagGeo, basePos, phase: side < 0 ? 0 : 1.7, flipX });
   }
 
   // Overhead span beam + double-sided KRUNKED KARTZ pixel banner
@@ -415,37 +556,225 @@ function buildStartGantry(
   backBanner.position.set(0, towerH - 0.5, 0.62);
   anchor.add(backBanner);
 
-  // Starting light pod underneath beam
-  const podGeo = tracker.trackGeo(new THREE.BoxGeometry(3.4, 0.75, 0.75));
+  // Interactive Starting Light Pod underneath beam (3 bulbs left-to-right from grid view)
+  const podGeo = tracker.trackGeo(new THREE.BoxGeometry(3.8, 0.92, 0.86));
   const podMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#141726' }));
   const pod = new THREE.Mesh(podGeo, podMat);
-  pod.position.set(0, towerH - 1.55, -0.2);
+  pod.position.set(0, towerH - 1.62, -0.2);
   anchor.add(pod);
 
-  const bulbGeo = tracker.trackGeo(new THREE.SphereGeometry(0.24, 8, 6));
-  const bulbColors = ['#ff2e4c', '#ffbd2e', '#32ff6a'];
+  const bulbGeo = tracker.trackGeo(new THREE.SphereGeometry(0.28, 10, 8));
+  const haloGeo = tracker.trackGeo(new THREE.SphereGeometry(0.50, 10, 8));
+  const bulbMats: THREE.MeshBasicMaterial[] = [];
+  const haloMats: THREE.MeshBasicMaterial[] = [];
+  const haloMeshes: THREE.Mesh[] = [];
+
+  // In local basis (+X = -R = track LEFT), i=0 (+1.1) is LEFT, i=1 (0) is CENTER, i=2 (-1.1) is RIGHT
   for (let i = 0; i < 3; i++) {
-    const bulbMat = tracker.trackMat(new THREE.MeshBasicMaterial({ color: bulbColors[i] }));
+    const bx = (1 - i) * 1.1;
+    const bulbMat = tracker.trackMat(new THREE.MeshBasicMaterial({ color: '#281822' }));
     const bulb = new THREE.Mesh(bulbGeo, bulbMat);
-    bulb.position.set((i - 1) * 0.95, towerH - 1.55, -0.55);
+    bulb.position.set(bx, towerH - 1.62, -0.60);
     anchor.add(bulb);
+
+    // Matching rear-side lens so racers also see gantry beacon energy from ahead
+    const rearBulb = new THREE.Mesh(bulbGeo, bulbMat);
+    rearBulb.position.set(bx, towerH - 1.62, 0.22);
+    rearBulb.scale.setScalar(0.8);
+    anchor.add(rearBulb);
+
+    const haloMat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: '#ff2e4c',
+        transparent: true,
+        opacity: 0.0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    const halo = new THREE.Mesh(haloGeo, haloMat);
+    halo.position.set(bx, towerH - 1.62, -0.64);
+    anchor.add(halo);
+
+    bulbMats.push(bulbMat);
+    haloMats.push(haloMat);
+    haloMeshes.push(halo);
   }
 
   group.add(anchor);
-  return group;
+
+  // Pre-allocated scratch colors for zero per-frame allocations!
+  const cOff = new THREE.Color('#271c2b');
+  const cRed = new THREE.Color('#ff2244');
+  const cAmber = new THREE.Color('#ffaa1c');
+  const cRedGoldA = new THREE.Color('#ff441c');
+  const cRedGoldB = new THREE.Color('#ffe047');
+  const cGreen = new THREE.Color('#20ff66');
+  const cGreenBright = new THREE.Color('#b6ffd0');
+  const cGold = new THREE.Color('#ffd84a');
+  const cCyan = new THREE.Color('#38f2ff');
+  const cAccentBase = new THREE.Color(track.theme.accentGlow);
+  const cAccentDim = new THREE.Color(track.theme.accentGlow).multiplyScalar(0.45);
+  const cAccentHot = new THREE.Color('#ffffff');
+  const tmpColor = new THREE.Color();
+
+  const setBulb = (idx: number, col: THREE.Color, haloAlpha: number, haloScale: number): void => {
+    bulbMats[idx].color.copy(col);
+    haloMats[idx].color.copy(col);
+    haloMats[idx].opacity = haloAlpha;
+    haloMeshes[idx].scale.setScalar(haloScale);
+  };
+
+  return {
+    group,
+    update(timeSec: number, state?: SimState): void {
+      // 1. Update 3 starting light bulbs synced to countdown / GO / racing / preview
+      const isGoFlash = Boolean(state && state.phase === 'racing' && state.raceTicks < 120);
+      if (state?.phase === 'countdown') {
+        const pulse = 0.5 + 0.5 * Math.sin(timeSec * 18.0);
+        if (state.countdownTicks > 120) {
+          // Count 3: bulb 1 bright red
+          setBulb(0, cRed, 0.52 + pulse * 0.25, 1.05 + pulse * 0.22);
+          setBulb(1, cOff, 0.0, 0.8);
+          setBulb(2, cOff, 0.0, 0.8);
+        } else if (state.countdownTicks > 60) {
+          // Count 2: bulbs 1 & 2 bright amber
+          setBulb(0, cAmber, 0.55 + pulse * 0.25, 1.08 + pulse * 0.22);
+          setBulb(1, cAmber, 0.55 + pulse * 0.25, 1.08 + pulse * 0.22);
+          setBulb(2, cOff, 0.0, 0.8);
+        } else {
+          // Count 1: all 3 intense red-gold glow!
+          tmpColor.lerpColors(cRedGoldA, cRedGoldB, 0.35 + pulse * 0.65);
+          for (let i = 0; i < 3; i++) {
+            setBulb(i, tmpColor, 0.68 + pulse * 0.28, 1.2 + pulse * 0.3);
+          }
+        }
+      } else if (isGoFlash) {
+        // GO! Vivid pulsing neon GREEN beacon flash across all 3 bulbs!
+        const flash = 0.5 + 0.5 * Math.sin(timeSec * 24.0);
+        tmpColor.lerpColors(cGreen, cGreenBright, flash * 0.72);
+        const fadeOut = state ? Math.min(1, (120 - state.raceTicks) / 28) : 1;
+        for (let i = 0; i < 3; i++) {
+          setBulb(i, tmpColor, (0.62 + flash * 0.36) * fadeOut + 0.22, 1.28 + flash * 0.42);
+        }
+      } else if (state?.phase === 'racing') {
+        // Active race: lively emerald/cyan chase across gantry lamps
+        const wavePos = (timeSec * 3.2) % 3;
+        for (let i = 0; i < 3; i++) {
+          const dist = Math.min(Math.abs(wavePos - i), 3 - Math.abs(wavePos - i));
+          const lit = Math.max(0, 1 - dist * 1.15);
+          tmpColor.lerpColors(cGreen, cCyan, lit * 0.65);
+          setBulb(i, tmpColor, 0.22 + lit * 0.35, 0.92 + lit * 0.25);
+        }
+      } else if (state?.phase === 'finished') {
+        // Victory strobe!
+        const strobe = Math.floor(timeSec * 10) % 3;
+        for (let i = 0; i < 3; i++) {
+          const hot = i === strobe;
+          setBulb(i, hot ? cGold : cCyan, hot ? 0.72 : 0.28, hot ? 1.32 : 0.96);
+        }
+      } else {
+        // Attract / preview mode (state === undefined): smooth arcade showcase cycle
+        const cycle = timeSec % 4.0;
+        const pulse = 0.5 + 0.5 * Math.sin(timeSec * 14.0);
+        if (cycle < 1.0) {
+          setBulb(0, cRed, 0.55 + pulse * 0.2, 1.1);
+          setBulb(1, cOff, 0, 0.8);
+          setBulb(2, cOff, 0, 0.8);
+        } else if (cycle < 2.0) {
+          setBulb(0, cAmber, 0.55 + pulse * 0.2, 1.12);
+          setBulb(1, cAmber, 0.55 + pulse * 0.2, 1.12);
+          setBulb(2, cOff, 0, 0.8);
+        } else if (cycle < 2.9) {
+          tmpColor.lerpColors(cRedGoldA, cRedGoldB, 0.4 + pulse * 0.6);
+          setBulb(0, tmpColor, 0.68, 1.22);
+          setBulb(1, tmpColor, 0.68, 1.22);
+          setBulb(2, tmpColor, 0.68, 1.22);
+        } else {
+          tmpColor.lerpColors(cGreen, cGreenBright, pulse * 0.7);
+          setBulb(0, tmpColor, 0.78, 1.35);
+          setBulb(1, tmpColor, 0.78, 1.35);
+          setBulb(2, tmpColor, 0.78, 1.35);
+        }
+      }
+
+      // 2. Animate gantry tower accent trim bands with racing chase-light wave
+      const chaseTier = (timeSec * (isGoFlash ? 9.5 : 4.2)) % 3;
+      for (let b = 0; b < 3; b++) {
+        const d = Math.min(Math.abs(chaseTier - b), 3 - Math.abs(chaseTier - b));
+        const glow = Math.max(0, 1 - d * 1.1);
+        if (isGoFlash) {
+          tmpColor.lerpColors(cGreen, cGreenBright, glow);
+        } else {
+          tmpColor.lerpColors(cAccentDim, cAccentBase, 0.35 + glow * 0.65);
+          if (glow > 0.65) {
+            tmpColor.lerp(cAccentHot, (glow - 0.65) * 1.6);
+          }
+        }
+        bandMats[b].color.copy(tmpColor);
+      }
+
+      // 3. Flutter twin celebratory checkered flags smoothly in the wind (zero allocations!)
+      for (let f = 0; f < flagMeshes.length; f++) {
+        const fm = flagMeshes[f];
+        const posAttr = fm.geo.getAttribute('position') as THREE.BufferAttribute;
+        const arr = posAttr.array as Float32Array;
+        const base = fm.basePos;
+        for (let vi = 0; vi < posAttr.count; vi++) {
+          const i3 = vi * 3;
+          const bx = base[i3];
+          const by = base[i3 + 1];
+          const u = bx / 2.6; // 0 at flagpole, 1 at trailing edge
+          const wave = Math.sin(timeSec * 7.2 - u * 4.8 + fm.phase) * u * 0.34;
+          const lift = Math.cos(timeSec * 5.4 - u * 3.2 + fm.phase) * u * 0.12;
+          arr[i3] = bx - u * u * 0.08 * Math.abs(wave);
+          arr[i3 + 1] = by + lift;
+          arr[i3 + 2] = wave;
+        }
+        posAttr.needsUpdate = true;
+      }
+    },
+  };
 }
 
+interface SceneryController {
+  group: THREE.Group;
+  update: (timeSec: number) => void;
+}
+
+const CROWD_PALETTE = [
+  '#ff3b5c',
+  '#00e5ff',
+  '#ffe600',
+  '#38f56a',
+  '#ff5cf4',
+  '#ff9421',
+  '#ffffff',
+  '#9e6dff',
+] as const;
+
 /**
- * Populates instanced & grouped scenery props for all 16 SceneryKind types!
+ * Populates instanced & grouped animated scenery props for all 16 SceneryKind types!
+ * Zero per-frame allocations in update(), clean ResourceTracker disposal.
  */
 function buildSceneryProps(
   track: TrackDef,
   compiled: CompiledTrack,
-  tracker: ResourceTracker,
-  animatedObjects: THREE.Object3D[]
-): THREE.Group {
+  tracker: ResourceTracker
+): SceneryController {
   const group = new THREE.Group();
-  const byKind = new Map<SceneryKind, Array<{ anchor: SceneryAnchor; x: number; y: number; z: number; yaw: number; scale: number; sm: SplineSample }>>();
+  const byKind = new Map<
+    SceneryKind,
+    Array<{
+      anchor: SceneryAnchor;
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      scale: number;
+      sm: SplineSample;
+    }>
+  >();
 
   for (const sc of track.scenery) {
     const pos = splinePointWorldPos(compiled, sc.s, sc.lateralMult);
@@ -464,12 +793,17 @@ function buildSceneryProps(
 
   const dummy = new THREE.Object3D();
   const tmpColor = new THREE.Color();
+  const updaters: Array<(timeSec: number) => void> = [];
 
   const makeInstanced = (
     geo: THREE.BufferGeometry,
     mat: THREE.Material,
     items: Array<{ x: number; y: number; z: number; yaw: number; scale: number; anchor: SceneryAnchor }>,
-    setup: (item: { x: number; y: number; z: number; yaw: number; scale: number; anchor: SceneryAnchor }, idx: number, obj: THREE.Object3D) => void,
+    setup: (
+      item: { x: number; y: number; z: number; yaw: number; scale: number; anchor: SceneryAnchor },
+      idx: number,
+      obj: THREE.Object3D
+    ) => void,
     colorFn?: (item: { anchor: SceneryAnchor }, idx: number, out: THREE.Color) => void
   ): THREE.InstancedMesh => {
     const mesh = new THREE.InstancedMesh(geo, mat, items.length);
@@ -488,7 +822,7 @@ function buildSceneryProps(
     return mesh;
   };
 
-  // --- TREE ---
+  // --- TREE (gentle rhythmic wind sway on canopies!) ---
   const trees = byKind.get('tree');
   if (trees && trees.length > 0) {
     const trunkGeo = tracker.trackGeo(new THREE.CylinderGeometry(0.45, 0.65, 3.8, 6));
@@ -500,7 +834,7 @@ function buildSceneryProps(
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
     });
-    makeInstanced(
+    const crownMesh = makeInstanced(
       crownGeo,
       crownMat,
       trees,
@@ -511,9 +845,37 @@ function buildSceneryProps(
       },
       (it, i, c) => c.set(it.anchor.color ?? (i % 2 === 0 ? '#2fa84f' : '#248f3e'))
     );
+    const tData = new Float32Array(trees.length * 5);
+    for (let i = 0; i < trees.length; i++) {
+      const it = trees[i];
+      const o = i * 5;
+      tData[o] = it.x;
+      tData[o + 1] = it.y + 4.9 * it.scale;
+      tData[o + 2] = it.z;
+      tData[o + 3] = it.scale;
+      tData[o + 4] = i * 1.1;
+    }
+    updaters.push((timeSec: number) => {
+      for (let i = 0; i < trees.length; i++) {
+        const o = i * 5;
+        const bx = tData[o];
+        const by = tData[o + 1];
+        const bz = tData[o + 2];
+        const sc = tData[o + 3];
+        const ph = tData[o + 4];
+        const swayX = Math.sin(timeSec * 1.9 + ph) * 0.11;
+        const swayZ = Math.cos(timeSec * 1.5 + ph * 0.7) * 0.09;
+        dummy.position.set(bx + swayZ * 1.2 * sc, by, bz + swayX * 1.2 * sc);
+        dummy.rotation.set(swayX, ph, swayZ);
+        dummy.scale.set(sc, sc * 1.12, sc);
+        dummy.updateMatrix();
+        crownMesh.setMatrixAt(i, dummy.matrix);
+      }
+      crownMesh.instanceMatrix.needsUpdate = true;
+    });
   }
 
-  // --- PINE ---
+  // --- PINE (gentle alpine breeze sway on pine tiers!) ---
   const pines = byKind.get('pine');
   if (pines && pines.length > 0) {
     const trunkGeo = tracker.trackGeo(new THREE.CylinderGeometry(0.35, 0.55, 2.8, 6));
@@ -526,7 +888,7 @@ function buildSceneryProps(
       o.rotation.set(0, 0, 0);
       o.scale.setScalar(it.scale);
     });
-    makeInstanced(
+    const cone1Mesh = makeInstanced(
       cone1Geo,
       pineMat,
       pines,
@@ -537,7 +899,7 @@ function buildSceneryProps(
       },
       (it, _, c) => c.set(it.anchor.color ?? '#1e6e3f')
     );
-    makeInstanced(
+    const cone2Mesh = makeInstanced(
       cone2Geo,
       pineMat,
       pines,
@@ -548,31 +910,100 @@ function buildSceneryProps(
       },
       (it, _, c) => c.set(it.anchor.color ?? '#2c8a52')
     );
+    const pData = new Float32Array(pines.length * 5);
+    for (let i = 0; i < pines.length; i++) {
+      const it = pines[i];
+      const o = i * 5;
+      pData[o] = it.x;
+      pData[o + 1] = it.y;
+      pData[o + 2] = it.z;
+      pData[o + 3] = it.scale;
+      pData[o + 4] = it.yaw;
+    }
+    updaters.push((timeSec: number) => {
+      for (let i = 0; i < pines.length; i++) {
+        const o = i * 5;
+        const bx = pData[o];
+        const by = pData[o + 1];
+        const bz = pData[o + 2];
+        const sc = pData[o + 3];
+        const yaw = pData[o + 4];
+        const sway = Math.sin(timeSec * 1.7 + i * 0.9) * 0.065;
+        const sway2 = Math.cos(timeSec * 1.35 + i * 1.3) * 0.055;
+        dummy.position.set(bx + sway2 * 0.5 * sc, by + 4.2 * sc, bz + sway * 0.5 * sc);
+        dummy.rotation.set(sway, yaw, sway2);
+        dummy.scale.setScalar(sc);
+        dummy.updateMatrix();
+        cone1Mesh.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(bx + sway2 * 1.15 * sc, by + 6.9 * sc, bz + sway * 1.15 * sc);
+        dummy.rotation.set(sway * 1.45, yaw + 0.5, sway2 * 1.45);
+        dummy.scale.setScalar(sc);
+        dummy.updateMatrix();
+        cone2Mesh.setMatrixAt(i, dummy.matrix);
+      }
+      cone1Mesh.instanceMatrix.needsUpdate = true;
+      cone2Mesh.instanceMatrix.needsUpdate = true;
+    });
   }
 
-  // --- PALM ---
+  // --- PALM (rhythmic tropical breeze sway on all palm fronds!) ---
   const palms = byKind.get('palm');
   if (palms && palms.length > 0) {
     const trunkGeo = tracker.trackGeo(new THREE.CylinderGeometry(0.28, 0.52, 6.2, 6));
     const trunkMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#a87b4b' }));
-    const frondGeo = tracker.trackGeo(new THREE.BoxGeometry(0.8, 0.16, 4.6));
+    const frondGeo = tracker.trackGeo(new THREE.BoxGeometry(0.85, 0.16, 4.8));
     const frondMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#38c754' }));
     makeInstanced(trunkGeo, trunkMat, palms, (it, i, o) => {
       o.position.set(it.x, it.y + 3.0 * it.scale, it.z);
       o.rotation.set(0.14 * Math.sin(i), it.yaw, 0.14 * Math.cos(i));
       o.scale.setScalar(it.scale);
     });
-    for (let f = 0; f < 4; f++) {
-      const fAngle = (f / 4) * Math.PI;
-      makeInstanced(frondGeo, frondMat, palms, (it, i, o) => {
-        o.position.set(it.x, it.y + 6.0 * it.scale, it.z);
-        o.rotation.set(0.22, fAngle + i * 0.7, 0);
-        o.scale.setScalar(it.scale);
-      });
+    const frondTotal = palms.length * 4;
+    const frondMesh = new THREE.InstancedMesh(frondGeo, frondMat, frondTotal);
+    const palmData = new Float32Array(palms.length * 4);
+    for (let i = 0; i < palms.length; i++) {
+      const it = palms[i];
+      const o = i * 4;
+      palmData[o] = it.x;
+      palmData[o + 1] = it.y + 6.0 * it.scale;
+      palmData[o + 2] = it.z;
+      palmData[o + 3] = it.scale;
+      for (let f = 0; f < 4; f++) {
+        const fAngle = (f / 4) * Math.PI + i * 0.7;
+        dummy.position.set(it.x, it.y + 6.0 * it.scale, it.z);
+        dummy.rotation.set(0.22, fAngle, 0);
+        dummy.scale.setScalar(it.scale);
+        dummy.updateMatrix();
+        frondMesh.setMatrixAt(i * 4 + f, dummy.matrix);
+      }
     }
+    frondMesh.instanceMatrix.needsUpdate = true;
+    group.add(frondMesh);
+
+    updaters.push((timeSec: number) => {
+      for (let i = 0; i < palms.length; i++) {
+        const o = i * 4;
+        const bx = palmData[o];
+        const by = palmData[o + 1];
+        const bz = palmData[o + 2];
+        const sc = palmData[o + 3];
+        const wind = Math.sin(timeSec * 2.4 + i * 0.85) * 0.16;
+        const rustle = Math.cos(timeSec * 3.3 + i * 1.4) * 0.08;
+        for (let f = 0; f < 4; f++) {
+          const fAngle = (f / 4) * Math.PI + i * 0.7;
+          dummy.position.set(bx, by, bz);
+          dummy.rotation.set(0.22 + wind + (f & 1 ? rustle : -rustle), fAngle + rustle * 0.4, wind * 0.65);
+          dummy.scale.setScalar(sc);
+          dummy.updateMatrix();
+          frondMesh.setMatrixAt(i * 4 + f, dummy.matrix);
+        }
+      }
+      frondMesh.instanceMatrix.needsUpdate = true;
+    });
   }
 
-  // --- PILLAR ---
+  // --- PILLAR (luminous pulsing crown caps!) ---
   const pillars = byKind.get('pillar');
   if (pillars && pillars.length > 0) {
     const colGeo = tracker.trackGeo(new THREE.CylinderGeometry(1.0, 1.25, 11.5, 8));
@@ -594,6 +1025,13 @@ function buildSceneryProps(
       o.position.set(it.x, it.y + 11.4 * it.scale, it.z);
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
+    });
+    const capBase = new THREE.Color(track.theme.accentGlow);
+    const capDim = capBase.clone().multiplyScalar(0.58);
+    const capHot = capBase.clone().lerp(new THREE.Color('#ffffff'), 0.45);
+    updaters.push((timeSec: number) => {
+      const p = 0.5 + 0.5 * Math.sin(timeSec * 3.1);
+      capMat.color.lerpColors(capDim, capHot, p);
     });
   }
 
@@ -626,9 +1064,15 @@ function buildSceneryProps(
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
     });
+    const rBase = new THREE.Color(track.theme.accentGlow);
+    const rDim = rBase.clone().multiplyScalar(0.62);
+    const rBright = rBase.clone().lerp(new THREE.Color('#ffffff'), 0.35);
+    updaters.push((timeSec: number) => {
+      roofMat.color.lerpColors(rDim, rBright, 0.5 + 0.5 * Math.sin(timeSec * 2.5));
+    });
   }
 
-  // --- CRYSTAL ---
+  // --- CRYSTAL (rhythmic luminous emissive pulse + hovering spinning halo ring!) ---
   const crystals = byKind.get('crystal');
   if (crystals && crystals.length > 0) {
     const crysGeo = tracker.trackGeo(new THREE.OctahedronGeometry(2.1, 0));
@@ -650,6 +1094,57 @@ function buildSceneryProps(
       },
       (it, _, c) => c.set(it.anchor.color ?? track.theme.accentGlow)
     );
+
+    const haloGeo = tracker.trackGeo(new THREE.TorusGeometry(1.85, 0.11, 6, 16));
+    haloGeo.rotateX(Math.PI / 2);
+    const haloMat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: track.theme.accentGlow,
+        transparent: true,
+        opacity: 0.78,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    const haloMesh = makeInstanced(
+      haloGeo,
+      haloMat,
+      crystals,
+      (it, i, o) => {
+        o.position.set(it.x, it.y + 3.4 * it.scale, it.z);
+        o.rotation.set(0.24, i * 0.8, 0.14);
+        o.scale.setScalar(it.scale);
+      },
+      (it, _, c) => c.set(it.anchor.color ?? track.theme.accentGlow)
+    );
+    const cData = new Float32Array(crystals.length * 4);
+    for (let i = 0; i < crystals.length; i++) {
+      const it = crystals[i];
+      const o = i * 4;
+      cData[o] = it.x;
+      cData[o + 1] = it.y + 3.5 * it.scale;
+      cData[o + 2] = it.z;
+      cData[o + 3] = it.scale;
+    }
+    updaters.push((timeSec: number) => {
+      const pulse = 0.5 + 0.5 * Math.sin(timeSec * 3.4);
+      crysMat.emissiveIntensity = 0.36 + pulse * 0.52;
+      haloMat.opacity = 0.52 + pulse * 0.38;
+      for (let i = 0; i < crystals.length; i++) {
+        const o = i * 4;
+        const bx = cData[o];
+        const by = cData[o + 1];
+        const bz = cData[o + 2];
+        const sc = cData[o + 3];
+        const hover = Math.sin(timeSec * 2.6 + i * 1.1) * 0.55 * sc;
+        dummy.position.set(bx, by + hover, bz);
+        dummy.rotation.set(0.28 * Math.sin(timeSec * 1.5 + i), timeSec * 1.9 + i, 0.24 * Math.cos(timeSec * 1.3 + i));
+        dummy.scale.setScalar(sc * (0.94 + pulse * 0.14));
+        dummy.updateMatrix();
+        haloMesh.setMatrixAt(i, dummy.matrix);
+      }
+      haloMesh.instanceMatrix.needsUpdate = true;
+    });
   }
 
   // --- ROCK ---
@@ -670,13 +1165,23 @@ function buildSceneryProps(
     );
   }
 
-  // --- LAMP ---
+  // --- LAMP (luminous warm pulse + glowing additive halo!) ---
   const lamps = byKind.get('lamp');
   if (lamps && lamps.length > 0) {
     const poleGeo = tracker.trackGeo(new THREE.CylinderGeometry(0.16, 0.24, 7.0, 6));
     const poleMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#394054' }));
     const bulbGeo = tracker.trackGeo(new THREE.SphereGeometry(0.65, 8, 6));
     const bulbMat = tracker.trackMat(new THREE.MeshBasicMaterial({ color: '#fff3a1' }));
+    const glowGeo = tracker.trackGeo(new THREE.SphereGeometry(1.25, 8, 6));
+    const glowMat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: '#ffe57a',
+        transparent: true,
+        opacity: 0.28,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
     makeInstanced(poleGeo, poleMat, lamps, (it, _, o) => {
       o.position.set(it.x, it.y + 3.5 * it.scale, it.z);
       o.rotation.set(0, 0, 0);
@@ -686,6 +1191,18 @@ function buildSceneryProps(
       o.position.set(it.x, it.y + 7.2 * it.scale, it.z);
       o.rotation.set(0, 0, 0);
       o.scale.setScalar(it.scale);
+    });
+    makeInstanced(glowGeo, glowMat, lamps, (it, _, o) => {
+      o.position.set(it.x, it.y + 7.2 * it.scale, it.z);
+      o.rotation.set(0, 0, 0);
+      o.scale.setScalar(it.scale);
+    });
+    const lampWarm = new THREE.Color('#ffd966');
+    const lampBright = new THREE.Color('#ffffdf');
+    updaters.push((timeSec: number) => {
+      const p = 0.5 + 0.5 * Math.sin(timeSec * 3.8);
+      bulbMat.color.lerpColors(lampWarm, lampBright, p);
+      glowMat.opacity = 0.20 + p * 0.22;
     });
   }
 
@@ -707,19 +1224,21 @@ function buildSceneryProps(
     });
   }
 
-  // --- MUSHROOM ---
+  // --- MUSHROOM (playful rhythmic bounce & squash-stretch on giant caps!) ---
   const shrooms = byKind.get('mushroom');
   if (shrooms && shrooms.length > 0) {
     const stalkGeo = tracker.trackGeo(new THREE.CylinderGeometry(0.6, 0.85, 3.2, 7));
     const stalkMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#f5e8cc' }));
-    const capGeo = tracker.trackGeo(new THREE.SphereGeometry(2.5, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55));
+    const capGeo = tracker.trackGeo(
+      new THREE.SphereGeometry(2.5, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55)
+    );
     const capMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#ffffff' }));
     makeInstanced(stalkGeo, stalkMat, shrooms, (it, _, o) => {
       o.position.set(it.x, it.y + 1.6 * it.scale, it.z);
       o.rotation.set(0, 0, 0);
       o.scale.setScalar(it.scale);
     });
-    makeInstanced(
+    const capMesh = makeInstanced(
       capGeo,
       capMat,
       shrooms,
@@ -730,9 +1249,35 @@ function buildSceneryProps(
       },
       (it, i, c) => c.set(it.anchor.color ?? (i % 2 === 0 ? '#ff385c' : '#9c4dff'))
     );
+    const mData = new Float32Array(shrooms.length * 4);
+    for (let i = 0; i < shrooms.length; i++) {
+      const it = shrooms[i];
+      const o = i * 4;
+      mData[o] = it.x;
+      mData[o + 1] = it.y + 2.9 * it.scale;
+      mData[o + 2] = it.z;
+      mData[o + 3] = it.scale;
+    }
+    updaters.push((timeSec: number) => {
+      for (let i = 0; i < shrooms.length; i++) {
+        const o = i * 4;
+        const bx = mData[o];
+        const by = mData[o + 1];
+        const bz = mData[o + 2];
+        const sc = mData[o + 3];
+        const bounce = Math.sin(timeSec * 4.0 + i * 1.15);
+        const squash = bounce * 0.11;
+        dummy.position.set(bx, by + Math.max(0, bounce) * 0.34 * sc, bz);
+        dummy.rotation.set(0, 0, bounce * 0.05);
+        dummy.scale.set(sc * (1 - squash * 0.55), sc * (1 + squash), sc * (1 - squash * 0.55));
+        dummy.updateMatrix();
+        capMesh.setMatrixAt(i, dummy.matrix);
+      }
+      capMesh.instanceMatrix.needsUpdate = true;
+    });
   }
 
-  // --- GRANDSTAND (grounded concrete base + stepped spectator tiers + 4 roof columns + canopy!) ---
+  // --- GRANDSTAND (grounded concrete base + stepped tiers + columns + canopy + CHEERING STADIUM-WAVE CROWD!) ---
   const stands = byKind.get('grandstand');
   if (stands && stands.length > 0) {
     const baseGeo = tracker.trackGeo(new THREE.BoxGeometry(4.8, 3.6, 12.2));
@@ -758,12 +1303,20 @@ function buildSceneryProps(
       o.scale.setScalar(it.scale);
     });
     makeInstanced(tier1Geo, tier2Mat, stands, (it, _, o) => {
-      o.position.set(it.x + Math.cos(it.yaw) * 0.9 * it.scale, it.y + 4.4 * it.scale, it.z - Math.sin(it.yaw) * 0.9 * it.scale);
+      o.position.set(
+        it.x + Math.cos(it.yaw) * 0.9 * it.scale,
+        it.y + 4.4 * it.scale,
+        it.z - Math.sin(it.yaw) * 0.9 * it.scale
+      );
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
     });
     makeInstanced(tier1Geo, tier3Mat, stands, (it, _, o) => {
-      o.position.set(it.x - Math.cos(it.yaw) * 0.9 * it.scale, it.y + 4.4 * it.scale, it.z + Math.sin(it.yaw) * 0.9 * it.scale);
+      o.position.set(
+        it.x - Math.cos(it.yaw) * 0.9 * it.scale,
+        it.y + 4.4 * it.scale,
+        it.z + Math.sin(it.yaw) * 0.9 * it.scale
+      );
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
     });
@@ -790,6 +1343,79 @@ function buildSceneryProps(
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
     });
+
+    // Instanced cheering pixel spectator strips bouncing in an enthusiastic stadium wave!
+    const rowsPerStand = 3;
+    const colsPerRow = 6;
+    const perStand = rowsPerStand * colsPerRow;
+    const crowdTotal = stands.length * perStand;
+    const crowdGeo = tracker.trackGeo(new THREE.BoxGeometry(0.66, 0.78, 1.38));
+    const crowdMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#ffffff' }));
+    const crowdMesh = new THREE.InstancedMesh(crowdGeo, crowdMat, crowdTotal);
+    // Stride 6: x, baseY, z, yaw, scale, phase
+    const crowdData = new Float32Array(crowdTotal * 6);
+    const rowOffsets: Array<[number, number]> = [
+      [-0.9, 5.18],
+      [0.0, 4.72],
+      [0.9, 5.18],
+    ];
+    let cIdx = 0;
+    for (let si = 0; si < stands.length; si++) {
+      const it = stands[si];
+      const cosY = Math.cos(it.yaw);
+      const sinY = Math.sin(it.yaw);
+      for (let r = 0; r < rowsPerStand; r++) {
+        const [lx, ly] = rowOffsets[r];
+        for (let k = 0; k < colsPerRow; k++) {
+          const lz = -4.5 + k * 1.8;
+          const wx = it.x + (lx * cosY + lz * sinY) * it.scale;
+          const wy = it.y + ly * it.scale;
+          const wz = it.z + (-lx * sinY + lz * cosY) * it.scale;
+          const phase = si * 1.9 + k * 0.65 + r * 0.35;
+
+          const o = cIdx * 6;
+          crowdData[o] = wx;
+          crowdData[o + 1] = wy;
+          crowdData[o + 2] = wz;
+          crowdData[o + 3] = it.yaw;
+          crowdData[o + 4] = it.scale;
+          crowdData[o + 5] = phase;
+
+          dummy.position.set(wx, wy, wz);
+          dummy.rotation.set(0, it.yaw, 0);
+          dummy.scale.setScalar(it.scale);
+          dummy.updateMatrix();
+          crowdMesh.setMatrixAt(cIdx, dummy.matrix);
+
+          tmpColor.set(CROWD_PALETTE[(si * 5 + r * 3 + k) % CROWD_PALETTE.length]);
+          crowdMesh.setColorAt(cIdx, tmpColor);
+          cIdx++;
+        }
+      }
+    }
+    crowdMesh.instanceMatrix.needsUpdate = true;
+    if (crowdMesh.instanceColor) crowdMesh.instanceColor.needsUpdate = true;
+    group.add(crowdMesh);
+
+    updaters.push((timeSec: number) => {
+      for (let i = 0; i < crowdTotal; i++) {
+        const o = i * 6;
+        const wx = crowdData[o];
+        const wy = crowdData[o + 1];
+        const wz = crowdData[o + 2];
+        const yaw = crowdData[o + 3];
+        const sc = crowdData[o + 4];
+        const ph = crowdData[o + 5];
+        const wave = Math.max(0, Math.sin(timeSec * 8.0 + ph));
+        const hop = wave * wave * 0.46 * sc;
+        dummy.position.set(wx, wy + hop, wz);
+        dummy.rotation.set(0, yaw, (wave - 0.3) * 0.12);
+        dummy.scale.set(sc, sc * (1.0 + wave * 0.16), sc);
+        dummy.updateMatrix();
+        crowdMesh.setMatrixAt(i, dummy.matrix);
+      }
+      crowdMesh.instanceMatrix.needsUpdate = true;
+    });
   }
 
   // --- BANNER ---
@@ -812,13 +1438,25 @@ function buildSceneryProps(
     });
   }
 
-  // --- VOLCANO ---
+  // --- VOLCANO (pulsing incandescent lava rim glow + rising glowing lava ember motes!) ---
   const volcanos = byKind.get('volcano');
   if (volcanos && volcanos.length > 0) {
     const coneGeo = tracker.trackGeo(new THREE.CylinderGeometry(3.8, 14.0, 22.0, 9));
     const coneMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#3b2429' }));
-    const lavaGeo = tracker.trackGeo(new THREE.CylinderGeometry(3.5, 2.0, 1.0, 9));
+    const lavaGeo = tracker.trackGeo(new THREE.CylinderGeometry(3.6, 2.1, 1.1, 9));
     const lavaMat = tracker.trackMat(new THREE.MeshBasicMaterial({ color: '#ff521b' }));
+    const rimGlowGeo = tracker.trackGeo(new THREE.TorusGeometry(3.75, 0.42, 6, 14));
+    rimGlowGeo.rotateX(Math.PI / 2);
+    const rimGlowMat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: '#ff9a24',
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+
     makeInstanced(coneGeo, coneMat, volcanos, (it, _, o) => {
       o.position.set(it.x, it.y + 9.0 * it.scale, it.z);
       o.rotation.set(0, it.yaw, 0);
@@ -829,9 +1467,83 @@ function buildSceneryProps(
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
     });
+    makeInstanced(rimGlowGeo, rimGlowMat, volcanos, (it, _, o) => {
+      o.position.set(it.x, it.y + 20.3 * it.scale, it.z);
+      o.rotation.set(0, it.yaw, 0);
+      o.scale.setScalar(it.scale);
+    });
+
+    // Instanced rising glowing lava ember motes spiraling up above each volcano crater!
+    const embersPerVolcano = Math.max(6, Math.min(14, Math.floor(168 / volcanos.length)));
+    const emberTotal = volcanos.length * embersPerVolcano;
+    const emberGeo = tracker.trackGeo(new THREE.OctahedronGeometry(0.55, 0));
+    const emberMat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: '#ffffff',
+        transparent: true,
+        opacity: 0.92,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    const emberMesh = new THREE.InstancedMesh(emberGeo, emberMat, emberTotal);
+    // Stride 7: cx, cy, cz, scale, phase, angleOff, speed
+    const emberData = new Float32Array(emberTotal * 7);
+    const emberCols = ['#ff3d0a', '#ff7b1c', '#ffd034', '#fff299'] as const;
+    let eIdx = 0;
+    for (let vi = 0; vi < volcanos.length; vi++) {
+      const it = volcanos[vi];
+      for (let k = 0; k < embersPerVolcano; k++) {
+        const o = eIdx * 7;
+        emberData[o] = it.x;
+        emberData[o + 1] = it.y + 20.1 * it.scale;
+        emberData[o + 2] = it.z;
+        emberData[o + 3] = it.scale;
+        emberData[o + 4] = (k / embersPerVolcano + vi * 0.27) % 1;
+        emberData[o + 5] = k * 2.39996 + vi * 1.1; // golden angle spread
+        emberData[o + 6] = 0.28 + ((k * 31 + vi * 7) % 10) * 0.025;
+        tmpColor.set(emberCols[(k + vi) % emberCols.length]);
+        emberMesh.setColorAt(eIdx, tmpColor);
+        eIdx++;
+      }
+    }
+    if (emberMesh.instanceColor) emberMesh.instanceColor.needsUpdate = true;
+    group.add(emberMesh);
+
+    const lavaLow = new THREE.Color('#ff340a');
+    const lavaHigh = new THREE.Color('#ffcc33');
+    updaters.push((timeSec: number) => {
+      const heat = 0.5 + 0.5 * Math.sin(timeSec * 4.2);
+      lavaMat.color.lerpColors(lavaLow, lavaHigh, heat * 0.72);
+      rimGlowMat.opacity = 0.45 + heat * 0.45;
+      for (let i = 0; i < emberTotal; i++) {
+        const o = i * 7;
+        const cx = emberData[o];
+        const cy = emberData[o + 1];
+        const cz = emberData[o + 2];
+        const sc = emberData[o + 3];
+        const ph = emberData[o + 4];
+        const ang0 = emberData[o + 5];
+        const spd = emberData[o + 6];
+        const life = ((timeSec * spd + ph) % 1 + 1) % 1;
+        const spread = (1.2 + life * 4.4) * sc;
+        const ang = ang0 + timeSec * 1.25 + life * 2.4;
+        const sizeEnv = Math.sin(life * Math.PI) * (1.2 - life * 0.55) * sc;
+        dummy.position.set(
+          cx + Math.cos(ang) * spread,
+          cy + life * 17.5 * sc,
+          cz + Math.sin(ang) * spread
+        );
+        dummy.rotation.set(timeSec * 3.0 + i, timeSec * 2.2 + ang0, 0);
+        dummy.scale.setScalar(Math.max(0.01, sizeEnv));
+        dummy.updateMatrix();
+        emberMesh.setMatrixAt(i, dummy.matrix);
+      }
+      emberMesh.instanceMatrix.needsUpdate = true;
+    });
   }
 
-  // --- ARCH & RING GATE (spanning track!) ---
+  // --- ARCH (pulsing neon accents spanning the track!) ---
   const arches = byKind.get('arch');
   if (arches && arches.length > 0) {
     const archMat = tracker.trackMat(
@@ -841,6 +1553,9 @@ function buildSceneryProps(
         emissiveIntensity: 0.35,
       })
     );
+    const archNeonMat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({ color: track.theme.accentGlow })
+    );
     for (const it of arches) {
       const span = Math.max(12, it.sm.halfWidth * 2.25);
       const torusGeo = tracker.trackGeo(new THREE.TorusGeometry(span * 0.5, 0.72, 6, 18, Math.PI));
@@ -848,45 +1563,216 @@ function buildSceneryProps(
       archMesh.position.set(it.sm.x, it.sm.y - 0.2, it.sm.z);
       setBasisFromSample(archMesh, it.sm);
       group.add(archMesh);
+
+      const trimGeo = tracker.trackGeo(new THREE.TorusGeometry(span * 0.5 - 0.72, 0.18, 6, 18, Math.PI));
+      const trimMesh = new THREE.Mesh(trimGeo, archNeonMat);
+      trimMesh.position.set(it.sm.x, it.sm.y - 0.2, it.sm.z);
+      setBasisFromSample(trimMesh, it.sm);
+      group.add(trimMesh);
     }
+    const archBase = new THREE.Color(track.theme.accentGlow);
+    const archDim = archBase.clone().multiplyScalar(0.55);
+    const archBright = archBase.clone().lerp(new THREE.Color('#ffffff'), 0.45);
+    updaters.push((timeSec: number) => {
+      const p = 0.5 + 0.5 * Math.sin(timeSec * 3.4);
+      archMat.emissiveIntensity = 0.28 + p * 0.48;
+      archNeonMat.color.lerpColors(archDim, archBright, p);
+    });
   }
 
+  // --- RING GATE (spinning energy ring inside hoop + pulsing neon accents!) ---
   const ringGates = byKind.get('ringGate');
   if (ringGates && ringGates.length > 0) {
-    const rgGeo = tracker.trackGeo(new THREE.TorusGeometry(9.5, 0.65, 8, 20));
-    const rgMat = tracker.trackMat(
-      new THREE.MeshBasicMaterial({ color: track.theme.accentGlow })
+    const rgGeo = tracker.trackGeo(new THREE.TorusGeometry(9.5, 0.65, 8, 22));
+    const rgMat = tracker.trackMat(new THREE.MeshBasicMaterial({ color: track.theme.accentGlow }));
+    const innerGeo = tracker.trackGeo(new THREE.TorusGeometry(7.7, 0.26, 6, 20));
+    const nodeGeo = tracker.trackGeo(new THREE.OctahedronGeometry(0.75, 0));
+    const innerMat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: '#ffffff',
+        transparent: true,
+        opacity: 0.88,
+      })
     );
-    for (const it of ringGates) {
-      const hoop = new THREE.Mesh(rgGeo, rgMat);
-      hoop.position.set(it.sm.x, it.sm.y + 6.5 * it.scale, it.sm.z);
-      setBasisFromSample(hoop, it.sm);
-      group.add(hoop);
-      animatedObjects.push(hoop);
+    const gateItems: Array<{ holder: THREE.Group; spinner: THREE.Group; baseY: number; phase: number }> = [];
+    for (let i = 0; i < ringGates.length; i++) {
+      const it = ringGates[i];
+      const holder = new THREE.Group();
+      const baseY = it.sm.y + 6.5 * it.scale;
+      holder.position.set(it.sm.x, baseY, it.sm.z);
+      setBasisFromSample(holder, it.sm);
+
+      holder.add(new THREE.Mesh(rgGeo, rgMat));
+
+      const spinner = new THREE.Group();
+      spinner.add(new THREE.Mesh(innerGeo, innerMat));
+      for (let k = 0; k < 4; k++) {
+        const ang = (k * Math.PI) / 2;
+        const node = new THREE.Mesh(nodeGeo, rgMat);
+        node.position.set(Math.cos(ang) * 7.7, Math.sin(ang) * 7.7, 0);
+        spinner.add(node);
+      }
+      holder.add(spinner);
+
+      group.add(holder);
+      gateItems.push({ holder, spinner, baseY, phase: i * 1.1 });
     }
+    const rgBase = new THREE.Color(track.theme.accentGlow);
+    const rgBright = rgBase.clone().lerp(new THREE.Color('#ffffff'), 0.5);
+    const rgInnerA = new THREE.Color('#7cf6ff');
+    const rgInnerB = new THREE.Color('#ffe866');
+    updaters.push((timeSec: number) => {
+      const p = 0.5 + 0.5 * Math.sin(timeSec * 4.2);
+      rgMat.color.lerpColors(rgBase, rgBright, p * 0.7);
+      innerMat.color.lerpColors(rgInnerA, rgInnerB, 0.5 + 0.5 * Math.sin(timeSec * 3.0));
+      for (let i = 0; i < gateItems.length; i++) {
+        const g = gateItems[i];
+        g.holder.position.y = g.baseY + Math.sin(timeSec * 1.8 + g.phase) * 0.42;
+        g.spinner.rotation.z = timeSec * 2.4 + g.phase;
+      }
+    });
   }
 
-  // --- SHIP (floating retro airship / starfighter) ---
+  // --- SHIP (smooth banking patrol sway + glowing pulsing engine thruster cones!) ---
   const ships = byKind.get('ship');
   if (ships && ships.length > 0) {
     const hullGeo = tracker.trackGeo(new THREE.ConeGeometry(2.6, 11.0, 6));
     hullGeo.rotateX(Math.PI / 2);
     const wingGeo = tracker.trackGeo(new THREE.BoxGeometry(9.5, 0.45, 2.8));
+    const thrusterGeo = tracker.trackGeo(new THREE.ConeGeometry(0.82, 3.6, 8));
+    thrusterGeo.rotateX(-Math.PI / 2); // apex points rearward (-Z)
+    thrusterGeo.translate(0, 0, -1.8); // pivot at engine nozzle!
     const hullMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#d8e2f2' }));
     const wingMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: track.theme.curbA }));
-    for (const it of ships) {
+    const thrusterMat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: '#3cf2ff',
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    const shipItems: Array<{
+      group: THREE.Group;
+      thrusterL: THREE.Mesh;
+      thrusterR: THREE.Mesh;
+      baseX: number;
+      baseY: number;
+      baseZ: number;
+      baseYaw: number;
+      scale: number;
+      phase: number;
+    }> = [];
+    for (let i = 0; i < ships.length; i++) {
+      const it = ships[i];
       const shipGroup = new THREE.Group();
-      shipGroup.position.set(it.x, it.y + 11.0 * it.scale, it.z);
+      const baseY = it.y + 11.0 * it.scale;
+      shipGroup.position.set(it.x, baseY, it.z);
       shipGroup.rotation.y = it.yaw;
       shipGroup.scale.setScalar(it.scale);
       shipGroup.add(new THREE.Mesh(hullGeo, hullMat));
       shipGroup.add(new THREE.Mesh(wingGeo, wingMat));
+
+      const thrusterL = new THREE.Mesh(thrusterGeo, thrusterMat);
+      thrusterL.position.set(-1.15, 0, -5.2);
+      shipGroup.add(thrusterL);
+
+      const thrusterR = new THREE.Mesh(thrusterGeo, thrusterMat);
+      thrusterR.position.set(1.15, 0, -5.2);
+      shipGroup.add(thrusterR);
+
       group.add(shipGroup);
-      animatedObjects.push(shipGroup);
+      shipItems.push({
+        group: shipGroup,
+        thrusterL,
+        thrusterR,
+        baseX: it.x,
+        baseY,
+        baseZ: it.z,
+        baseYaw: it.yaw,
+        scale: it.scale,
+        phase: i * 1.45,
+      });
     }
+    const thrustCyan = new THREE.Color('#2ef2ff');
+    const thrustHot = new THREE.Color('#fff199');
+    updaters.push((timeSec: number) => {
+      const flicker = 0.5 + 0.5 * Math.sin(timeSec * 22.0);
+      thrusterMat.color.lerpColors(thrustCyan, thrustHot, flicker * 0.55);
+      thrusterMat.opacity = 0.68 + flicker * 0.28;
+      for (let i = 0; i < shipItems.length; i++) {
+        const sh = shipItems[i];
+        const patrol = Math.sin(timeSec * 1.15 + sh.phase);
+        const bob = Math.sin(timeSec * 1.85 + sh.phase * 1.3);
+        const rightX = Math.cos(sh.baseYaw);
+        const rightZ = -Math.sin(sh.baseYaw);
+        sh.group.position.set(
+          sh.baseX + rightX * patrol * 2.2 * sh.scale,
+          sh.baseY + bob * 1.15 * sh.scale,
+          sh.baseZ + rightZ * patrol * 2.2 * sh.scale
+        );
+        sh.group.rotation.set(
+          Math.cos(timeSec * 1.85 + sh.phase * 1.3) * 0.08,
+          sh.baseYaw + Math.cos(timeSec * 1.15 + sh.phase) * 0.14,
+          -Math.cos(timeSec * 1.15 + sh.phase) * 0.26
+        );
+        const tLen = 0.85 + 0.45 * (0.5 + 0.5 * Math.sin(timeSec * 24.0 + i * 1.7));
+        sh.thrusterL.scale.set(1, 1, tLen);
+        sh.thrusterR.scale.set(1, 1, tLen);
+      }
+    });
   }
 
-  return group;
+  return {
+    group,
+    update(timeSec: number): void {
+      for (let i = 0; i < updaters.length; i++) {
+        updaters[i](timeSec);
+      }
+    },
+  };
+}
+
+/**
+ * Helper to create a Boost Pad assembly with glowing neon side guide rails
+ * so boost strips pop unmistakably ahead of the player.
+ */
+function createBoostPadMesh(
+  padGeo: THREE.BufferGeometry,
+  padMat: THREE.Material,
+  railGeo: THREE.BufferGeometry,
+  railMat: THREE.Material,
+  halfPadW: number
+): THREE.Group {
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(padGeo, padMat));
+  const leftRail = new THREE.Mesh(railGeo, railMat);
+  leftRail.position.set(-halfPadW, 0.07, 0);
+  g.add(leftRail);
+  const rightRail = new THREE.Mesh(railGeo, railMat);
+  rightRail.position.set(halfPadW, 0.07, 0);
+  g.add(rightRail);
+  return g;
+}
+
+/**
+ * Helper to create a Jump Ramp assembly with a glowing neon launch lip & side rails.
+ */
+function createRampMesh(
+  rampGeo: THREE.BufferGeometry,
+  rampMat: THREE.Material,
+  lipGeo: THREE.BufferGeometry,
+  lipMat: THREE.Material,
+  rampHeight: number,
+  rampLength: number
+): THREE.Group {
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(rampGeo, rampMat));
+  const lip = new THREE.Mesh(lipGeo, lipMat);
+  lip.position.set(0, rampHeight + 0.05, rampLength * 0.5 - 0.08);
+  g.add(lip);
+  return g;
 }
 
 /**
@@ -903,8 +1789,31 @@ export function buildTrackScene(
   const theme = track.theme;
 
   let minY = Infinity;
+  let waterOffroadCount = 0;
+  let lavaOffroadCount = 0;
+  let hasWaterRoad = false;
+  let hasLavaRoad = false;
+  let hasConveyorRoad = false;
+  let conveyorDirSum = 0;
+
   for (let i = 0; i < samples.length; i++) {
-    if (samples[i].y < minY) minY = samples[i].y;
+    const sm = samples[i];
+    if (sm.y < minY) minY = sm.y;
+    if (sm.offroadSurface === GroundType.Water || sm.offroadSurface === GroundType.ShallowWater) {
+      waterOffroadCount++;
+    } else if (sm.offroadSurface === GroundType.Lava) {
+      lavaOffroadCount++;
+    }
+    if (sm.surface === GroundType.Water || sm.surface === GroundType.ShallowWater) {
+      hasWaterRoad = true;
+    }
+    if (sm.surface === GroundType.Lava) {
+      hasLavaRoad = true;
+    }
+    if (sm.surface === GroundType.Conveyor) {
+      hasConveyorRoad = true;
+      conveyorDirSum += sm.conveyorDir || 1;
+    }
   }
   if (!Number.isFinite(minY)) minY = 0;
 
@@ -1097,10 +2006,11 @@ export function buildTrackScene(
     }
   }
 
-  // 6. Start / Finish Gantry Arch
-  root.add(buildStartGantry(track, compiled, tracker));
+  // 6. Start / Finish Gantry Arch (live interactive countdown lights + chase bands + fluttering flags!)
+  const gantry = buildStartGantry(track, compiled, tracker);
+  root.add(gantry.group);
 
-  // 7. Animated Boost Pads (from both spline flags and track features)
+  // 7. Animated Boost Pads & Jump Ramps (with glowing neon edge guides & launch lips!)
   const boostTex = tracker.trackTex(createBoostPadTexture(track.era));
   const boostMat = tracker.trackMat(
     new THREE.MeshBasicMaterial({
@@ -1113,8 +2023,11 @@ export function buildTrackScene(
   const boostPadGeo = tracker.trackGeo(new THREE.PlaneGeometry(4.4, 7.6));
   boostPadGeo.rotateX(-Math.PI / 2);
   boostPadGeo.rotateY(Math.PI); // Align chevron tip (uv.y=1) with track forward (+Z)
+  const boostRailGeo = tracker.trackGeo(new THREE.BoxGeometry(0.22, 0.14, 7.7));
+  const boostRailMat = tracker.trackMat(
+    new THREE.MeshBasicMaterial({ color: '#00f5ff' })
+  );
 
-  // Spline-flagged boost zones (place cleanly spaced pads along contiguous runs)
   let boostCooldown = 0;
   for (let i = 0; i < samples.length; i++) {
     if (boostCooldown > 0) {
@@ -1123,7 +2036,7 @@ export function buildTrackScene(
     }
     const sm = samples[i];
     if (sm.isBoostPad) {
-      const pad = new THREE.Mesh(boostPadGeo, boostMat);
+      const pad = createBoostPadMesh(boostPadGeo, boostMat, boostRailGeo, boostRailMat, 2.24);
       pad.position.set(sm.x + sm.nx * 0.06, sm.y + sm.ny * 0.06, sm.z + sm.nz * 0.06);
       setBasisFromSample(pad, sm);
       root.add(pad);
@@ -1131,10 +2044,13 @@ export function buildTrackScene(
     }
   }
 
-  // Feature boost pads & jump ramps
   const rampTex = tracker.trackTex(createRampTexture(theme));
   const rampMat = tracker.trackMat(new THREE.MeshLambertMaterial({ map: rampTex }));
   const rampGeo = tracker.trackGeo(createWedgeRampGeometry(5.2, 1.35, 7.2));
+  const rampLipGeo = tracker.trackGeo(new THREE.BoxGeometry(5.32, 0.16, 0.24));
+  const rampLipMat = tracker.trackMat(
+    new THREE.MeshBasicMaterial({ color: '#ffd93d' })
+  );
 
   let rampCooldown = 0;
   for (let i = 0; i < samples.length; i++) {
@@ -1144,7 +2060,7 @@ export function buildTrackScene(
     }
     const sm = samples[i];
     if (sm.isJumpRamp) {
-      const ramp = new THREE.Mesh(rampGeo, rampMat);
+      const ramp = createRampMesh(rampGeo, rampMat, rampLipGeo, rampLipMat, 1.35, 7.2);
       ramp.position.set(sm.x, sm.y + 0.02, sm.z);
       setBasisFromSample(ramp, sm);
       root.add(ramp);
@@ -1155,20 +2071,140 @@ export function buildTrackScene(
   for (const feat of track.features) {
     if (feat.kind === 'boostPad') {
       const pos = splinePointWorldPos(compiled, feat.s, feat.lateralNorm);
-      const pad = new THREE.Mesh(boostPadGeo, boostMat);
-      pad.position.set(pos.x + pos.sample.nx * 0.065, pos.y + pos.sample.ny * 0.065, pos.z + pos.sample.nz * 0.065);
+      const pad = createBoostPadMesh(boostPadGeo, boostMat, boostRailGeo, boostRailMat, 2.24);
+      pad.position.set(
+        pos.x + pos.sample.nx * 0.065,
+        pos.y + pos.sample.ny * 0.065,
+        pos.z + pos.sample.nz * 0.065
+      );
       setBasisFromSample(pad, pos.sample);
       root.add(pad);
     } else if (feat.kind === 'ramp') {
       const pos = splinePointWorldPos(compiled, feat.s, feat.lateralNorm);
-      const ramp = new THREE.Mesh(rampGeo, rampMat);
+      const ramp = createRampMesh(rampGeo, rampMat, rampLipGeo, rampLipMat, 1.35, 7.2);
       ramp.position.set(pos.x, pos.y + 0.02, pos.z);
       setBasisFromSample(ramp, pos.sample);
       root.add(ramp);
     }
   }
 
-  // 8. Prism Color-Switching Road Strips (animated by state.colorSwitchPhase!)
+  // 8. Animated Surface Ribbons (Water / Lava / Conveyor shimmer + Prism Color-Switch strips!)
+  let waterOverlayTex: THREE.CanvasTexture | null = null;
+  if (hasWaterRoad) {
+    waterOverlayTex = tracker.trackTex(createSurfaceOverlayTexture('water'));
+    const waterMat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({
+        map: waterOverlayTex,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      })
+    );
+    const waterGeo = tracker.trackGeo(
+      buildClosedRibbonGeometry(
+        samples,
+        (sm, _, out) =>
+          out.set(
+            sm.x - sm.rx * (sm.halfWidth * 0.96) + sm.nx * 0.04,
+            sm.y - sm.ry * (sm.halfWidth * 0.96) + sm.ny * 0.04,
+            sm.z - sm.rz * (sm.halfWidth * 0.96) + sm.nz * 0.04
+          ),
+        (sm, _, out) =>
+          out.set(
+            sm.x + sm.rx * (sm.halfWidth * 0.96) + sm.nx * 0.04,
+            sm.y + sm.ry * (sm.halfWidth * 0.96) + sm.ny * 0.04,
+            sm.z + sm.rz * (sm.halfWidth * 0.96) + sm.nz * 0.04
+          ),
+        8.0,
+        undefined,
+        (sm) => sm.surface !== GroundType.Water && sm.surface !== GroundType.ShallowWater
+      )
+    );
+    root.add(new THREE.Mesh(waterGeo, waterMat));
+  }
+
+  let lavaOverlayTex: THREE.CanvasTexture | null = null;
+  let lavaOverlayMat: THREE.MeshBasicMaterial | null = null;
+  if (hasLavaRoad) {
+    lavaOverlayTex = tracker.trackTex(createSurfaceOverlayTexture('lava'));
+    lavaOverlayMat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({
+        map: lavaOverlayTex,
+        transparent: true,
+        opacity: 0.78,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      })
+    );
+    const lavaGeo = tracker.trackGeo(
+      buildClosedRibbonGeometry(
+        samples,
+        (sm, _, out) =>
+          out.set(
+            sm.x - sm.rx * (sm.halfWidth * 0.96) + sm.nx * 0.04,
+            sm.y - sm.ry * (sm.halfWidth * 0.96) + sm.ny * 0.04,
+            sm.z - sm.rz * (sm.halfWidth * 0.96) + sm.nz * 0.04
+          ),
+        (sm, _, out) =>
+          out.set(
+            sm.x + sm.rx * (sm.halfWidth * 0.96) + sm.nx * 0.04,
+            sm.y + sm.ry * (sm.halfWidth * 0.96) + sm.ny * 0.04,
+            sm.z + sm.rz * (sm.halfWidth * 0.96) + sm.nz * 0.04
+          ),
+        8.0,
+        undefined,
+        (sm) => sm.surface !== GroundType.Lava
+      )
+    );
+    root.add(new THREE.Mesh(lavaGeo, lavaOverlayMat));
+  }
+
+  let conveyorOverlayTex: THREE.CanvasTexture | null = null;
+  const conveyorSign = conveyorDirSum >= 0 ? -1 : 1;
+  if (hasConveyorRoad) {
+    conveyorOverlayTex = tracker.trackTex(createSurfaceOverlayTexture('conveyor'));
+    const convMat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({
+        map: conveyorOverlayTex,
+        transparent: true,
+        opacity: 0.78,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      })
+    );
+    const convGeo = tracker.trackGeo(
+      buildClosedRibbonGeometry(
+        samples,
+        (sm, _, out) =>
+          out.set(
+            sm.x - sm.rx * (sm.halfWidth * 0.90) + sm.nx * 0.045,
+            sm.y - sm.ry * (sm.halfWidth * 0.90) + sm.ny * 0.045,
+            sm.z - sm.rz * (sm.halfWidth * 0.90) + sm.nz * 0.045
+          ),
+        (sm, _, out) =>
+          out.set(
+            sm.x + sm.rx * (sm.halfWidth * 0.90) + sm.nx * 0.045,
+            sm.y + sm.ry * (sm.halfWidth * 0.90) + sm.ny * 0.045,
+            sm.z + sm.rz * (sm.halfWidth * 0.90) + sm.nz * 0.045
+          ),
+        6.5,
+        undefined,
+        (sm) => sm.surface !== GroundType.Conveyor
+      )
+    );
+    root.add(new THREE.Mesh(convGeo, convMat));
+  }
+
+  const isWaterHeavyOffroad = waterOffroadCount > samples.length * 0.30;
+  const isLavaHeavyOffroad = lavaOffroadCount > samples.length * 0.30;
+
   let colorSwitchTex: THREE.CanvasTexture | null = null;
   let colorSwitchMat: THREE.MeshBasicMaterial | null = null;
   if (samples.some((s) => s.isColorSwitch)) {
@@ -1206,31 +2242,65 @@ export function buildTrackScene(
     root.add(new THREE.Mesh(prismGeo, colorSwitchMat));
   }
 
-  // 9. Scenery Props
-  const animatedObjects: THREE.Object3D[] = [];
-  root.add(buildSceneryProps(track, compiled, tracker, animatedObjects));
+  // 9. Living Animated Scenery Props
+  const sceneryCtrl = buildSceneryProps(track, compiled, tracker);
+  root.add(sceneryCtrl.group);
 
+  // Pre-allocated scratch colors for zero per-frame heap allocations!
   const prismTint = new THREE.Color();
+  const railCyan = new THREE.Color('#00f5ff');
+  const railLime = new THREE.Color('#6eff7a');
+  const rampGold = new THREE.Color('#ffaa00');
+  const rampHot = new THREE.Color('#fff59d');
 
   return {
     root,
-    update(timeSec: number, colorSwitchPhase: number): void {
-      // Animate forward-scrolling boost pad chevrons
-      boostTex.offset.y = -(timeSec * 2.2) % 1;
+    update(timeSec: number, colorSwitchPhase: number, state?: SimState): void {
+      // Live Start/Finish gantry lights, chase bands & fluttering flags
+      gantry.update(timeSec, state);
 
-      // Animate prism color-switching strips via state.colorSwitchPhase
+      // Punchy high-contrast fast forward-scrolling boost pad chevrons + glowing rails
+      boostTex.offset.y = -(timeSec * 3.6) % 1;
+      const guidePulse = 0.5 + 0.5 * Math.sin(timeSec * 7.5);
+      boostRailMat.color.lerpColors(railCyan, railLime, guidePulse);
+      rampLipMat.color.lerpColors(rampGold, rampHot, 0.5 + 0.5 * Math.sin(timeSec * 6.0));
+
+      // Animated Water / Lava / Conveyor road & offroad surfaces
+      if (waterOverlayTex) {
+        waterOverlayTex.offset.x = Math.sin(timeSec * 1.3) * 0.14;
+        waterOverlayTex.offset.y = (timeSec * 0.28) % 1;
+      }
+      if (lavaOverlayTex && lavaOverlayMat) {
+        lavaOverlayTex.offset.x = Math.sin(timeSec * 0.8) * 0.08;
+        lavaOverlayTex.offset.y = (timeSec * 0.14) % 1;
+        lavaOverlayMat.opacity = 0.62 + 0.24 * (0.5 + 0.5 * Math.sin(timeSec * 4.0));
+      }
+      if (conveyorOverlayTex) {
+        conveyorOverlayTex.offset.y = (conveyorSign * timeSec * 1.9) % 1;
+      }
+      if (isWaterHeavyOffroad) {
+        offroadTex.offset.x = Math.sin(timeSec * 0.9) * 0.06;
+        offroadTex.offset.y = (timeSec * 0.12) % 1;
+        groundTex.offset.x = Math.sin(timeSec * 0.7) * 0.05;
+        groundTex.offset.y = (timeSec * 0.10) % 1;
+      } else if (isLavaHeavyOffroad) {
+        offroadTex.offset.x = Math.sin(timeSec * 0.55) * 0.04;
+        offroadTex.offset.y = (timeSec * 0.06) % 1;
+        groundTex.offset.y = (timeSec * 0.04) % 1;
+      }
+
+      // Animate prism color-switching strips via state.colorSwitchPhase + pulse wave
       if (colorSwitchTex && colorSwitchMat) {
-        colorSwitchTex.offset.y = (colorSwitchPhase * 0.35 + timeSec * 0.4) % 1;
-        const hue = ((colorSwitchPhase * 0.16) % 1 + 1) % 1;
-        prismTint.setHSL(hue, 0.85, 0.65);
+        colorSwitchTex.offset.y = (colorSwitchPhase * 0.42 + timeSec * 0.65) % 1;
+        const hue = (((colorSwitchPhase * 0.18 + timeSec * 0.06) % 1) + 1) % 1;
+        const light = 0.62 + 0.12 * Math.sin(timeSec * 5.2 + colorSwitchPhase * 2.0);
+        prismTint.setHSL(hue, 0.90, light);
         colorSwitchMat.color.copy(prismTint);
+        colorSwitchMat.opacity = 0.84 + 0.14 * (0.5 + 0.5 * Math.sin(timeSec * 6.0));
       }
 
-      // Subtle motion for floating ships & decorative hoops
-      for (let i = 0; i < animatedObjects.length; i++) {
-        const obj = animatedObjects[i];
-        obj.position.y += Math.sin(timeSec * 1.8 + i) * 0.008;
-      }
+      // Animate all living scenery props
+      sceneryCtrl.update(timeSec);
     },
     dispose(): void {
       tracker.disposeAll();
@@ -1267,13 +2337,28 @@ export function buildArenaScene(arena: ArenaDef): SceneGeometryHandle {
   skirt.position.y = -0.35;
   root.add(skirt);
 
-  // Center glowing arena ring
+  // Center glowing holographic arena ring + breathing outer pulse halo!
   const centerRingGeo = tracker.trackGeo(new THREE.RingGeometry(hs * 0.14, hs * 0.18, 24));
   centerRingGeo.rotateX(-Math.PI / 2);
   const accentMat = tracker.trackMat(new THREE.MeshBasicMaterial({ color: theme.accentGlow }));
   const centerRing = new THREE.Mesh(centerRingGeo, accentMat);
   centerRing.position.y = 0.04;
   root.add(centerRing);
+
+  const centerPulseGeo = tracker.trackGeo(new THREE.RingGeometry(hs * 0.185, hs * 0.225, 24));
+  centerPulseGeo.rotateX(-Math.PI / 2);
+  const centerPulseMat = tracker.trackMat(
+    new THREE.MeshBasicMaterial({
+      color: theme.accentGlow,
+      transparent: true,
+      opacity: 0.6,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  const centerPulseRing = new THREE.Mesh(centerPulseGeo, centerPulseMat);
+  centerPulseRing.position.y = 0.05;
+  root.add(centerPulseRing);
 
   // 2. Perimeter Boundary Walls + Corner Towers
   const wallH = 3.6;
@@ -1308,42 +2393,78 @@ export function buildArenaScene(arena: ArenaDef): SceneGeometryHandle {
     root.add(tEW);
   }
 
-  // 4 Corner Towers
+  // 4 Corner Towers with bobbing beacons & rotating glowing energy rings!
   const towerGeo = tracker.trackGeo(new THREE.BoxGeometry(3.2, 8.5, 3.2));
-  const beaconGeo = tracker.trackGeo(new THREE.OctahedronGeometry(1.15, 0));
-  const beacons: THREE.Mesh[] = [];
+  const beaconGeo = tracker.trackGeo(new THREE.OctahedronGeometry(1.18, 0));
+  const beaconRingGeo = tracker.trackGeo(new THREE.TorusGeometry(1.85, 0.12, 6, 20));
+  const beaconRingMat = tracker.trackMat(
+    new THREE.MeshBasicMaterial({
+      color: theme.wallAccent,
+      transparent: true,
+      opacity: 0.88,
+    })
+  );
+  const beacons: Array<{ crystal: THREE.Mesh; ring: THREE.Mesh; baseY: number }> = [];
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
+      const tx = sx * (hs + 1.0);
+      const tz = sz * (hs + 1.0);
       const tower = new THREE.Mesh(towerGeo, wallMat);
-      tower.position.set(sx * (hs + 1.0), 4.25, sz * (hs + 1.0));
+      tower.position.set(tx, 4.25, tz);
       root.add(tower);
 
-      const beacon = new THREE.Mesh(beaconGeo, accentMat);
-      beacon.position.set(sx * (hs + 1.0), 9.8, sz * (hs + 1.0));
-      root.add(beacon);
-      beacons.push(beacon);
+      const crystal = new THREE.Mesh(beaconGeo, accentMat);
+      crystal.position.set(tx, 9.9, tz);
+      root.add(crystal);
+
+      const ring = new THREE.Mesh(beaconRingGeo, beaconRingMat);
+      ring.position.set(tx, 9.9, tz);
+      root.add(ring);
+
+      beacons.push({ crystal, ring, baseY: 9.9 });
     }
   }
 
-  // 3. Arena Obstacles (Forts, Ramps, Boost Pads)
+  // 3. Arena Obstacles (Forts, Ramps with glowing launch lips, Boost Pads with neon edge strips)
   const boostTex = tracker.trackTex(createBoostPadTexture(arena.era));
   const boostMat = tracker.trackMat(new THREE.MeshBasicMaterial({ map: boostTex }));
+  const boostEdgeMat = tracker.trackMat(new THREE.MeshBasicMaterial({ color: '#00f5ff' }));
   const rampTex = tracker.trackTex(createRampTexture(theme));
   const rampMat = tracker.trackMat(new THREE.MeshLambertMaterial({ map: rampTex }));
+  const rampLipMat = tracker.trackMat(new THREE.MeshBasicMaterial({ color: '#ffd93d' }));
 
   for (const obs of arena.obstacles) {
     if (obs.isBoost) {
       const padGeo = tracker.trackGeo(new THREE.PlaneGeometry(obs.hw * 2, obs.hd * 2));
       padGeo.rotateX(-Math.PI / 2);
+      const padY = Math.max(0.06, obs.y + obs.hh + 0.04);
       const pad = new THREE.Mesh(padGeo, boostMat);
-      pad.position.set(obs.x, Math.max(0.06, obs.y + obs.hh + 0.04), obs.z);
+      pad.position.set(obs.x, padY, obs.z);
       root.add(pad);
+
+      // Luminous perimeter border rails around arena boost pad
+      const borderXGeo = tracker.trackGeo(new THREE.BoxGeometry(obs.hw * 2 + 0.24, 0.14, 0.24));
+      const borderZGeo = tracker.trackGeo(new THREE.BoxGeometry(0.24, 0.14, obs.hd * 2 + 0.24));
+      for (const s of [-1, 1]) {
+        const bx = new THREE.Mesh(borderXGeo, boostEdgeMat);
+        bx.position.set(obs.x, padY + 0.05, obs.z + s * obs.hd);
+        root.add(bx);
+        const bz = new THREE.Mesh(borderZGeo, boostEdgeMat);
+        bz.position.set(obs.x + s * obs.hw, padY + 0.05, obs.z);
+        root.add(bz);
+      }
     } else if (obs.isRamp) {
-      const wGeo = tracker.trackGeo(createWedgeRampGeometry(obs.hw * 2, Math.max(1.2, obs.hh * 2), obs.hd * 2));
+      const rampH = Math.max(1.2, obs.hh * 2);
+      const wGeo = tracker.trackGeo(createWedgeRampGeometry(obs.hw * 2, rampH, obs.hd * 2));
       const ramp = new THREE.Mesh(wGeo, rampMat);
-      // obs.y is vertical center (obs.y - obs.hh = ground base!)
-      ramp.position.set(obs.x, Math.max(0, obs.y - obs.hh), obs.z);
+      const baseY = Math.max(0, obs.y - obs.hh);
+      ramp.position.set(obs.x, baseY, obs.z);
       root.add(ramp);
+
+      const lipGeo = tracker.trackGeo(new THREE.BoxGeometry(obs.hw * 2 + 0.14, 0.16, 0.22));
+      const lip = new THREE.Mesh(lipGeo, rampLipMat);
+      lip.position.set(obs.x, baseY + rampH + 0.04, obs.z + obs.hd - 0.08);
+      root.add(lip);
     } else {
       // obs.y is AABB center matching src/sim/collision.ts (top = obs.y + obs.hh, bottom = obs.y - obs.hh = 0)
       const centerY = Math.max(obs.hh, obs.y);
@@ -1366,61 +2487,183 @@ export function buildArenaScene(arena: ArenaDef): SceneGeometryHandle {
     }
   }
 
-  // 4. Item Pad Floor Hologram Markers
+  // 4. Pulsing Holographic Item Pad Floor Markers
   const padMarkGeo = tracker.trackGeo(new THREE.RingGeometry(1.0, 1.55, 8));
   padMarkGeo.rotateX(-Math.PI / 2);
+  const padInnerGeo = tracker.trackGeo(new THREE.RingGeometry(0.45, 0.72, 8));
+  padInnerGeo.rotateX(-Math.PI / 2);
   const padMarkMat = tracker.trackMat(
     new THREE.MeshBasicMaterial({
       color: theme.accentGlow,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
     })
   );
+  const padInnerMat = tracker.trackMat(
+    new THREE.MeshBasicMaterial({
+      color: theme.wallAccent,
+      transparent: true,
+      opacity: 0.65,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  const padMarkers: Array<{ outer: THREE.Mesh; inner: THREE.Mesh }> = [];
   for (const padCoord of arena.itemPadCoords) {
-    const marker = new THREE.Mesh(padMarkGeo, padMarkMat);
-    marker.position.set(padCoord.x, padCoord.y + 0.04, padCoord.z);
-    root.add(marker);
+    const outer = new THREE.Mesh(padMarkGeo, padMarkMat);
+    outer.position.set(padCoord.x, padCoord.y + 0.04, padCoord.z);
+    root.add(outer);
+
+    const inner = new THREE.Mesh(padInnerGeo, padInnerMat);
+    inner.position.set(padCoord.x, padCoord.y + 0.05, padCoord.z);
+    root.add(inner);
+
+    padMarkers.push({ outer, inner });
   }
 
-  // 5. Cyber Cage Manifold Framing (sphere / cube / donut!)
+  // 5. Cyber Cage Manifold Framing (sphere / cube / donut!) + counter-rotating inner accent ring!
   let cageMesh: THREE.Object3D | null = null;
+  let innerCageRing: THREE.Object3D | null = null;
+  let cageWireMat: THREE.MeshBasicMaterial | null = null;
+  let innerCageMat: THREE.MeshBasicMaterial | null = null;
+
   if (arena.layoutKind === 'cageManifold') {
-    const wireMat = tracker.trackMat(
+    cageWireMat = tracker.trackMat(
       new THREE.MeshBasicMaterial({
         color: theme.accentGlow,
         wireframe: true,
         transparent: true,
-        opacity: 0.36,
+        opacity: 0.38,
       })
     );
+    innerCageMat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: theme.wallAccent,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.30,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+
     if (arena.manifoldShape === 'sphere') {
       const domeGeo = tracker.trackGeo(new THREE.IcosahedronGeometry(hs * 1.48, 2));
-      cageMesh = new THREE.Mesh(domeGeo, wireMat);
+      cageMesh = new THREE.Mesh(domeGeo, cageWireMat);
       cageMesh.position.y = hs * 0.28;
       root.add(cageMesh);
+
+      const innerRingGeo = tracker.trackGeo(new THREE.TorusGeometry(hs * 1.24, hs * 0.08, 8, 32));
+      innerCageRing = new THREE.Mesh(innerRingGeo, innerCageMat);
+      innerCageRing.position.y = hs * 0.32;
+      innerCageRing.rotation.x = Math.PI * 0.36;
+      root.add(innerCageRing);
     } else if (arena.manifoldShape === 'cube') {
       const cubeGeo = tracker.trackGeo(new THREE.BoxGeometry(hs * 2.15, hs * 1.65, hs * 2.15, 6, 4, 6));
-      cageMesh = new THREE.Mesh(cubeGeo, wireMat);
+      cageMesh = new THREE.Mesh(cubeGeo, cageWireMat);
       cageMesh.position.y = hs * 0.72;
       root.add(cageMesh);
+
+      const innerRingGeo = tracker.trackGeo(new THREE.TorusGeometry(hs * 1.18, hs * 0.075, 6, 24));
+      innerRingGeo.rotateX(Math.PI / 2);
+      innerCageRing = new THREE.Mesh(innerRingGeo, innerCageMat);
+      innerCageRing.position.y = hs * 0.72;
+      root.add(innerCageRing);
     } else if (arena.manifoldShape === 'donut') {
       const torusGeo = tracker.trackGeo(new THREE.TorusGeometry(hs * 1.15, hs * 0.36, 12, 28));
       torusGeo.rotateX(Math.PI / 2);
-      cageMesh = new THREE.Mesh(torusGeo, wireMat);
+      cageMesh = new THREE.Mesh(torusGeo, cageWireMat);
       cageMesh.position.y = hs * 0.42;
       root.add(cageMesh);
+
+      const innerTorusGeo = tracker.trackGeo(new THREE.TorusGeometry(hs * 1.15, hs * 0.21, 8, 24));
+      innerTorusGeo.rotateX(Math.PI / 2);
+      innerCageRing = new THREE.Mesh(innerTorusGeo, innerCageMat);
+      innerCageRing.position.y = hs * 0.42;
+      root.add(innerCageRing);
     }
   }
 
+  // Pre-allocated scratch colors & base HSLs for zero per-frame heap allocations!
+  const baseAccentHsl = { h: 0.5, s: 0.9, l: 0.55 };
+  new THREE.Color(theme.accentGlow).getHSL(baseAccentHsl);
+  const baseWallHsl = { h: 0.1, s: 0.9, l: 0.55 };
+  new THREE.Color(theme.wallAccent).getHSL(baseWallHsl);
+  const cShiftA = new THREE.Color();
+  const cShiftB = new THREE.Color();
+  const cBoostA = new THREE.Color('#00f5ff');
+  const cBoostB = new THREE.Color('#5dff7a');
+  const cRampA = new THREE.Color('#ffaa00');
+  const cRampB = new THREE.Color('#fff59d');
+
   return {
     root,
-    update(timeSec: number): void {
-      boostTex.offset.y = -(timeSec * 2.2) % 1;
-      for (let i = 0; i < beacons.length; i++) {
-        beacons[i].rotation.y = timeSec * 2.2 + i;
+    update(timeSec: number, _colorSwitchPhase = 0, _state?: SimState): void {
+      // Fast punchy boost pad chevron scroll & neon edge pulse
+      boostTex.offset.y = -(timeSec * 3.6) % 1;
+      const pulseFast = 0.5 + 0.5 * Math.sin(timeSec * 6.8);
+      boostEdgeMat.color.lerpColors(cBoostA, cBoostB, pulseFast);
+      rampLipMat.color.lerpColors(cRampA, cRampB, 0.5 + 0.5 * Math.sin(timeSec * 5.6));
+
+      // Pulsing holographic center ring
+      const centerWave = 0.5 + 0.5 * Math.sin(timeSec * 3.2);
+      centerRing.rotation.y = timeSec * 0.35;
+      centerPulseRing.rotation.y = -timeSec * 0.55;
+      centerPulseRing.scale.setScalar(0.95 + centerWave * 0.22);
+      centerPulseMat.opacity = 0.28 + centerWave * 0.52;
+
+      // Pulsing holographic item pad floor rings
+      padMarkMat.opacity = 0.54 + 0.34 * (0.5 + 0.5 * Math.sin(timeSec * 4.0));
+      padInnerMat.opacity = 0.44 + 0.42 * (0.5 + 0.5 * Math.cos(timeSec * 4.0));
+      for (let i = 0; i < padMarkers.length; i++) {
+        const pm = padMarkers[i];
+        const w = Math.sin(timeSec * 3.6 + i * 0.85);
+        pm.outer.scale.setScalar(1.0 + w * 0.11);
+        pm.outer.rotation.y = timeSec * 0.8 + i * 0.4;
+        pm.inner.scale.setScalar(1.0 - w * 0.14);
+        pm.inner.rotation.y = -timeSec * 1.3 - i * 0.4;
       }
-      if (cageMesh) {
+
+      // Corner tower beacons: lively vertical bob + rotating glowing energy rings!
+      cShiftA.setHSL(
+        (baseAccentHsl.h + Math.sin(timeSec * 0.9) * 0.04 + 1) % 1,
+        Math.min(1, baseAccentHsl.s + 0.05),
+        Math.min(0.82, baseAccentHsl.l + 0.08 * Math.sin(timeSec * 4.0))
+      );
+      accentMat.color.copy(cShiftA);
+      for (let i = 0; i < beacons.length; i++) {
+        const b = beacons[i];
+        const bobY = b.baseY + Math.sin(timeSec * 2.8 + i * 1.57) * 0.58;
+        b.crystal.position.y = bobY;
+        b.crystal.rotation.y = timeSec * 2.4 + i;
+        b.ring.position.y = bobY;
+        b.ring.rotation.x = Math.PI * 0.34 + Math.sin(timeSec * 1.9 + i) * 0.32;
+        b.ring.rotation.y = -timeSec * 2.1 + i * 0.9;
+      }
+
+      // Cyber Cage Manifold: smooth neon shimmer + counter-rotating inner accent ring!
+      if (cageMesh && cageWireMat) {
         cageMesh.rotation.y = timeSec * 0.14;
+        cShiftA.setHSL(
+          (baseAccentHsl.h + Math.sin(timeSec * 0.55) * 0.09 + 1) % 1,
+          Math.min(1, Math.max(0.75, baseAccentHsl.s)),
+          0.54 + 0.10 * Math.sin(timeSec * 2.4)
+        );
+        cageWireMat.color.copy(cShiftA);
+        cageWireMat.opacity = 0.30 + 0.16 * (0.5 + 0.5 * Math.sin(timeSec * 2.6));
+      }
+      if (innerCageRing && innerCageMat) {
+        innerCageRing.rotation.y = -timeSec * 0.26;
+        innerCageRing.rotation.z = Math.sin(timeSec * 0.7) * 0.18;
+        cShiftB.setHSL(
+          (baseWallHsl.h + Math.cos(timeSec * 0.65) * 0.10 + 1) % 1,
+          Math.min(1, Math.max(0.78, baseWallHsl.s)),
+          0.58 + 0.10 * Math.cos(timeSec * 2.8)
+        );
+        innerCageMat.color.copy(cShiftB);
+        innerCageMat.opacity = 0.24 + 0.16 * (0.5 + 0.5 * Math.cos(timeSec * 3.1));
       }
     },
     dispose(): void {
