@@ -1282,7 +1282,8 @@ function buildSceneryProps(
   if (stands && stands.length > 0) {
     const baseGeo = tracker.trackGeo(new THREE.BoxGeometry(4.8, 3.6, 12.2));
     const baseMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#39405e' }));
-    const tier1Geo = tracker.trackGeo(new THREE.BoxGeometry(1.4, 1.0, 11.4));
+    const tier1Geo = tracker.trackGeo(new THREE.BoxGeometry(1.36, 1.0, 11.4));
+    const tierSideGeo = tracker.trackGeo(new THREE.BoxGeometry(1.26, 1.0, 11.32));
     const tier1Mat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#e6eefc' }));
     const tier2Mat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: track.theme.curbA }));
     const tier3Mat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: track.theme.wallAccent }));
@@ -1296,26 +1297,26 @@ function buildSceneryProps(
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
     });
-    // 3 Stepped bleacher rows on top of base
+    // 3 Stepped bleacher rows on top of base (non-overlapping to prevent end-cap Z-fighting)
     makeInstanced(tier1Geo, tier1Mat, stands, (it, _, o) => {
       o.position.set(it.x, it.y + 3.9 * it.scale, it.z);
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
     });
-    makeInstanced(tier1Geo, tier2Mat, stands, (it, _, o) => {
+    makeInstanced(tierSideGeo, tier2Mat, stands, (it, _, o) => {
       o.position.set(
-        it.x + Math.cos(it.yaw) * 0.9 * it.scale,
+        it.x + Math.cos(it.yaw) * 1.35 * it.scale,
         it.y + 4.4 * it.scale,
-        it.z - Math.sin(it.yaw) * 0.9 * it.scale
+        it.z - Math.sin(it.yaw) * 1.35 * it.scale
       );
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
     });
-    makeInstanced(tier1Geo, tier3Mat, stands, (it, _, o) => {
+    makeInstanced(tierSideGeo, tier3Mat, stands, (it, _, o) => {
       o.position.set(
-        it.x - Math.cos(it.yaw) * 0.9 * it.scale,
+        it.x - Math.cos(it.yaw) * 1.35 * it.scale,
         it.y + 4.4 * it.scale,
-        it.z + Math.sin(it.yaw) * 0.9 * it.scale
+        it.z + Math.sin(it.yaw) * 1.35 * it.scale
       );
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
@@ -1355,9 +1356,9 @@ function buildSceneryProps(
     // Stride 6: x, baseY, z, yaw, scale, phase
     const crowdData = new Float32Array(crowdTotal * 6);
     const rowOffsets: Array<[number, number]> = [
-      [-0.9, 5.18],
+      [-1.35, 5.18],
       [0.0, 4.72],
-      [0.9, 5.18],
+      [1.35, 5.18],
     ];
     let cIdx = 0;
     for (let si = 0; si < stands.length; si++) {

@@ -228,12 +228,13 @@ export class VfxAndEntityPool {
         b: 0.1,
       });
     }
-    this.shockwaveGeo = new THREE.TorusGeometry(1.0, 0.14, 8, 24);
+    this.shockwaveGeo = new THREE.TorusGeometry(1.0, 0.085, 8, 28);
     this.shockwaveGeo.rotateX(Math.PI / 2);
     this.shockwaveMat = new THREE.MeshBasicMaterial({
       color: '#ffffff',
       transparent: true,
-      opacity: 0.8,
+      opacity: 0.56,
+      blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     this.shockwaveMesh = new THREE.InstancedMesh(
