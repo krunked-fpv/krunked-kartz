@@ -470,8 +470,8 @@ export class GameRenderer {
 
     const alpha = settings.classic60Snap ? 1.0 : Math.max(0, Math.min(1, interpAlpha));
 
-    // Update animated world track/arena shaders & props
-    this.activeGeometry?.update(this.elapsedSec, state.colorSwitchPhase);
+    // Update animated world track/arena shaders, live gantry lights & props
+    this.activeGeometry?.update(this.elapsedSec, state.colorSwitchPhase, state);
 
     // Sync karts, attachments & pooled VFX once per frame
     this.kartSprites.syncFromState(state, characters, alpha, this.compiledTrack, this.elapsedSec, dt);
