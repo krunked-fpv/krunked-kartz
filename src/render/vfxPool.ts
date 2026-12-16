@@ -118,6 +118,25 @@ const TIER_SPARK_RGB: readonly (readonly [number, number, number])[] = [
 ];
 const TIER3_GOLD_RGB: readonly [number, number, number] = [1.0, 0.76, 0.12];
 
+// Near-camera clamp for point-sprite (star / flash) hot FX: shared by the GLSL below
+// and the node-side helper so tests pin the depths at which a sprite is dimmed. The
+// fade only engages right at the lens (< 3.5 m), so the own kart's drift / boost /
+// exhaust feedback (~5-7 m deep in the chase view) is never dimmed.
+export const NEAR_SPRITE_FADE_START_M = 0.6;
+export const NEAR_SPRITE_FADE_END_M = 3.5;
+export const NEAR_SPRITE_FADE_FLOOR = 0.35;
+/** Max point-sprite half-size as a fraction of view depth (~0.2 rad of half-view). */
+export const NEAR_SPRITE_MAX_SIZE_PER_DEPTH = 0.2;
+
+/** CPU mirror of the shader's near fade: intensity multiplier at a view depth (metres). */
+export function nearSpriteFade(viewDepth: number): number {
+  const d = Math.max(0.05, viewDepth);
+  const t = Math.min(1, Math.max(0, (d - NEAR_SPRITE_FADE_START_M) / (NEAR_SPRITE_FADE_END_M - NEAR_SPRITE_FADE_START_M)));
+  return Math.max(NEAR_SPRITE_FADE_FLOOR, t * t * (3 - 2 * t));
+}
+
+const glslFloat = (v: number): string => (Number.isInteger(v) ? v.toFixed(1) : String(v));
+
 const HOT_VERTEX_SHADER = /* glsl */ `
 attribute vec3 iPos;
 attribute vec4 iDir;
@@ -151,13 +170,13 @@ void main() {
   } else {
     // Point sprite (starburst / flash) rotated in screen plane. Near-camera clamp:
     // an explosion core blooming right at the lens never exceeds ~0.2 rad of half-view
-    // and dims (floor 35%) inside ~9 m, so it cannot white-out a chase/mirror view.
+    // and dims (floor 35%) inside ~3.5 m, so it cannot white-out a chase/mirror view.
     float cs = cos(iParams.w);
     float sn = sin(iParams.w);
     vec2 r = vec2(position.x * cs - position.y * sn, position.x * sn + position.y * cs);
     float viewDepth = max(-c.z, 0.05);
-    w = min(w, 0.2 * viewDepth);
-    vParams.y *= max(0.35, smoothstep(1.5, 9.0, viewDepth));
+    w = min(w, ${glslFloat(NEAR_SPRITE_MAX_SIZE_PER_DEPTH)} * viewDepth);
+    vParams.y *= max(${glslFloat(NEAR_SPRITE_FADE_FLOOR)}, smoothstep(${glslFloat(NEAR_SPRITE_FADE_START_M)}, ${glslFloat(NEAR_SPRITE_FADE_END_M)}, viewDepth));
     p = c.xyz + vec3(r * w, 0.0);
   }
   // Fade far away so additive FX never pop through distance fog

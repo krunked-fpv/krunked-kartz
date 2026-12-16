@@ -304,6 +304,7 @@ export class GameApp {
 
     this.world = world;
     this.renderer.loadTrackScene(track, world.compiledTrack!, false);
+    this.renderer.prewarmKartModels(world.state, CHARACTER_BY_ID);
     this.ui.configureTrack(track, world.compiledTrack);
     this.input.setRacingMode(false);
     this.audio.pauseEngine();
@@ -374,6 +375,7 @@ export class GameApp {
     };
 
     this.renderer.loadTrackScene(track, world.compiledTrack!, params.mirror);
+    this.renderer.prewarmKartModels(world.state, CHARACTER_BY_ID);
     this.ui.configureTrack(track, world.compiledTrack);
     this.input.setRacingMode(true);
     this.audio.setMusicContext(track.musicTrackId);
@@ -480,6 +482,7 @@ export class GameApp {
     };
 
     this.renderer.loadArenaScene(arena);
+    this.renderer.prewarmKartModels(world.state, CHARACTER_BY_ID);
     this.ui.configureArena(arena);
     this.input.setRacingMode(true);
     this.audio.setMusicContext(arena.musicTrackId);
@@ -533,6 +536,7 @@ export class GameApp {
       this.renderer.loadArenaScene(arena);
       this.ui.configureArena(arena);
     }
+    this.renderer.prewarmKartModels(world.state, CHARACTER_BY_ID);
 
     this.input.setRacingMode(true);
     this.audio.setMusicContext('mission');

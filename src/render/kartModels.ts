@@ -737,6 +737,21 @@ export class KartModelManager {
   }
 
   /**
+   * Builds (and caches) the rig template of every racer + the ghost in a freshly
+   * created race, so per-frame syncFromState only ever binds cached geometry. Call at
+   * scene load, regardless of the active style (a mid-race 2D -> 3D toggle stays free).
+   */
+  prewarm(state: SimState, characters: Record<string, CharacterDef>): void {
+    for (let i = 0; i < state.karts.length; i++) {
+      const charDef = characters[state.karts[i].characterId];
+      if (charDef) getKartRigTemplate(charDef);
+    }
+    const ghost = state.ghostPlayback;
+    const ghostChar = ghost ? characters[ghost.tape.characterId] : undefined;
+    if (ghostChar) getKartRigTemplate(ghostChar);
+  }
+
+  /**
    * Character Select showcase: poses slot 0 as the picked racer at the origin
    * (no track, no countdown) and hides every race / ghost slot.
    */

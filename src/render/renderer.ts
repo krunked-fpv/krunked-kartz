@@ -219,6 +219,11 @@ export class GameRenderer {
     this.lastShakeTick = -1;
   }
 
+  /** Builds every racer's 3D rig template at race load (keeps per-frame paths allocation-free). */
+  prewarmKartModels(state: SimState, characters: Record<string, CharacterDef>): void {
+    this.kartModels.prewarm(state, characters);
+  }
+
   loadTrackScene(track: TrackDef, compiled: CompiledTrack, mirror: boolean): void {
     this.clearActiveGeometry();
     this.compiledTrack = compiled;

@@ -9,8 +9,9 @@
 // Every primitive is baked ONCE per racer into a handful of merged
 // BufferGeometries (one per rig bone) carrying sRGB vertex colours, a decal
 // atlas cell, glow/gloss flags and a smoothed "outline" normal stream used by
-// the inverted-hull silhouette pass. Templates are cached per character, so a
-// race never allocates geometry after the first frame a racer appears.
+// the inverted-hull silhouette pass. Templates are cached per character and
+// prewarmed at race load (KartModelManager.prewarm), so per-frame paths only
+// ever bind cached geometry.
 // ============================================================================
 
 import * as THREE from 'three';
@@ -1293,6 +1294,11 @@ function accessoryFor(look: KartLook): AccessoryLayout | null {
     default:
       return null;
   }
+}
+
+/** True once a racer's rig template has been built (prewarm / cache query). */
+export function hasKartRigTemplate(charId: string): boolean {
+  return templateCache.has(charId);
 }
 
 export function getKartRigTemplate(char: CharacterDef): RigTemplate {
