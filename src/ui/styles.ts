@@ -1936,6 +1936,9 @@ body,
 .kk-char-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  /* Rows always fit the full tile (sprite + name) and the grid scrolls instead:
+     auto rows let a short viewport squeeze overflow:hidden tiles and crop them. */
+  grid-auto-rows: max-content;
   gap: 8px;
   align-content: start;
   overflow-y: auto;
@@ -2003,6 +2006,7 @@ body,
 .kk-char-tile canvas {
   width: 64px;
   height: 64px;
+  flex-shrink: 0;
   image-rendering: pixelated;
   display: block;
 }

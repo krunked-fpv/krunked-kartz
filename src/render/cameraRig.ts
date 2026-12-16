@@ -6,7 +6,8 @@
 // enhanced with arcade tactile juice:
 //  - Boost launch punch: quick FOV kick + camera pull-back (`triggerBoostKick`),
 //    scaling non-linearly so Tier 3 / golden / trick landings hit hardest
-//  - Trick-landing detection (airborne trick -> grounded with boost) for an extra punch
+//  - Trick-landing punch passed in explicitly by the renderer (`triggerTrickLanding`)
+//    when the sim cashes in a pending trick boost - never inferred from air time
 //  - Air-to-ground landing camera dip
 //  - Dramatic 3-2-1-GO countdown camera glide-back
 //  - Calibrated impact shake + momentary FOV flinch on heavy hits
@@ -54,10 +55,9 @@ interface PlayerCamState {
   flinchVel: number;
   landingDip: number;
   landingDipVel: number;
-  // Air / trick-landing tracking
+  // Air tracking (landing dip)
   prevGrounded: boolean;
   airTimeSec: number;
-  trickInAir: boolean;
   // Phase & victory cruise tracking
   prevPhase: SimPhase | null;
   victoryBlend: number;
@@ -86,6 +86,31 @@ const RATE_YAW = 11.5;
 const RATE_POS = 18;
 const RATE_TARGET = 22;
 const RATE_LOOKBACK = 18;
+
+type TrickLandingKart = Pick<KartState, 'id' | 'trickLandingBoostPending' | 'grounded' | 'boostTimer'>;
+
+/**
+ * Per-viewport state-transition tracker for the sim's trick-landing boost: a pending
+ * trick boost that clears while grounded with boost time is a cashed-in landing.
+ * Frame-rate independent (state, not per-tick events, which multi-tick frames drop).
+ */
+export class TrickLandingTracker {
+  private readonly pending = new Uint8Array(MAX_LOCAL_PLAYERS);
+  private readonly kartIds = new Int32Array(MAX_LOCAL_PLAYERS).fill(-1);
+
+  observe(humanIndex: number, kart: TrickLandingKart): boolean {
+    if (humanIndex < 0 || humanIndex >= MAX_LOCAL_PLAYERS) return false;
+    const was = this.kartIds[humanIndex] === kart.id && this.pending[humanIndex] === 1;
+    this.kartIds[humanIndex] = kart.id;
+    this.pending[humanIndex] = kart.trickLandingBoostPending ? 1 : 0;
+    return was && !kart.trickLandingBoostPending && kart.grounded && kart.boostTimer > 0;
+  }
+
+  reset(): void {
+    this.pending.fill(0);
+    this.kartIds.fill(-1);
+  }
+}
 
 export class CameraRig {
   private readonly states: PlayerCamState[] = [];
@@ -127,7 +152,6 @@ export class CameraRig {
         landingDipVel: 0,
         prevGrounded: true,
         airTimeSec: 0,
-        trickInAir: false,
         prevPhase: null,
         victoryBlend: 0,
         victoryTime: 0,
@@ -160,7 +184,6 @@ export class CameraRig {
       s.landingDipVel = 0;
       s.prevGrounded = true;
       s.airTimeSec = 0;
-      s.trickInAir = false;
       s.prevPhase = null;
       s.victoryBlend = 0;
       s.victoryTime = 0;
@@ -206,6 +229,11 @@ export class CameraRig {
     const distPeak = 0.22 + 0.85 * curve; // ~0.45 m (T1) .. ~1.07 m (T3)
     s.kickFovVel = Math.max(s.kickFovVel, CameraRig.impulseFor(fovPeak, OMEGA_KICK_FOV));
     s.kickDistVel = Math.max(s.kickDistVel, CameraRig.impulseFor(distPeak, OMEGA_KICK_DIST));
+  }
+
+  /** Trick landing turbo: hits as hard as a Tier 3 release (idempotent within a landing). */
+  triggerTrickLanding(playerIndex: number): void {
+    this.triggerBoostKick(playerIndex, 3.0);
   }
 
   /**
@@ -263,7 +291,6 @@ export class CameraRig {
       st.lookBackBlend = lookBack ? 1 : 0;
       st.prevGrounded = kart.grounded;
       st.airTimeSec = 0;
-      st.trickInAir = false;
       st.prevPhase = phase ?? null;
       st.victoryBlend = 0;
       st.victoryTime = 0;
@@ -277,10 +304,9 @@ export class CameraRig {
       st.prevPhase = phase;
     }
 
-    // Air-to-ground landing dip + trick-landing punch detection
+    // Air-to-ground landing dip (the trick-landing punch arrives via triggerTrickLanding)
     if (!kart.grounded) {
       st.airTimeSec = Math.min(2.0, st.airTimeSec + safeDt);
-      if (kart.trickAnimTimer > 0 || kart.trickLandingBoostPending) st.trickInAir = true;
     } else {
       if (!st.prevGrounded && st.airTimeSec > 0.08) {
         const impact = Math.min(1.0, 0.3 + st.airTimeSec * 1.4);
@@ -289,13 +315,8 @@ export class CameraRig {
         if (st.airTimeSec > 0.34) {
           st.shakeAmp = Math.max(st.shakeAmp, Math.min(0.11, 0.04 + st.airTimeSec * 0.08));
         }
-        if (st.trickInAir && kart.boostTimer > 0) {
-          // Trick landing turbo: hit as hard as a Tier 3 release
-          this.triggerBoostKick(idx, 3.0);
-        }
       }
       st.airTimeSec = 0;
-      st.trickInAir = false;
     }
     st.prevGrounded = kart.grounded;
 

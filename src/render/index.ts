@@ -28,6 +28,7 @@ export {
   type KartExhaustStyle,
   type KartFxAnchors,
 } from './kartModels.js';
+export { KartTurntable } from './kartTurntable.js';
 export { VfxAndEntityPool } from './vfxPool.js';
 export { CameraRig } from './cameraRig.js';
 export { TrophyRoomScene } from './trophyScene.js';

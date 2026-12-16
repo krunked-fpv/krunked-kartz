@@ -16,6 +16,7 @@ import {
 } from '../src/app/saveManager.js';
 import { createPackManager, type PackVisualAsset } from '../src/assets/packManager.js';
 import {
+  computeGantryTowerOffset,
   getSceneryHorizontalRadius,
   resolveSafeSceneryPlacement,
 } from '../src/render/trackMesh.js';
@@ -502,5 +503,32 @@ describe('Persistence (SaveManager) & Asset Pack Fallback (PackManager)', () => 
       }
     }
     expect(checkedProps).toBeGreaterThan(500);
+  });
+
+  it('plants the start/finish gantry towers outside every barrier near the line and clear of the arch rule on all tracks (normal + mirror)', () => {
+    const TOWER_HALF = 0.7;
+    const CAMERA_MARGIN = 1.6;
+    for (const track of TRACKS) {
+      for (const mirror of [false, true]) {
+        const compiled = compileTrackSpline(track, mirror, 256);
+        const offset = computeGantryTowerOffset(compiled);
+        const L = compiled.totalLength;
+        let checked = 0;
+        for (const sm of compiled.samples) {
+          const distM = Math.min(sm.s, 1 - sm.s) * L;
+          if (distM > 14) continue;
+          checked++;
+          for (const wall of [sm.wallLeft, sm.wallRight]) {
+            // Inner guardrail (0.48 thick) or outer shoulder boundary wall (0.6 thick)
+            const barrierOuter = sm.halfWidth + 1.35 + (wall ? 0.48 : sm.offroadMargin + 0.6);
+            expect(offset).toBeGreaterThanOrEqual(barrierOuter + TOWER_HALF + CAMERA_MARGIN);
+          }
+        }
+        expect(checked).toBeGreaterThan(0);
+        const s0 = compiled.samples[0];
+        const archHalfSpan = s0.halfWidth + Math.min(8, Math.max(3.5, s0.offroadMargin * 0.6)) + 1.5;
+        expect(offset).toBeGreaterThanOrEqual(archHalfSpan + TOWER_HALF);
+      }
+    }
   });
 });

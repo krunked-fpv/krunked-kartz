@@ -338,6 +338,52 @@ interface RigSlot {
   ghostPrevZ: number;
 }
 
+/**
+ * The slice of KartState the 3D rig animator reads. Lets non-race callers (the
+ * Character Select showcase) pose a rig without a SimState; adding a new read in
+ * animateKart fails typecheck until the field is listed here.
+ */
+export type KartAnimView = Pick<
+  KartState,
+  | 'id'
+  | 'slot'
+  | 'x'
+  | 'y'
+  | 'z'
+  | 'prevX'
+  | 'prevY'
+  | 'prevZ'
+  | 'yaw'
+  | 'prevYaw'
+  | 'pitch'
+  | 'roll'
+  | 'forwardSpeed'
+  | 'grounded'
+  | 'groundType'
+  | 'splineT'
+  | 'visualSteer'
+  | 'visualLean'
+  | 'driftState'
+  | 'driftTier'
+  | 'driftAngleOffset'
+  | 'boostTier'
+  | 'boostTimer'
+  | 'goldenTimer'
+  | 'invulnTimer'
+  | 'hitFlashTimer'
+  | 'spinoutTimer'
+  | 'squishTimer'
+  | 'squashY'
+  | 'shakeOffset'
+  | 'slipstreamActive'
+  | 'startRevCharge'
+  | 'tireFlickerFrame'
+  | 'trickAnimTimer'
+  | 'trickLandingBoostPending'
+  | 'finished'
+  | 'rank'
+>;
+
 const ZERO_GEO = new THREE.BufferGeometry();
 const WHITE = new THREE.Color(1, 1, 1);
 
@@ -690,6 +736,21 @@ export class KartModelManager {
     }
   }
 
+  /**
+   * Character Select showcase: poses slot 0 as the picked racer at the origin
+   * (no track, no countdown) and hides every race / ghost slot.
+   */
+  poseShowcase(charDef: CharacterDef, kart: KartAnimView, tick: number, timeSec: number, dt = 1 / 60): void {
+    for (let i = 1; i < this.slots.length; i++) this.hideSlot(this.slots[i]);
+    this.hideSlot(this.ghostSlot);
+    const slot = this.slots[0];
+    slot.active = true;
+    slot.slotIndex = kart.slot;
+    slot.kartId = kart.id;
+    this.bindRig(slot, charDef);
+    this.animateKart(slot, kart, tick, 1, null, timeSec, clamp(dt, 0.001, 0.05), false);
+  }
+
   private fallbackCharacter(characters: Record<string, CharacterDef>, kartSlot: number, slot: RigSlot): CharacterDef | undefined {
     // Only reached for unknown ids; reuse the bound racer when possible
     if (slot.tpl && characters[slot.charId]) return characters[slot.charId];
@@ -703,7 +764,7 @@ export class KartModelManager {
 
   private animateKart(
     slot: RigSlot,
-    kart: KartState,
+    kart: KartAnimView,
     tick: number,
     alpha: number,
     track: CompiledTrack | null,

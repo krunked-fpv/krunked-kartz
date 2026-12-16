@@ -149,10 +149,15 @@ void main() {
     }
     p = c.xyz + ax * (position.x * max(len, w)) + side * (position.y * w);
   } else {
-    // Point sprite (starburst / flash) rotated in screen plane
+    // Point sprite (starburst / flash) rotated in screen plane. Near-camera clamp:
+    // an explosion core blooming right at the lens never exceeds ~0.2 rad of half-view
+    // and dims (floor 35%) inside ~9 m, so it cannot white-out a chase/mirror view.
     float cs = cos(iParams.w);
     float sn = sin(iParams.w);
     vec2 r = vec2(position.x * cs - position.y * sn, position.x * sn + position.y * cs);
+    float viewDepth = max(-c.z, 0.05);
+    w = min(w, 0.2 * viewDepth);
+    vParams.y *= max(0.35, smoothstep(1.5, 9.0, viewDepth));
     p = c.xyz + vec3(r * w, 0.0);
   }
   // Fade far away so additive FX never pop through distance fog

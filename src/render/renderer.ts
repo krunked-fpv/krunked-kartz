@@ -33,7 +33,7 @@ import {
 import { KartSpriteManager } from './kartSprites.js';
 import { KartModelManager, resolveEffectiveKartStyle } from './kartModels.js';
 import { VfxAndEntityPool } from './vfxPool.js';
-import { CameraRig } from './cameraRig.js';
+import { CameraRig, TrickLandingTracker } from './cameraRig.js';
 import { TrophyRoomScene } from './trophyScene.js';
 
 interface ViewportRect {
@@ -103,6 +103,8 @@ export class GameRenderer {
   private lastFrameMs = 0;
   private elapsedSec = 0;
   private lastShakeTick = -1;
+  /** Explicit trick-landing punch: watches each viewport kart's pending trick boost. */
+  private readonly trickLandings = new TrickLandingTracker();
   private readonly unsubscribePack: () => void;
 
   // Pre-allocated viewport descriptors & scratch vectors (zero per-frame allocations!)
@@ -213,6 +215,7 @@ export class GameRenderer {
     this.kartModels.resetVisualState();
     this.vfxPool.reset();
     this.cameraRig.resetAll();
+    this.trickLandings.reset();
     this.lastShakeTick = -1;
   }
 
@@ -442,8 +445,12 @@ export class GameRenderer {
         case 'boostTrigger': {
           const hIdx = this.findHumanIndexByKartId(state, ev.kartId);
           if (hIdx >= 0) {
-            const kickTier = ev.source === 'ring' ? 0.55 : ev.source === 'golden' ? 3.0 : ev.tier;
-            this.cameraRig.triggerBoostKick(hIdx, kickTier);
+            if (ev.source === 'trick') {
+              this.cameraRig.triggerTrickLanding(hIdx);
+            } else {
+              const kickTier = ev.source === 'ring' ? 0.55 : ev.source === 'golden' ? 3.0 : ev.tier;
+              this.cameraRig.triggerBoostKick(hIdx, kickTier);
+            }
           }
           break;
         }
@@ -524,6 +531,14 @@ export class GameRenderer {
     this.kartSprites.syncFromState(state, characters, alpha, this.compiledTrack, this.elapsedSec, dt);
     this.vfxPool.update(state, dt, alpha, this.elapsedSec);
     this.processCameraEvents(state);
+    // Trick-landing boost is handed to the camera explicitly from sim state, so it still
+    // lands when a multi-tick frame dropped that tick's boostTrigger event.
+    for (let i = 0; i < state.karts.length; i++) {
+      const k = state.karts[i];
+      if (k.isHuman && k.humanIndex >= 0 && this.trickLandings.observe(k.humanIndex, k)) {
+        this.cameraRig.triggerTrickLanding(k.humanIndex);
+      }
+    }
 
     // Resolve local human karts (1P-4P) without allocations
     const requestedHumans = Math.max(1, Math.min(MAX_LOCAL_PLAYERS, state.humanCount || 1));

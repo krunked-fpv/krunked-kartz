@@ -55,7 +55,7 @@ import {
   computeCupStandings,
   computeTrophyRank,
 } from '../sim/index.js';
-import { inspectSpritesheetAsset } from '../render/index.js';
+import { KartTurntable, inspectSpritesheetAsset, resolveEffectiveKartStyle } from '../render/index.js';
 import type { BuiltinAssetPack } from '../assets/builtinPack.js';
 import type { PackManager, PackManagerStatus } from '../assets/packManager.js';
 import type { UiSoundKind } from '../audio/index.js';
@@ -472,6 +472,8 @@ export class MenusManager {
   private turntableRafId: number | null = null;
   private turntableAngle = 15;
   private turntableLastStepMs = 0;
+  /** Lazily created 3D Arcade showcase renderer, reused across Character Select visits. */
+  private kartTurntable: KartTurntable | null = null;
   private confettiRafId: number | null = null;
   private confettiCanvas: HTMLCanvasElement | null = null;
   private readonly onOverlayPointerDownBound: (e: PointerEvent) => void;
@@ -740,6 +742,8 @@ export class MenusManager {
 
   dispose(): void {
     this.stopTurntable();
+    this.kartTurntable?.dispose();
+    this.kartTurntable = null;
     this.stopConfetti();
     this.overlay.removeEventListener('pointerdown', this.onOverlayPointerDownBound);
     this.nav.clearFocus();
@@ -876,12 +880,19 @@ export class MenusManager {
   }
 
   /**
-   * Drives a lightweight, zero-GC 360° 25-angle turntable loop for the selected
-   * character inside Character Select, reusing cached decoded canvases across
-   * both Built-In RGBA and Custom Pack pmap+LUT sheets.
+   * Drives the selected character's 360° showcase in the ACTIVE kart style: the
+   * real toon-shaded 3D rig in 3D Arcade, or a lightweight zero-GC 25-angle sprite
+   * loop in 2D Retro / Custom Pack mode (cached decoded canvases across both
+   * Built-In RGBA and Custom Pack pmap+LUT sheets).
    */
-  private startCharacterTurntable(char: CharacterDef, canvas: HTMLCanvasElement): void {
+  private startCharacterTurntable(char: CharacterDef, canvas: HTMLCanvasElement, save: SaveData): void {
     this.stopTurntable();
+    if (
+      resolveEffectiveKartStyle(save.renderSettings, this.packManager.getMode()) === '3d' &&
+      this.start3dTurntable(char, canvas)
+    ) {
+      return;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.imageSmoothingEnabled = false;
@@ -916,6 +927,32 @@ export class MenusManager {
     };
 
     this.turntableRafId = requestAnimationFrame(tick);
+  }
+
+  /** Swaps the sprite canvas for the shared 3D showcase canvas; false = keep the 2D loop. */
+  private start3dTurntable(char: CharacterDef, spriteCanvas: HTMLCanvasElement): boolean {
+    if (typeof requestAnimationFrame !== 'function' || typeof performance === 'undefined') return false;
+    if (!this.kartTurntable) this.kartTurntable = new KartTurntable();
+    const turntable = this.kartTurntable;
+    const glCanvas = turntable.getCanvas();
+    if (!glCanvas) return false;
+    glCanvas.className = 'kk-turntable-canvas kk-turntable-3d';
+    spriteCanvas.replaceWith(glCanvas);
+    turntable.resize(glCanvas.clientWidth || 112);
+    turntable.render(char, 1 / 60);
+
+    let lastMs = performance.now();
+    const tick = (now: number): void => {
+      if (this.currentScreen !== 'characterSelect' || !glCanvas.isConnected) {
+        this.stopTurntable();
+        return;
+      }
+      turntable.render(char, (now - lastMs) / 1000);
+      lastMs = now;
+      this.turntableRafId = requestAnimationFrame(tick);
+    };
+    this.turntableRafId = requestAnimationFrame(tick);
+    return true;
   }
 
   /**
@@ -1815,7 +1852,7 @@ export class MenusManager {
     this.overlay.appendChild(shell);
 
     // Start live 360° 25-angle turntable AFTER canvas is mounted in DOM
-    this.startCharacterTurntable(selectedChar, turntableCanvas);
+    this.startCharacterTurntable(selectedChar, turntableCanvas, save);
   }
 
   // ---------------------------------------------------------------------------

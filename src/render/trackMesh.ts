@@ -499,6 +499,41 @@ interface GantryController {
   update: (timeSec: number, state?: SimState) => void;
 }
 
+/** Curb strip width between road edge and the inner guardrail (matches the barrier pass). */
+const GANTRY_CURB_W = 1.35;
+const GANTRY_TOWER_HALF = 0.7;
+/** Extra air between barrier and tower so chase cameras never clip the post. */
+const GANTRY_CAMERA_MARGIN = 1.6;
+/** Track length checked on each side of the line (the towers' visual footprint). */
+const GANTRY_SCAN_METRES = 14;
+
+/**
+ * Lateral distance (metres, symmetric) from the centreline to each start/finish
+ * gantry tower centre: outside every inner guardrail / outer boundary wall within
+ * ±14 m of the line plus a camera margin, and never tighter than the arch rule.
+ */
+export function computeGantryTowerOffset(compiled: CompiledTrack): number {
+  const samples = compiled.samples;
+  const L = Math.max(1, compiled.totalLength);
+  let need = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const sm = samples[i];
+    const distM = Math.min(sm.s, 1 - sm.s) * L;
+    if (distM > GANTRY_SCAN_METRES) continue;
+    for (let side = 0; side < 2; side++) {
+      const wall = side === 0 ? sm.wallLeft : sm.wallRight;
+      const barrierOuter = sm.halfWidth + GANTRY_CURB_W + (wall ? 0.48 : sm.offroadMargin + 0.6);
+      need = Math.max(need, barrierOuter + GANTRY_TOWER_HALF + GANTRY_CAMERA_MARGIN);
+    }
+  }
+  const s0 = samples[0];
+  if (s0) {
+    const archHalfSpan = s0.halfWidth + Math.min(8, Math.max(3.5, s0.offroadMargin * 0.6)) + 1.5;
+    need = Math.max(need, archHalfSpan + GANTRY_TOWER_HALF);
+  }
+  return need;
+}
+
 /**
  * Builds the iconic Start/Finish Checkered Line & Overhead `KRUNKED KARTZ` Gantry Arch
  * with live countdown-synced starting lights, GO green strobe, racing chase-light tower
@@ -534,10 +569,13 @@ function buildStartGantry(
   lineMesh.position.y = 0.045;
   anchor.add(lineMesh);
 
-  // Twin side gantry towers with 3 independently animated chase-light accent tiers
-  const towerDist = hw + 2.1;
+  // Twin side gantry towers with 3 independently animated chase-light accent tiers,
+  // planted outside the barriers (+ camera margin) so no era's guardrail or
+  // boundary wall ever cuts through a post; a buried footing keeps raised roads grounded.
+  const towerDist = computeGantryTowerOffset(compiled);
   const towerH = 9.2;
-  const towerGeo = tracker.trackGeo(new THREE.BoxGeometry(1.4, towerH, 1.4));
+  const towerFooting = 6;
+  const towerGeo = tracker.trackGeo(new THREE.BoxGeometry(1.4, towerH + towerFooting, 1.4));
   const towerMat = tracker.trackMat(
     new THREE.MeshLambertMaterial({ color: track.theme.wallColor })
   );
@@ -551,7 +589,7 @@ function buildStartGantry(
 
   for (const side of [-1, 1]) {
     const tower = new THREE.Mesh(towerGeo, towerMat);
-    tower.position.set(side * towerDist, towerH * 0.5 - 0.4, 0);
+    tower.position.set(side * towerDist, (towerH - towerFooting) * 0.5 - 0.4, 0);
     anchor.add(tower);
 
     for (let b = 0; b < 3; b++) {
