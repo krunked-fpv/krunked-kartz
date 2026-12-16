@@ -30,6 +30,12 @@ import {
 } from '../contracts/index.js';
 import { createItemBoxTexture } from '../assets/proceduralArt.js';
 import { SkidMarkPool } from './skidMarks.js';
+import {
+  createResolvedFxAnchors,
+  exhaustSideSign,
+  resolveFxAnchors,
+  type KartAnchorProvider,
+} from './kartFxAnchors.js';
 
 const MAX_PARTICLES = 768;
 const MAX_SHOCKWAVES = 32;
@@ -100,13 +106,8 @@ const D_STRIDE = 17;
 // Per-kart visual trackers (landing detection, flame kick envelopes)
 const MAX_FX_KARTS = 16;
 
-// Kart-local emitter anchors (x = right, y = up, z = forward) in metres
-const REAR_WHEEL_X = 0.72;
-const REAR_WHEEL_Z = -0.78;
-const REAR_WHEEL_Y = 0.06;
-const EXHAUST_X = 0.24;
-const EXHAUST_Y = 0.62;
-const EXHAUST_Z = -1.02;
+// Kart-local emitter anchors (x = right, y = up, z = forward) live in kartFxAnchors.ts:
+// legacy 2D billboard values, or real per-chassis pipe tips / rear tyres for 3D rigs.
 
 // Drift spark tier palettes (display-space RGB, additive)
 const TIER_SPARK_RGB: readonly (readonly [number, number, number])[] = [
@@ -393,6 +394,9 @@ export class VfxAndEntityPool {
   private readonly tmpCol = new THREE.Color();
   private lastProcessedTick = -1;
   private emitAccum = 0;
+  /** Scratch: anchors of the kart last loaded by setKartFrame */
+  private readonly fa = createResolvedFxAnchors();
+  private anchorProvider: KartAnchorProvider | null = null;
   private frameAlpha = 1;
   private rng = 0x9e3779b9;
 
@@ -891,6 +895,16 @@ export class VfxAndEntityPool {
     this.fkFwdZ = Math.cos(yaw);
     this.fkRightX = -this.fkFwdZ;
     this.fkRightZ = this.fkFwdX;
+    resolveFxAnchors(this.anchorProvider ? this.anchorProvider(k.id) : null, this.fa);
+  }
+
+  /**
+   * Installs (3D Arcade) or clears (2D Retro: legacy anchors) the per-kart anchor
+   * look-up used by exhaust flames, embers, drift sparks, kick-up and skid marks.
+   */
+  setKartAnchorProvider(provider: KartAnchorProvider | null): void {
+    this.anchorProvider = provider;
+    this.skidMarks.setAnchorProvider(provider);
   }
 
   /** Writes a surface-tinted dust colour (with per-chunk variation) into tintR/G/B. */
@@ -1006,9 +1020,9 @@ export class VfxAndEntityPool {
     const starChance = tier === 0 ? 0 : 0.1 + tier * 0.09;
     for (let s = 0; s < count; s++) {
       const side = s % 2 === 0 ? -1 : 1;
-      const wx = this.fkX + this.fkRightX * REAR_WHEEL_X * side + this.fkFwdX * REAR_WHEEL_Z;
-      const wy = this.fkY + REAR_WHEEL_Y;
-      const wz = this.fkZ + this.fkRightZ * REAR_WHEEL_X * side + this.fkFwdZ * REAR_WHEEL_Z;
+      const wx = this.fkX + this.fkRightX * this.fa.rearX * side + this.fkFwdX * this.fa.rearZ;
+      const wy = this.fkY + this.fa.rearY;
+      const wz = this.fkZ + this.fkRightZ * this.fa.rearX * side + this.fkFwdZ * this.fa.rearZ;
       let c = TIER_SPARK_RGB[tier];
       if (tier === 3 && this.rand() > 0.5) c = TIER3_GOLD_RGB;
       const back = (4.2 + this.rand() * 4.5) * speedScale;
@@ -1065,9 +1079,9 @@ export class VfxAndEntityPool {
     const c0 = TIER_SPARK_RGB[tier];
     const ringCount = 10 + tier * 5;
     for (let side = -1; side <= 1; side += 2) {
-      const wx = this.fkX + this.fkRightX * REAR_WHEEL_X * side + this.fkFwdX * REAR_WHEEL_Z;
-      const wy = this.fkY + REAR_WHEEL_Y + 0.2;
-      const wz = this.fkZ + this.fkRightZ * REAR_WHEEL_X * side + this.fkFwdZ * REAR_WHEEL_Z;
+      const wx = this.fkX + this.fkRightX * this.fa.rearX * side + this.fkFwdX * this.fa.rearZ;
+      const wy = this.fkY + this.fa.rearY + 0.2;
+      const wz = this.fkZ + this.fkRightZ * this.fa.rearX * side + this.fkFwdZ * this.fa.rearZ;
       // Flash core
       this.spawnHot(wx, wy, wz, k.vx * 0.8, 0, k.vz * 0.8, 0.15 + tier * 0.02, 0.5 + tier * 0.16, c0[0], c0[1], c0[2], 1, HOT_FLASH, 0, 0, 0, 1.6);
       // Radial streak ring
@@ -1124,13 +1138,19 @@ export class VfxAndEntityPool {
     }
   }
 
-  /** Short backward burst of hot flame streaks + nozzle flashes from both exhausts. */
+  /** Short burst of hot flame streaks + nozzle flashes from every exhaust (pipe axis aware). */
   private emitExhaustBurst(k: KartState, count: number, r: number, g: number, b: number): void {
-    for (let side = -1; side <= 1; side += 2) {
-      const ex = this.fkX + this.fkRightX * EXHAUST_X * side + this.fkFwdX * EXHAUST_Z;
-      const ey = this.fkY + EXHAUST_Y;
-      const ez = this.fkZ + this.fkRightZ * EXHAUST_X * side + this.fkFwdZ * EXHAUST_Z;
-      this.spawnHot(ex, ey, ez, k.vx * 0.9, 0, k.vz * 0.9, 0.12, 0.42, 1.0, 0.62, 0.14, 1, HOT_FLASH, 0, 0, 0, 1.5);
+    const fa = this.fa;
+    // Stacks that point up (chimneys) throw embers skyward; legacy pipes stay level
+    const up = Math.max(0, fa.dirU - 0.03);
+    for (let p = 0; p < fa.count; p++) {
+      const side = exhaustSideSign(fa.count, p);
+      const ex = this.fkX + this.fkRightX * fa.exX * side + this.fkFwdX * fa.exZ;
+      const ey = this.fkY + fa.exY;
+      const ez = this.fkZ + this.fkRightZ * fa.exX * side + this.fkFwdZ * fa.exZ;
+      const hx = this.fkRightX * fa.dirR * side + this.fkFwdX * fa.dirF;
+      const hz = this.fkRightZ * fa.dirR * side + this.fkFwdZ * fa.dirF;
+      this.spawnHot(ex, ey, ez, k.vx * 0.9, 0, k.vz * 0.9, 0.12, 0.42 * fa.plumeWidth, 1.0, 0.62, 0.14, 1, HOT_FLASH, 0, 0, 0, 1.5);
       for (let e = 0; e < count; e++) {
         const back = 9 + this.rand() * 10;
         const spread = (this.rand() - 0.5) * 2.6;
@@ -1139,9 +1159,9 @@ export class VfxAndEntityPool {
           ex,
           ey + (this.rand() - 0.5) * 0.12,
           ez,
-          k.vx * 0.5 - this.fkFwdX * back + this.fkRightX * spread,
-          0.4 + this.rand() * 1.6,
-          k.vz * 0.5 - this.fkFwdZ * back + this.fkRightZ * spread,
+          k.vx * 0.5 + hx * back + this.fkRightX * spread,
+          0.4 + this.rand() * 1.6 + up * back,
+          k.vz * 0.5 + hz * back + this.fkRightZ * spread,
           0.16 + this.rand() * 0.14,
           0.09 + this.rand() * 0.05,
           hotCore ? 1.0 : r,
@@ -1651,15 +1671,20 @@ export class VfxAndEntityPool {
         //    attached per-frame in writeFlamePlumes so they never lag the kart)
         if ((k.boostTimer > 0 || k.goldenTimer > 0) && this.rand() < 0.7) {
           const isGold = k.goldenTimer > 0;
-          const side = this.rand() > 0.5 ? 1 : -1;
+          const fa = this.fa;
+          const sideRoll = this.rand();
+          const side = fa.count === 1 ? 1 : sideRoll > 0.5 ? 1 : -1;
           const back = 7 + this.rand() * 6;
+          const hx = rightX * fa.dirR * side + fwdX * fa.dirF;
+          const hz = rightZ * fa.dirR * side + fwdZ * fa.dirF;
+          const up = Math.max(0, fa.dirU - 0.03);
           this.spawnHot(
-            this.fkX + rightX * EXHAUST_X * side + fwdX * (EXHAUST_Z - 0.3),
-            this.fkY + EXHAUST_Y + (this.rand() - 0.5) * 0.1,
-            this.fkZ + rightZ * EXHAUST_X * side + fwdZ * (EXHAUST_Z - 0.3),
-            k.vx * 0.55 - fwdX * back + (this.rand() - 0.5) * 1.6,
-            0.4 + this.rand() * 1.2,
-            k.vz * 0.55 - fwdZ * back + (this.rand() - 0.5) * 1.6,
+            this.fkX + rightX * fa.exX * side + fwdX * fa.exZ + hx * 0.3,
+            this.fkY + fa.exY + up * 0.3 + (this.rand() - 0.5) * 0.1,
+            this.fkZ + rightZ * fa.exX * side + fwdZ * fa.exZ + hz * 0.3,
+            k.vx * 0.55 + hx * back + (this.rand() - 0.5) * 1.6,
+            0.4 + this.rand() * 1.2 + up * back,
+            k.vz * 0.55 + hz * back + (this.rand() - 0.5) * 1.6,
             0.14 + this.rand() * 0.1,
             0.06 + this.rand() * 0.04,
             1.0,
@@ -1762,9 +1787,9 @@ export class VfxAndEntityPool {
               const back = 1.8 + this.rand() * 2.6 * speedK;
               this.groundTint(gt);
               this.spawnDust(
-                this.fkX + rightX * REAR_WHEEL_X * side + fwdX * (REAR_WHEEL_Z - 0.15),
+                this.fkX + rightX * this.fa.rearX * side + fwdX * (this.fa.rearZ - 0.15),
                 this.fkY + 0.14,
-                this.fkZ + rightZ * REAR_WHEEL_X * side + fwdZ * (REAR_WHEEL_Z - 0.15),
+                this.fkZ + rightZ * this.fa.rearX * side + fwdZ * (this.fa.rearZ - 0.15),
                 k.vx * 0.35 - fwdX * back + rightX * lat,
                 1.4 + this.rand() * 2.2,
                 k.vz * 0.35 - fwdZ * back + rightZ * lat,
@@ -1800,9 +1825,9 @@ export class VfxAndEntityPool {
           } else if (gt === GroundType.Lava && this.rand() < 0.75) {
             const side = this.rand() > 0.5 ? -1 : 1;
             this.spawnHot(
-              this.fkX + rightX * REAR_WHEEL_X * side + fwdX * REAR_WHEEL_Z,
+              this.fkX + rightX * this.fa.rearX * side + fwdX * this.fa.rearZ,
               this.fkY + 0.18,
-              this.fkZ + rightZ * REAR_WHEEL_X * side + fwdZ * REAR_WHEEL_Z,
+              this.fkZ + rightZ * this.fa.rearX * side + fwdZ * this.fa.rearZ,
               k.vx * 0.3 - fwdX * 3 + (this.rand() - 0.5) * 2.5,
               3.0 + this.rand() * 3.4,
               k.vz * 0.3 - fwdZ * 3 + (this.rand() - 0.5) * 2.5,
@@ -1840,9 +1865,9 @@ export class VfxAndEntityPool {
 
             // Compact shockwave ring around rear tires so each tier pops!
             this.spawnShockwave(
-              this.fkX + this.fkFwdX * REAR_WHEEL_Z,
+              this.fkX + this.fkFwdX * this.fa.rearZ,
               this.fkY + 0.22,
-              this.fkZ + this.fkFwdZ * REAR_WHEEL_Z,
+              this.fkZ + this.fkFwdZ * this.fa.rearZ,
               1.85 + ev.tier * 0.52,
               c[0],
               c[1],
@@ -2717,7 +2742,11 @@ export class VfxAndEntityPool {
       tipG += trick * (0.55 - tipG) * 0.8;
       tipB += trick * 0.12;
 
-      for (let side = -1; side <= 1; side += 2) {
+      const fa = this.fa;
+      const plumeWidth = baseWidth * fa.plumeWidth;
+      for (let p = 0; p < fa.count; p++) {
+        // Single pipes / thrusters fire one plume from their real tip; twins mirror
+        const side = exhaustSideSign(fa.count, p);
         const seed = i * 1.37 + (side > 0 ? 0.71 : 0);
         // Layered pseudo-noise flicker (stable at any frame rate: a pure function of time)
         const f1 = Math.sin(timeSec * 47 + seed * 5.1);
@@ -2727,13 +2756,14 @@ export class VfxAndEntityPool {
         const len = baseLen * flicker;
         const wob = 0.05 * f2;
 
-        const ex = this.fkX + this.fkRightX * EXHAUST_X * side + this.fkFwdX * EXHAUST_Z;
-        const ey = this.fkY + EXHAUST_Y;
-        const ez = this.fkZ + this.fkRightZ * EXHAUST_X * side + this.fkFwdZ * EXHAUST_Z;
-        // Plume axis: backwards, a touch upward, with a slight sideways wobble
-        const axX = -this.fkFwdX + this.fkRightX * wob;
-        const axY = 0.03; // near-horizontal so the plume reads from the high chase angle
-        const axZ = -this.fkFwdZ + this.fkRightZ * wob;
+        const ex = this.fkX + this.fkRightX * fa.exX * side + this.fkFwdX * fa.exZ;
+        const ey = this.fkY + fa.exY;
+        const ez = this.fkZ + this.fkRightZ * fa.exX * side + this.fkFwdZ * fa.exZ;
+        // Plume axis along the pipe (legacy: backwards, a touch upward so it reads from the
+        // high chase angle; chimneys: skyward) with a slight sideways wobble
+        const axX = this.fkFwdX * fa.dirF + this.fkRightX * (fa.dirR * side + wob);
+        const axY = fa.dirU;
+        const axZ = this.fkFwdZ * fa.dirF + this.fkRightZ * (fa.dirR * side + wob);
         const axInv = 1 / Math.sqrt(axX * axX + axY * axY + axZ * axZ);
         const ux = axX * axInv;
         const uy = axY * axInv;
@@ -2741,13 +2771,13 @@ export class VfxAndEntityPool {
 
         // Outer plume (longest, red tips)
         let h = len * 0.5;
-        this.writeHotInstance(n++, ex + ux * h, ey + uy * h, ez + uz * h, ux * h, uy * h, uz * h, baseWidth, tipR, tipG, tipB, 0.35, 0.85, HOT_FLAME, 0);
+        this.writeHotInstance(n++, ex + ux * h, ey + uy * h, ez + uz * h, ux * h, uy * h, uz * h, plumeWidth, tipR, tipG, tipB, 0.35, 0.85, HOT_FLAME, 0);
         // Mid plume (orange)
         h = len * 0.36;
-        this.writeHotInstance(n++, ex + ux * h, ey + uy * h, ez + uz * h, ux * h, uy * h, uz * h, baseWidth * 0.7, 1.0, 0.42 + trick * 0.3, 0.08, 0.7, 0.9, HOT_FLAME, 0);
+        this.writeHotInstance(n++, ex + ux * h, ey + uy * h, ez + uz * h, ux * h, uy * h, uz * h, plumeWidth * 0.7, 1.0, 0.42 + trick * 0.3, 0.08, 0.7, 0.9, HOT_FLAME, 0);
         // White-yellow core
         h = len * 0.22;
-        this.writeHotInstance(n++, ex + ux * h, ey + uy * h, ez + uz * h, ux * h, uy * h, uz * h, baseWidth * 0.42, 1.0, 0.92, 0.5, 1.0, 1.0, HOT_FLAME, 0);
+        this.writeHotInstance(n++, ex + ux * h, ey + uy * h, ez + uz * h, ux * h, uy * h, uz * h, plumeWidth * 0.42, 1.0, 0.92, 0.5, 1.0, 1.0, HOT_FLAME, 0);
         // Nozzle glow disc (reads well even when viewed straight down the pipe)
         this.writeHotInstance(
           n++,
@@ -2757,7 +2787,7 @@ export class VfxAndEntityPool {
           0,
           0,
           0,
-          baseWidth * (1.05 + 0.2 * f3) * (1 + kick * 0.4),
+          plumeWidth * (1.05 + 0.2 * f3) * (1 + kick * 0.4),
           1.0,
           0.6 + trick * 0.3,
           0.14 + trick * 0.3,

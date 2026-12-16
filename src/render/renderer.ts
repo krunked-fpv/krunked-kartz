@@ -84,6 +84,8 @@ export class GameRenderer {
   private readonly kartModels: KartModelManager;
   /** Kart style drawn last frame (null until the first race frame) */
   private activeKartStyle: KartStyle | null = null;
+  /** VFX anchor look-up into the 3D rigs (installed only while 3D Arcade draws) */
+  private readonly kartAnchorProvider = (kartId: number) => this.kartModels.getAnchorsForKartId(kartId);
   private readonly vfxPool: VfxAndEntityPool;
   private readonly cameraRig: CameraRig;
   private readonly trophyRoom: TrophyRoomScene;
@@ -517,6 +519,8 @@ export class GameRenderer {
     if (use3d) {
       this.kartModels.syncFromState(state, characters, alpha, this.compiledTrack, this.elapsedSec, dt);
     }
+    // Flames / sparks / kick-up / skids leave the real pipe tips + rear tyres of each 3D rig
+    this.vfxPool.setKartAnchorProvider(use3d ? this.kartAnchorProvider : null);
     this.kartSprites.syncFromState(state, characters, alpha, this.compiledTrack, this.elapsedSec, dt);
     this.vfxPool.update(state, dt, alpha, this.elapsedSec);
     this.processCameraEvents(state);

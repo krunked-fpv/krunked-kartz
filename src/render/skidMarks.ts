@@ -9,11 +9,14 @@
 
 import * as THREE from 'three';
 import { GroundType, MAX_KARTS, type SimState } from '../contracts/index.js';
+import type { KartAnchorProvider } from './kartFxAnchors.js';
 
 const MAX_SKIDS = 512;
 const SKID_Y_OFFSET = 0.045;
 const REAR_OFFSET = 0.92;
 const TIRE_HALF_TRACK = 0.72;
+// Legacy sprite rear tyre sits 0.78 m back; marks start 0.14 m behind the contact patch
+const LEGACY_REAR_WHEEL_Z = -0.78;
 const MIN_SEG_DIST = 0.52;
 const MAX_SEG_DIST = 7.5;
 
@@ -113,6 +116,8 @@ export class SkidMarkPool {
   private readonly slots: SkidSlot[] = [];
   private readonly trackers: KartTireTracker[] = [];
   private cursor = 0;
+  /** 3D Arcade rigs: real per-chassis rear track (null = legacy billboard track) */
+  private anchorProvider: KartAnchorProvider | null = null;
 
   private readonly colorAlphaArray = new Float32Array(MAX_SKIDS * 4);
   private readonly styleArray = new Float32Array(MAX_SKIDS);
@@ -121,6 +126,10 @@ export class SkidMarkPool {
 
   // Zero-allocation scratch object
   private readonly dummy = new THREE.Object3D();
+
+  setAnchorProvider(provider: KartAnchorProvider | null): void {
+    this.anchorProvider = provider;
+  }
 
   constructor() {
     this.geo = new THREE.PlaneGeometry(1, 1);
@@ -274,10 +283,14 @@ export class SkidMarkPool {
       const sinY = Math.sin(k.yaw);
       const cosY = Math.cos(k.yaw);
       // forward = (sinY, cosY), right = (-cosY, sinY)
-      const rearX = k.x - sinY * REAR_OFFSET;
-      const rearZ = k.z - cosY * REAR_OFFSET;
-      const rightX = -cosY * TIRE_HALF_TRACK;
-      const rightZ = sinY * TIRE_HALF_TRACK;
+      const anchors = this.anchorProvider ? this.anchorProvider(k.id) : null;
+      // Same trailing gap behind the tyre as the legacy sprite (0.92 - 0.78 = 0.14 m)
+      const rearOffset = anchors ? REAR_OFFSET - (anchors.rearWheel[2] - LEGACY_REAR_WHEEL_Z) : REAR_OFFSET;
+      const halfTrack = anchors ? anchors.rearWheel[0] : TIRE_HALF_TRACK;
+      const rearX = k.x - sinY * rearOffset;
+      const rearZ = k.z - cosY * rearOffset;
+      const rightX = -cosY * halfTrack;
+      const rightZ = sinY * halfTrack;
 
       const lx = rearX - rightX;
       const lz = rearZ - rightZ;

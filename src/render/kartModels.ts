@@ -272,6 +272,8 @@ interface RigSlot {
   active: boolean;
   baseVisible: boolean;
   slotIndex: number;
+  /** Sim kart id currently drawn by this rig (-1 = none) */
+  kartId: number;
   isGhost: boolean;
   charId: string;
   tpl: RigTemplate | null;
@@ -463,6 +465,7 @@ export class KartModelManager {
       active: false,
       baseVisible: false,
       slotIndex,
+      kartId: -1,
       isGhost,
       charId: '',
       tpl: null,
@@ -626,8 +629,18 @@ export class KartModelManager {
     return slot.tpl.anchors;
   }
 
+  /** Anchors for the rig drawing sim kart `kartId` (null when no 3D rig draws it). */
+  getAnchorsForKartId(kartId: number): KartFxAnchors | null {
+    for (let i = 0; i < this.slots.length; i++) {
+      const slot = this.slots[i];
+      if (slot.active && slot.kartId === kartId && slot.tpl) return slot.tpl.anchors;
+    }
+    return null;
+  }
+
   private hideSlot(slot: RigSlot): void {
     slot.active = false;
+    slot.kartId = -1;
     slot.baseVisible = false;
     slot.root.visible = false;
     slot.shadow.visible = false;
@@ -659,6 +672,7 @@ export class KartModelManager {
       }
       slot.active = true;
       slot.slotIndex = kart.slot;
+      slot.kartId = kart.id;
       this.bindRig(slot, charDef);
       this.animateKart(slot, kart, state.tick, alpha, compiledTrack, timeSec, safeDt, isCountdown);
     }
