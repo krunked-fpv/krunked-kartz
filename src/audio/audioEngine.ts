@@ -1,5 +1,6 @@
 import type {
   AudioSettings,
+  IncomingThreatInfo,
   KartState,
   PackManifest,
   SimEvent,
@@ -10,12 +11,13 @@ import {
   KartEngineDsp,
   MAX_POLYPHONY,
   VoiceBudget,
+  clamp,
   clamp01,
   createWhiteNoiseBuffer,
   getAudioContextCtor,
   smoothParam,
 } from './engineDsp.js';
-import { SynthSfx, type UiSoundKind } from './synthSfx.js';
+import { SynthSfx, type ThreatRadarKind, type UiSoundKind } from './synthSfx.js';
 import { SynthMusic, resolveTrackKey, type MusicTrackKey } from './synthMusic.js';
 
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
@@ -69,6 +71,41 @@ function distanceAttenuation(
   if (dist <= 8) return 1.0;
   if (dist >= maxDist) return 0;
   return clamp01(1 - (dist - 8) / (maxDist - 8)) * 0.85;
+}
+
+/**
+ * Stereo position (-1 left .. +1 right) of a world point relative to a single listener kart's
+ * heading. Returns 0 (centered) in split-screen or when the source is on top of the listener.
+ */
+function stereoPan(x: number, z: number, listeners: readonly KartState[]): number {
+  if (listeners.length !== 1) return 0;
+  const k = listeners[0];
+  const dx = x - k.x;
+  const dz = z - k.z;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 1.5) return 0;
+  // Matches sim rightFromYaw(): (-cos(yaw), sin(yaw))
+  const lateral = (dx * -Math.cos(k.yaw) + dz * Math.sin(k.yaw)) / dist;
+  return clamp(lateral * 0.75, -0.75, 0.75);
+}
+
+/** Maps a sim threat projectile to one of the three radar voices. */
+export function threatRadarKind(kind: IncomingThreatInfo['kind']): ThreatRadarKind {
+  if (kind === 'loconut') return 'loconut';
+  if (kind === 'pumpking') return 'pumpking';
+  return 'rear';
+}
+
+/**
+ * Radar beep interval (sec): slow, calm pings far away accelerating smoothly to a frantic
+ * ~11 Hz alarm at point-blank. Pumpking pulses are heavier and ~35% slower.
+ */
+export function threatBeepInterval(threat: Pick<IncomingThreatInfo, 'distance' | 'urgency' | 'kind'>): number {
+  const proximity = clamp01(1 - threat.distance / 52);
+  const u = Math.max(clamp01(threat.urgency), proximity);
+  const base = 0.088 + 0.42 * Math.pow(1 - u, 1.4);
+  const scaled = threat.kind === 'pumpking' ? base * 1.35 : base;
+  return clamp(scaled, 0.085, 0.62);
 }
 
 function kartEventGain(
@@ -142,6 +179,17 @@ export class AudioEngine {
   private trackedPrevGear = -1;
   private lastOvertakeAtSec = -100;
   private lastGearUpshiftAtSec = -100;
+
+  // Incoming-threat lock-on radar
+  private radarProjectileId = -1;
+  private nextRadarBeepAt = 0;
+  // Triple-melon orbit hum cadence
+  private nextOrbitHumAt = 0;
+  // Final-lap stinger fires once per race (split-screen safe)
+  private finalLapStingerPlayed = false;
+  private lastSimTick = -1;
+  // Pause-menu music duck
+  private gameplayPaused = false;
 
   constructor(packManager?: PackManager) {
     this.packManager = packManager ?? null;
@@ -219,8 +267,46 @@ export class AudioEngine {
       this.appliedBossFight = false;
     }
     this.musicActive = true;
+    // Any explicit music context (restart, quit to menu, podium...) means we've left the pause menu
+    this.gameplayPaused = false;
+    this.synthMusic?.setDucked(false);
 
     this.syncMusicToSequencer(trackChanged);
+  }
+
+  /**
+   * Pause-menu hook: ducks & muffles the music, instantly silences the engine bus,
+   * and cuts any active threat radar. Unpausing restores the music smoothly.
+   */
+  setGameplayPaused(paused: boolean): void {
+    if (this.disposed) return;
+    this.gameplayPaused = paused;
+    this.synthMusic?.setDucked(paused);
+    if (paused) {
+      this.engineDsp?.pause();
+      this.resetRadar();
+    }
+  }
+
+  /** Read-only snapshot of live audio state for tests and the debug API. */
+  getAudioDebugState(): {
+    radarActive: boolean;
+    radarProjectileId: number;
+    musicDucked: boolean;
+    finalLapHandoffPending: boolean;
+    engineActive: boolean;
+    activeVoices: number;
+  } {
+    const now = this.ctx?.currentTime ?? 0;
+    const handoff = this.synthMusic?.getHandoffTime() ?? 0;
+    return {
+      radarActive: this.radarProjectileId >= 0,
+      radarProjectileId: this.radarProjectileId,
+      musicDucked: this.synthMusic?.isDucked() ?? this.gameplayPaused,
+      finalLapHandoffPending: handoff > 0 && now < handoff,
+      engineActive: this.engineDsp?.isActive() ?? false,
+      activeVoices: this.getActiveVoiceCount(),
+    };
   }
 
   /**
@@ -267,6 +353,7 @@ export class AudioEngine {
     this.rouletteTickCounter = 0;
     this.prevProjectileBounces.clear();
     this.resetKartTracking();
+    this.resetRadar();
   }
 
   /**
@@ -286,6 +373,12 @@ export class AudioEngine {
     }
 
     const primaryKart = listeners[0] ?? null;
+
+    // Re-arm the once-per-race final-lap stinger on countdown or a restarted sim
+    if (state.phase === 'countdown' || state.tick < this.lastSimTick) {
+      this.finalLapStingerPlayed = false;
+    }
+    this.lastSimTick = state.tick;
 
     // Detect final-lap or race-go events & live lap/golden states
     let sawListenerFinalLap = false;
@@ -418,11 +511,11 @@ export class AudioEngine {
           this.lastOvertakeAtSec = nowSec;
         }
 
-        // 3. Subtle high-gear upshift flutter/pop (gear >= 3, cooldown-throttled)
+        // 3. Crisp exhaust pop on upshifts (gear >= 2, cooldown-throttled)
         if (
           primaryKart.grounded &&
           this.trackedPrevGear >= 0 &&
-          primaryKart.gear >= 3 &&
+          primaryKart.gear >= 2 &&
           primaryKart.gear > this.trackedPrevGear &&
           nowSec - this.lastGearUpshiftAtSec >= 0.35
         ) {
@@ -466,8 +559,43 @@ export class AudioEngine {
       }
     }
 
-    if (!this.synthSfx || this.settings.muted || this.settings.masterVolume <= 0.001 || this.settings.sfxVolume <= 0.001) {
+    const sfxAudible =
+      this.synthSfx !== null &&
+      !this.settings.muted &&
+      this.settings.masterVolume > 0.001 &&
+      this.settings.sfxVolume > 0.001;
+
+    // FINAL LAP!: brassy stinger, then the music re-enters at 1.12x exactly as it ends.
+    // (If SFX are silent the tempo lift still applies, just without the duck-out gap.)
+    if (sawListenerFinalLap && !this.finalLapStingerPlayed) {
+      this.finalLapStingerPlayed = true;
+      const stingerSec = sfxAudible && this.synthSfx ? this.synthSfx.playFinalLap() : 0;
+      if (this.musicActive && stingerSec > 0) {
+        this.synthMusic?.beginFinalLapStinger(stingerSec);
+      }
+    }
+
+    if (!sfxAudible || !this.synthSfx) {
+      this.resetRadar();
       return;
+    }
+
+    // Incoming-threat lock-on radar & triple-melon orbit hum
+    const ctxNow = this.ctx.currentTime;
+    this.updateThreatRadar(state, listeners, ctxNow);
+    if (
+      primaryKart &&
+      state.phase === 'racing' &&
+      primaryKart.orbitMelons > 0 &&
+      primaryKart.alive &&
+      !primaryKart.finished
+    ) {
+      if (ctxNow >= this.nextOrbitHumAt) {
+        this.synthSfx.playOrbitHum(primaryKart.orbitMelons, 0.9);
+        this.nextOrbitHumAt = ctxNow + 0.42;
+      }
+    } else {
+      this.nextOrbitHumAt = 0;
     }
 
     // Fire expressive kart transition SFX cues cleanly within the 24-voice budget
@@ -477,7 +605,7 @@ export class AudioEngine {
     if (overtakeRank > 0) {
       this.synthSfx.playOvertakeWhoosh(overtakeRank, 0.85);
     }
-    if (upshiftGear >= 3) {
+    if (upshiftGear >= 2) {
       this.synthSfx.playGearUpshift(upshiftGear, 0.45);
     }
 
@@ -498,12 +626,13 @@ export class AudioEngine {
       this.rouletteTickCounter = 0;
     }
 
-    // Play detected green melon bounces with spatial attenuation
+    // Play detected green melon bounces with spatial attenuation & stereo placement
     for (let i = 0; i < bouncedMelons.length; i++) {
       const m = bouncedMelons[i];
       const gain = distanceAttenuation(m.x, m.y, m.z, listeners, 46);
       if (gain > 0.05) {
-        this.synthSfx.playMelonBounce(gain);
+        const sfx = this.synthSfx;
+        sfx.withSpatial(stereoPan(m.x, m.z, listeners), () => sfx.playMelonBounce(gain));
       }
     }
 
@@ -611,6 +740,59 @@ export class AudioEngine {
   // ---------------------------------------------------------------------------
   // INTERNAL SETUP & EXHAUSTIVE EVENT ROUTING
   // ---------------------------------------------------------------------------
+
+  private resetRadar(): void {
+    this.radarProjectileId = -1;
+    this.nextRadarBeepAt = 0;
+    this.nextOrbitHumAt = 0;
+  }
+
+  /**
+   * Drives the lock-on radar: an acquisition chirp when a new threat locks on, then
+   * rhythmic beeps whose cadence accelerates as it closes. Stops the instant the sim
+   * clears the threat (dodged, blocked, hit, out of range) or the race isn't live.
+   */
+  private updateThreatRadar(state: SimState, listeners: readonly KartState[], now: number): void {
+    const sfx = this.synthSfx;
+    // Sticky lock: keep tracking the current projectile while any listener still sees it,
+    // so two near-equal threats (split-screen) can't flip-flop and starve the beeps.
+    let threat: IncomingThreatInfo | null = null;
+    let locked: IncomingThreatInfo | null = null;
+    if (state.phase === 'racing') {
+      for (let i = 0; i < listeners.length; i++) {
+        const k = listeners[i];
+        const t = k.incomingThreat;
+        if (!t || !k.alive || k.finished || k.respawnTimer > 0) continue;
+        if (t.projectileId === this.radarProjectileId) locked = t;
+        if (!threat || t.urgency > threat.urgency) threat = t;
+      }
+    }
+    if (locked) threat = locked;
+
+    if (!threat || !sfx) {
+      this.radarProjectileId = -1;
+      this.nextRadarBeepAt = 0;
+      return;
+    }
+
+    const kind = threatRadarKind(threat.kind);
+    // Threat lateral offset is signed meters on the kart's right axis
+    const pan = listeners.length === 1 ? clamp(threat.lateralOffset / 8, -1, 1) : 0;
+
+    if (threat.projectileId !== this.radarProjectileId) {
+      this.radarProjectileId = threat.projectileId;
+      sfx.playThreatLock(kind, pan, 1.0);
+      this.nextRadarBeepAt = now + 0.16;
+      return;
+    }
+
+    if (now >= this.nextRadarBeepAt) {
+      sfx.playThreatBeep(kind, threat.urgency, pan, 1.0);
+      const interval = threatBeepInterval(threat);
+      // Never let a stale schedule fire a burst of catch-up beeps
+      this.nextRadarBeepAt = Math.max(this.nextRadarBeepAt + interval, now + interval * 0.5);
+    }
+  }
 
   private resetKartTracking(): void {
     this.trackedKartId = -1;
@@ -807,6 +989,13 @@ export class AudioEngine {
     this.failedAudioKeys.clear();
   }
 
+  /** Stereo pan for an event emitted by `kartId`: centered for listener karts. */
+  private panForKart(kartId: number, state: SimState, listeners: readonly KartState[]): number {
+    if (isListenerKart(kartId, listeners)) return 0;
+    const kart = findKartById(state.karts, kartId);
+    return kart ? stereoPan(kart.x, kart.z, listeners) : 0;
+  }
+
   private dispatchSimEvent(
     ev: SimEvent,
     state: SimState,
@@ -832,7 +1021,8 @@ export class AudioEngine {
 
       case 'kart_trick':
         if (isListenerKart(ev.kartId, listeners)) {
-          sfx.playDriftTierUp(2, 0.92);
+          const trickster = findKartById(state.karts, ev.kartId);
+          sfx.playTrick(trickster?.trickCount ?? 0, 0.95);
         }
         return;
 
@@ -851,8 +1041,9 @@ export class AudioEngine {
       case 'boostTrigger': {
         const gain = kartEventGain(ev.kartId, state.karts, listeners, 0.45);
         if (gain > 0.05) {
-          const audioSource = ev.source === 'trick' ? 'pad' : ev.source;
-          sfx.playBoost(ev.tier, audioSource, gain);
+          sfx.withSpatial(this.panForKart(ev.kartId, state, listeners), () =>
+            sfx.playBoost(ev.tier, ev.source, gain)
+          );
         }
         return;
       }
@@ -864,11 +1055,12 @@ export class AudioEngine {
         return;
 
       case 'wallHit': {
-        const gain = isListenerKart(ev.kartId, listeners)
-          ? 1.0
-          : distanceAttenuation(ev.x, ev.y, ev.z, listeners, 36) * 0.5;
+        const own = isListenerKart(ev.kartId, listeners);
+        const gain = own ? 1.0 : distanceAttenuation(ev.x, ev.y, ev.z, listeners, 36) * 0.5;
         if (gain > 0.05) {
-          sfx.playWallHit(ev.intensity, gain);
+          sfx.withSpatial(own ? 0 : stereoPan(ev.x, ev.z, listeners), () =>
+            sfx.playWallHit(ev.intensity, gain)
+          );
         }
         return;
       }
@@ -880,7 +1072,10 @@ export class AudioEngine {
           ? 1.0
           : distanceAttenuation(ev.x, ev.y, ev.z, listeners, 36) * 0.5;
         if (gain > 0.05) {
-          sfx.playKartBump(gain);
+          // Bumps involving us still pan toward the side we got hit from
+          sfx.withSpatial(stereoPan(ev.x, ev.z, listeners) * (involvesListener ? 0.6 : 1), () =>
+            sfx.playKartBump(gain)
+          );
         }
         return;
       }
@@ -900,29 +1095,32 @@ export class AudioEngine {
       case 'itemUse': {
         const gain = kartEventGain(ev.kartId, state.karts, listeners, 0.55);
         if (gain > 0.05) {
-          sfx.playItemUse(ev.item, gain);
+          sfx.withSpatial(this.panForKart(ev.kartId, state, listeners), () =>
+            sfx.playItemUse(ev.item, gain)
+          );
         }
         return;
       }
 
       case 'itemHit': {
-        const involvesListener =
-          isListenerKart(ev.victimId, listeners) || isListenerKart(ev.attackerId, listeners);
+        const victimIsListener = isListenerKart(ev.victimId, listeners);
+        const involvesListener = victimIsListener || isListenerKart(ev.attackerId, listeners);
         const gain = involvesListener
           ? 1.0
           : distanceAttenuation(ev.x, ev.y, ev.z, listeners, 48) * 0.65;
         if (gain > 0.05) {
-          sfx.playItemHit(ev.kind, gain);
+          sfx.withSpatial(victimIsListener ? 0 : stereoPan(ev.x, ev.z, listeners), () =>
+            sfx.playItemHit(ev.kind, gain)
+          );
         }
         return;
       }
 
       case 'shieldBlock': {
-        const gain = isListenerKart(ev.kartId, listeners)
-          ? 1.0
-          : distanceAttenuation(ev.x, ev.y, ev.z, listeners, 42) * 0.6;
+        const own = isListenerKart(ev.kartId, listeners);
+        const gain = own ? 1.0 : distanceAttenuation(ev.x, ev.y, ev.z, listeners, 42) * 0.6;
         if (gain > 0.05) {
-          sfx.playShieldBlock(gain);
+          sfx.withSpatial(own ? 0 : stereoPan(ev.x, ev.z, listeners), () => sfx.playShieldBlock(gain));
         }
         return;
       }
@@ -930,7 +1128,9 @@ export class AudioEngine {
       case 'explosion': {
         const gain = distanceAttenuation(ev.x, ev.y, ev.z, listeners, 72);
         if (gain > 0.05) {
-          sfx.playExplosion(ev.radius, Math.max(0.28, gain));
+          sfx.withSpatial(stereoPan(ev.x, ev.z, listeners) * 0.8, () =>
+            sfx.playExplosion(ev.radius, Math.max(0.28, gain))
+          );
         }
         return;
       }
@@ -960,9 +1160,7 @@ export class AudioEngine {
         return;
 
       case 'finalLap':
-        if (isListenerKart(ev.kartId, listeners)) {
-          sfx.playFinalLap();
-        }
+        // Handled in updateFromSim (stinger + music handoff, once per race)
         return;
 
       case 'kartFinish':
@@ -980,7 +1178,7 @@ export class AudioEngine {
       case 'cannonLaunch': {
         const gain = kartEventGain(ev.kartId, state.karts, listeners, 0.55);
         if (gain > 0.05) {
-          sfx.playCannonLaunch(gain);
+          sfx.withSpatial(this.panForKart(ev.kartId, state, listeners), () => sfx.playCannonLaunch(gain));
         }
         return;
       }
@@ -1011,7 +1209,9 @@ export class AudioEngine {
       case 'glovePunch': {
         const gain = kartEventGain(ev.kartId, state.karts, listeners, 0.65);
         if (gain > 0.05) {
-          sfx.playGlovePunch(ev.hit, gain);
+          sfx.withSpatial(this.panForKart(ev.kartId, state, listeners), () =>
+            sfx.playGlovePunch(ev.hit, gain)
+          );
         }
         return;
       }

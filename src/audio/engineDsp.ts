@@ -1,6 +1,7 @@
 import {
   GEARBOX_CURVE,
   GroundType,
+  SLIPSTREAM_CONFIG,
   START_REV_CONFIG,
   type KartState,
   type SimPhase,
@@ -211,37 +212,85 @@ export class VoiceBudget {
   }
 }
 
-const CONTINUOUS_ENGINE_VOICES = 3;
 
 /**
- * Continuous RPM-tracked kart engine synthesizer + drift tire-screech DSP.
- * Uses dual detuned sawtooth/triangle oscillators into a resonant lowpass filter
- * plus a bandpass-filtered noise channel smoothly modulated by drift state.
+ * Continuous audible engine-bus sources reserved against the shared voice budget:
+ * body saw, sub sine, harmonic triangle, and ONE shared looped noise bed that feeds
+ * both the tire-screech and slipstream-wind filter chains. (LFO modulators are
+ * inaudible control oscillators and are not counted as voices.)
+ */
+export const CONTINUOUS_ENGINE_VOICES = 4;
+
+const POP_PRIORITY = 2;
+const MIN_POP_SPACING_SEC = 0.14;
+
+/** Per-drift-tier tire screech shaping (index = driftTier 0..3). Deliberately low-Q & sub-3kHz. */
+const SCREECH_TIER_FREQ = [900, 1060, 1240, 1440] as const;
+const SCREECH_TIER_Q = [2.0, 2.4, 2.8, 3.2] as const;
+const SCREECH_TIER_LEVEL = [0.05, 0.062, 0.074, 0.088] as const;
+const SCREECH_TIER_CHATTER_HZ = [17, 19, 22, 26] as const;
+
+/**
+ * Warm, layered, RPM-tracked kart motor + rubbery drift screech + slipstream wind bed.
+ *
+ * Signal flow:
+ *   body saw ─┐
+ *   sub sine ─┼─> resonant lowpass (Q <= 3) ─> putter AM (firing-rate "putt") ─> engine level ─┐
+ *   harm tri ─┘                                                                              │
+ *   noise bed ─> bandpass ─> tame lowpass ─> chatter AM ─> screech level ────────────────────┼─> warmth lowpass ─> output
+ *            └─> bandpass (low Q) ─> wind level ─────────────────────────────────────────────┘
+ *
+ * The firing-rate amplitude modulation is what turns a flat oscillator buzz into a
+ * believable small-displacement kart motor: deep, distinct putts at idle that smear
+ * into a smooth hum at high RPM. Everything ends in a fixed ~3.4 kHz warmth lowpass
+ * so nothing in the engine bus can get piercing over a full Grand Prix.
  */
 export class KartEngineDsp {
   private readonly ctx: AudioContext;
   private readonly voiceBudget: VoiceBudget;
+  private readonly noiseBuffer: AudioBuffer;
 
   private readonly outputGain: GainNode;
-  private readonly engineFilter: BiquadFilterNode;
-  private readonly engineGain: GainNode;
-  private readonly sawOsc: OscillatorNode;
-  private readonly sawMix: GainNode;
-  private readonly triOsc: OscillatorNode;
-  private readonly triMix: GainNode;
+  private readonly warmthFilter: BiquadFilterNode;
 
-  private readonly screechSource: AudioBufferSourceNode;
+  // Motor layers
+  private readonly bodyOsc: OscillatorNode;
+  private readonly bodyMix: GainNode;
+  private readonly subOsc: OscillatorNode;
+  private readonly subMix: GainNode;
+  private readonly harmOsc: OscillatorNode;
+  private readonly harmMix: GainNode;
+  private readonly engineFilter: BiquadFilterNode;
+  private readonly putter: GainNode;
+  private readonly amLfo: OscillatorNode;
+  private readonly amDepth: GainNode;
+  private readonly engineGain: GainNode;
+
+  // Shared noise bed -> tire screech + slipstream wind
+  private readonly noiseSrc: AudioBufferSourceNode;
   private readonly screechFilter: BiquadFilterNode;
+  private readonly screechTame: BiquadFilterNode;
+  private readonly screechChatter: GainNode;
+  private readonly chatterLfo: OscillatorNode;
+  private readonly chatterDepth: GainNode;
   private readonly screechGain: GainNode;
+  private readonly windFilter: BiquadFilterNode;
+  private readonly windGain: GainNode;
 
   private active = false;
   private disposed = false;
 
-  // Dynamic gear-shift RPM dip/surge tracking
+  // Gear-shift RPM dip/surge tracking
   private lastKartId = -1;
   private lastGear = -1;
   private lastTick = -1;
   private shiftKickTicks = 0;
+
+  // Countdown throttle-blip pops & over-rev stall backfire tracking
+  private prevRevCharge = 0;
+  private prevStallTicks = 0;
+  private revWasFalling = false;
+  private lastPopAt = -100;
 
   constructor(
     ctx: AudioContext,
@@ -251,70 +300,133 @@ export class KartEngineDsp {
   ) {
     this.ctx = ctx;
     this.voiceBudget = voiceBudget;
+    this.noiseBuffer = noiseBuffer;
 
     const now = ctx.currentTime;
 
     this.outputGain = ctx.createGain();
     this.outputGain.gain.setValueAtTime(0, now);
+
+    this.warmthFilter = ctx.createBiquadFilter();
+    this.warmthFilter.type = 'lowpass';
+    this.warmthFilter.frequency.setValueAtTime(3400, now);
+    this.warmthFilter.Q.setValueAtTime(0.5, now);
+    this.warmthFilter.connect(this.outputGain);
     this.outputGain.connect(destination);
 
-    // Engine voice chain: dual detuned sawtooth + triangle -> resonant lowpass -> engineGain
+    // --- Motor layers -------------------------------------------------------
     this.engineFilter = ctx.createBiquadFilter();
     this.engineFilter.type = 'lowpass';
-    this.engineFilter.frequency.setValueAtTime(340, now);
-    this.engineFilter.Q.setValueAtTime(2.6, now);
+    this.engineFilter.frequency.setValueAtTime(420, now);
+    this.engineFilter.Q.setValueAtTime(1.4, now);
+
+    this.bodyOsc = ctx.createOscillator();
+    this.bodyOsc.type = 'sawtooth';
+    this.bodyOsc.frequency.setValueAtTime(56, now);
+    this.bodyOsc.detune.setValueAtTime(-6, now);
+    this.bodyMix = ctx.createGain();
+    this.bodyMix.gain.setValueAtTime(0.34, now);
+
+    this.subOsc = ctx.createOscillator();
+    this.subOsc.type = 'sine';
+    this.subOsc.frequency.setValueAtTime(28, now);
+    this.subMix = ctx.createGain();
+    this.subMix.gain.setValueAtTime(0.6, now);
+
+    this.harmOsc = ctx.createOscillator();
+    this.harmOsc.type = 'triangle';
+    this.harmOsc.frequency.setValueAtTime(56, now);
+    this.harmOsc.detune.setValueAtTime(7, now);
+    this.harmMix = ctx.createGain();
+    this.harmMix.gain.setValueAtTime(0.22, now);
+
+    this.bodyOsc.connect(this.bodyMix);
+    this.subOsc.connect(this.subMix);
+    this.harmOsc.connect(this.harmMix);
+    this.bodyMix.connect(this.engineFilter);
+    this.subMix.connect(this.engineFilter);
+    this.harmMix.connect(this.engineFilter);
+
+    // Firing-rate amplitude modulation ("putt-putt") on top of a DC base level
+    this.putter = ctx.createGain();
+    this.putter.gain.setValueAtTime(0.7, now);
+    this.amLfo = ctx.createOscillator();
+    this.amLfo.type = 'sine';
+    this.amLfo.frequency.setValueAtTime(28, now);
+    this.amDepth = ctx.createGain();
+    this.amDepth.gain.setValueAtTime(0.3, now);
+    this.amLfo.connect(this.amDepth);
+    this.amDepth.connect(this.putter.gain);
 
     this.engineGain = ctx.createGain();
-    this.engineGain.gain.setValueAtTime(0.08, now);
+    this.engineGain.gain.setValueAtTime(0.09, now);
 
-    this.sawMix = ctx.createGain();
-    this.sawMix.gain.setValueAtTime(0.55, now);
+    this.engineFilter.connect(this.putter);
+    this.putter.connect(this.engineGain);
+    this.engineGain.connect(this.warmthFilter);
 
-    this.triMix = ctx.createGain();
-    this.triMix.gain.setValueAtTime(0.65, now);
-
-    this.sawOsc = ctx.createOscillator();
-    this.sawOsc.type = 'sawtooth';
-    this.sawOsc.frequency.setValueAtTime(62, now);
-    this.sawOsc.detune.setValueAtTime(-7, now);
-
-    this.triOsc = ctx.createOscillator();
-    this.triOsc.type = 'triangle';
-    this.triOsc.frequency.setValueAtTime(62, now);
-    this.triOsc.detune.setValueAtTime(9, now);
-
-    this.sawOsc.connect(this.sawMix);
-    this.triOsc.connect(this.triMix);
-    this.sawMix.connect(this.engineFilter);
-    this.triMix.connect(this.engineFilter);
-    this.engineFilter.connect(this.engineGain);
-    this.engineGain.connect(this.outputGain);
-
-    // Tire screech chain: looped white noise -> resonant bandpass -> screechGain
-    this.screechSource = ctx.createBufferSource();
-    this.screechSource.buffer = noiseBuffer;
-    this.screechSource.loop = true;
+    // --- Shared noise bed: tire screech + slipstream wind --------------------
+    this.noiseSrc = ctx.createBufferSource();
+    this.noiseSrc.buffer = noiseBuffer;
+    this.noiseSrc.loop = true;
 
     this.screechFilter = ctx.createBiquadFilter();
     this.screechFilter.type = 'bandpass';
-    this.screechFilter.frequency.setValueAtTime(1450, now);
-    this.screechFilter.Q.setValueAtTime(6.0, now);
+    this.screechFilter.frequency.setValueAtTime(SCREECH_TIER_FREQ[0], now);
+    this.screechFilter.Q.setValueAtTime(SCREECH_TIER_Q[0], now);
+
+    this.screechTame = ctx.createBiquadFilter();
+    this.screechTame.type = 'lowpass';
+    this.screechTame.frequency.setValueAtTime(2900, now);
+    this.screechTame.Q.setValueAtTime(0.6, now);
+
+    // Rubber "chatter" grain: the tire skips across asphalt instead of hissing
+    this.screechChatter = ctx.createGain();
+    this.screechChatter.gain.setValueAtTime(0.72, now);
+    this.chatterLfo = ctx.createOscillator();
+    this.chatterLfo.type = 'triangle';
+    this.chatterLfo.frequency.setValueAtTime(SCREECH_TIER_CHATTER_HZ[0], now);
+    this.chatterDepth = ctx.createGain();
+    this.chatterDepth.gain.setValueAtTime(0.26, now);
+    this.chatterLfo.connect(this.chatterDepth);
+    this.chatterDepth.connect(this.screechChatter.gain);
 
     this.screechGain = ctx.createGain();
     this.screechGain.gain.setValueAtTime(0, now);
 
-    this.screechSource.connect(this.screechFilter);
-    this.screechFilter.connect(this.screechGain);
-    this.screechGain.connect(this.outputGain);
+    this.noiseSrc.connect(this.screechFilter);
+    this.screechFilter.connect(this.screechTame);
+    this.screechTame.connect(this.screechChatter);
+    this.screechChatter.connect(this.screechGain);
+    this.screechGain.connect(this.warmthFilter);
+
+    this.windFilter = ctx.createBiquadFilter();
+    this.windFilter.type = 'bandpass';
+    this.windFilter.frequency.setValueAtTime(520, now);
+    this.windFilter.Q.setValueAtTime(0.75, now);
+    this.windGain = ctx.createGain();
+    this.windGain.gain.setValueAtTime(0, now);
+    this.noiseSrc.connect(this.windFilter);
+    this.windFilter.connect(this.windGain);
+    this.windGain.connect(this.warmthFilter);
 
     this.voiceBudget.reserveContinuous(CONTINUOUS_ENGINE_VOICES);
-    this.sawOsc.start(now);
-    this.triOsc.start(now);
-    this.screechSource.start(now);
+    this.bodyOsc.start(now);
+    this.subOsc.start(now);
+    this.harmOsc.start(now);
+    this.amLfo.start(now);
+    this.chatterLfo.start(now);
+    this.noiseSrc.start(now);
+  }
+
+  /** True while the engine bus is audible (between update() and pause()). */
+  isActive(): boolean {
+    return this.active;
   }
 
   /**
-   * Smoothly updates kart engine RPM, filter resonance, and drift tire-screech from live simulation state.
+   * Smoothly updates motor RPM, putt character, drift screech, and slipstream wind
+   * from live simulation state. Every parameter change is a click-free exponential glide.
    */
   update(kart: KartState, phase: SimPhase, tick: number): void {
     if (this.disposed) return;
@@ -329,18 +441,17 @@ export class KartEngineDsp {
     const inGearRatio = clamp01((speedAbs - prevMax) / (currMax - prevMax));
     const speedRatio = clamp01(speedAbs / GEARBOX_CURVE[GEARBOX_CURVE.length - 1].speedToMoveMax);
 
-    let rpmNorm = clamp01((gearIdx / (GEARBOX_CURVE.length - 1)) * 0.56 + inGearRatio * 0.44);
+    // Each gear climbs its own rev arc on top of a slowly rising baseline (musical saw-tooth climb)
+    let rpmNorm = clamp01((gearIdx / (GEARBOX_CURVE.length - 1)) * 0.5 + inGearRatio * 0.5);
 
-    // Track gear-shift dip & surge cleanly across advancing ticks
-    if (
-      this.lastKartId !== kart.id ||
-      phase === 'countdown' ||
-      tick < this.lastTick
-    ) {
+    // --- Gear-shift dip & surge --------------------------------------------
+    if (this.lastKartId !== kart.id || tick < this.lastTick) {
       this.lastKartId = kart.id;
       this.lastGear = gearIdx;
       this.lastTick = tick;
       this.shiftKickTicks = 0;
+      this.prevRevCharge = kart.startRevCharge;
+      this.prevStallTicks = kart.startRevStallTicks;
     } else if (tick > this.lastTick) {
       const dtTicks = Math.min(4, tick - this.lastTick);
       if (
@@ -362,38 +473,58 @@ export class KartEngineDsp {
 
     let shiftPitchMult = 1.0;
     let shiftCutoffBonus = 0;
-    let shiftQBonus = 0;
-    let shiftTriBoost = 0;
     if (this.shiftKickTicks > 10) {
-      // Brief crisp clutch RPM dip right at shift point
-      shiftPitchMult = 0.935;
-      shiftCutoffBonus = -110;
+      // Brief clutch dip right at the shift point
+      shiftPitchMult = 0.93;
+      shiftCutoffBonus = -140;
     } else if (this.shiftKickTicks > 0) {
-      // Exciting post-shift harmonic pitch kick & resonant filter flare
+      // Post-shift pull: gentle pitch lift + filter bloom
       const surgeEnv = this.shiftKickTicks / 10;
-      shiftPitchMult = 1 + 0.052 * surgeEnv;
-      shiftCutoffBonus = 560 * surgeEnv;
-      shiftQBonus = 1.05 * surgeEnv;
-      shiftTriBoost = 0.09 * surgeEnv;
+      shiftPitchMult = 1 + 0.04 * surgeEnv;
+      shiftCutoffBonus = 380 * surgeEnv;
     }
 
-    // Countdown start-line revving tracks startRevCharge with green sweet-spot resonance
+    // --- Countdown start-line revving --------------------------------------
+    const stalled = kart.startRevStallTicks > 0;
     let countdownRevving = false;
     let countdownSweetSpot = false;
     let countdownNearOverRev = false;
     if (phase === 'countdown') {
       const revRatio = clamp01(kart.startRevCharge / START_REV_CONFIG.overRevThreshold);
-      rpmNorm = Math.max(rpmNorm, revRatio * 0.94);
-      countdownRevving = kart.startRevCharge > 0.03 && kart.startRevStallTicks <= 0;
+      rpmNorm = Math.max(rpmNorm, revRatio * 0.95);
+      countdownRevving = kart.startRevCharge > 0.03 && !stalled;
       countdownSweetSpot =
         countdownRevving &&
         gearIdx >= START_REV_CONFIG.sweetSpotMinGear &&
         kart.startRevCharge <= START_REV_CONFIG.sweetSpotMaxCharge;
       countdownNearOverRev =
-        countdownRevving &&
-        kart.startRevCharge > START_REV_CONFIG.sweetSpotMaxCharge;
-    }
+        countdownRevving && kart.startRevCharge > START_REV_CONFIG.sweetSpotMaxCharge;
 
+      // One crisp exhaust pop at the instant the driver lifts off a healthy rev
+      // (rising/holding -> falling edge), not a stream of crackles while it decays.
+      const revDelta = kart.startRevCharge - this.prevRevCharge;
+      const falling = revDelta < -0.008;
+      if (
+        !stalled &&
+        falling &&
+        !this.revWasFalling &&
+        this.prevRevCharge > 0.42 &&
+        now - this.lastPopAt >= MIN_POP_SPACING_SEC * 2
+      ) {
+        this.firePop(clamp01(this.prevRevCharge / START_REV_CONFIG.overRevThreshold) * 0.8, now, false);
+      }
+      this.revWasFalling = falling;
+    } else {
+      this.revWasFalling = false;
+    }
+    // Over-rev stall onset: one big backfire, then the motor droops & chugs
+    if (stalled && this.prevStallTicks <= 0) {
+      this.firePop(1.0, now, true);
+    }
+    this.prevRevCharge = kart.startRevCharge;
+    this.prevStallTicks = kart.startRevStallTicks;
+
+    // --- State flags -------------------------------------------------------
     const goldenActive = kart.goldenTimer > 0;
     const boostActive = kart.boostTimer > 0 || goldenActive;
     const boostIntensity = goldenActive
@@ -401,206 +532,166 @@ export class KartEngineDsp {
       : boostActive
         ? clamp01(0.45 + kart.boostTier * 0.18 + Math.min(1, kart.boostTimer) * 0.15)
         : 0;
-    const slipstreamActive =
-      phase === 'racing' &&
-      !goldenActive &&
-      (kart.slipstreamActive || kart.slipstreamTimer >= 0.45);
-    const slipstreamStrength = slipstreamActive
-      ? clamp01(0.42 + (kart.slipstreamTimer / 3.0) * 0.58)
+    const raceLive = phase === 'racing' && !kart.finished && kart.alive;
+    const slipBuild = raceLive
+      ? clamp01(kart.slipstreamTimer / SLIPSTREAM_CONFIG.triggerSec)
       : 0;
+    const slipstreamActive = raceLive && !goldenActive && kart.slipstreamActive;
     const airborne = kart.hopActive || !kart.grounded;
+    const finished = phase === 'finished' || kart.finished;
+    const downed = kart.respawnTimer > 0 || !kart.alive;
 
-    // Base frequency tracks 8-gear curve cleanly from warm kart idle (~58 Hz) to high-rev scream (~285 Hz)
-    let baseFreq = 58 + rpmNorm * 158;
-
-    if (kart.startRevStallTicks > 0) {
-      // Sputtering stall on over-rev
-      const sputter = 0.85 + 0.15 * Math.sin(tick * 1.15);
-      baseFreq = 44 * sputter;
+    // --- Pitch: warm idle (~54 Hz) to a singing high-rev (~210 Hz) ------------
+    let baseFreq = 54 + rpmNorm * 156;
+    if (stalled) {
+      // Clean droop to a struggling low chug (no harsh warble)
+      baseFreq = 31 + 4 * Math.sin(tick * 0.37);
     } else {
       baseFreq *= shiftPitchMult;
       if (countdownSweetSpot) {
-        baseFreq *= 1.055;
+        baseFreq *= 1.04;
       } else if (countdownNearOverRev) {
-        baseFreq *= 1.09 + 0.025 * Math.sin(tick * 2.2);
+        // Rev-limiter bounce: tension you can hear before the over-rev
+        baseFreq *= 1.07 + 0.03 * Math.sin(tick * 2.4);
       }
-      if (boostActive) {
-        baseFreq *= 1 + 0.22 + boostIntensity * 0.12;
-      }
-      if (slipstreamActive) {
-        baseFreq *= 1 + 0.055 * slipstreamStrength;
-      }
-      if (airborne) {
-        baseFreq *= 1.11;
-      }
-      if (kart.spinoutTimer > 0) {
-        baseFreq *= 0.82 + 0.18 * Math.sin(tick * 0.7);
-      }
-      if (kart.cannonTimer > 0) {
-        baseFreq *= 1.24;
-      }
+      if (boostActive) baseFreq *= 1.16 + boostIntensity * 0.08;
+      if (slipstreamActive) baseFreq *= 1.04;
+      if (airborne) baseFreq *= 1.08;
+      if (kart.spinoutTimer > 0) baseFreq *= 0.86 + 0.1 * Math.sin(tick * 0.6);
+      if (kart.cannonTimer > 0) baseFreq *= 1.18;
+      if (finished) baseFreq *= 0.82;
     }
+    const microFlutter = 1 + (countdownRevving ? 0.012 : 0.006) * Math.sin(tick * 0.93);
+    const finalFreq = clamp(baseFreq * microFlutter, 26, 300);
 
-    // Subtle organic engine purr modulation (warmer growl while countdown revving)
-    const flutterAmp = countdownRevving ? 0.015 : 0.008;
-    const flutterRate = countdownRevving ? 1.15 : 0.95;
-    const microFlutter = 1 + flutterAmp * Math.sin(tick * flutterRate);
-    const finalFreq = clamp(baseFreq * microFlutter, 36, 360);
+    let harmRatio = 2.0;
+    if (goldenActive) harmRatio = 3.0 + 0.012 * Math.sin(tick * 1.3);
+    else if (boostActive) harmRatio = 2.5;
+    else if (countdownSweetSpot) harmRatio = 1.5;
 
-    // Triangle oscillator adds rich harmonic shimmer on golden overdrive, boost, slipstream & sweet-spot rev
-    let triRatio = 1.003;
-    if (goldenActive) {
-      triRatio = 2.004 + 0.014 * Math.sin(tick * 1.35);
-    } else if (boostActive) {
-      triRatio = 1.502;
-    } else if (slipstreamActive) {
-      triRatio = 1.252 + 0.248 * slipstreamStrength;
-    } else if (countdownSweetSpot) {
-      triRatio = 1.498;
-    }
-    smoothParam(this.sawOsc.frequency, finalFreq, now, 0.022);
-    smoothParam(this.triOsc.frequency, clamp(finalFreq * triRatio, 36, 620), now, 0.022);
+    const pitchTau = stalled ? 0.12 : 0.03;
+    smoothParam(this.bodyOsc.frequency, finalFreq, now, pitchTau);
+    smoothParam(this.subOsc.frequency, finalFreq * 0.5, now, pitchTau);
+    smoothParam(this.harmOsc.frequency, clamp(finalFreq * harmRatio, 40, 900), now, pitchTau);
 
-    // Subtle saw/tri harmonic balance shaping
-    const targetSawMix = clamp(
-      0.55 + (countdownRevving ? 0.09 : 0) + (goldenActive ? 0.06 : 0),
-      0.45,
-      0.72
+    // Firing rate = half the body pitch (single-cylinder two-stroke feel)
+    smoothParam(this.amLfo.frequency, clamp(finalFreq * 0.5, 12, 150), now, pitchTau);
+    let amDepth = 0.34 - rpmNorm * 0.24;
+    if (stalled) amDepth = 0.46;
+    else if (countdownNearOverRev) amDepth = 0.28;
+    else if (boostActive) amDepth *= 0.6;
+    smoothParam(this.amDepth.gain, clamp(amDepth, 0.06, 0.48), now, 0.05);
+    smoothParam(this.putter.gain, 1 - clamp(amDepth, 0.06, 0.48), now, 0.05);
+
+    // Layer balance: sub carries weight at idle, saw bite grows with revs/boost
+    smoothParam(this.bodyMix.gain, clamp(0.26 + rpmNorm * 0.16 + boostIntensity * 0.06, 0.2, 0.5), now, 0.04);
+    smoothParam(this.subMix.gain, clamp(0.62 - rpmNorm * 0.18, 0.36, 0.66), now, 0.04);
+    smoothParam(
+      this.harmMix.gain,
+      clamp(0.16 + (goldenActive ? 0.12 : boostActive ? 0.08 : 0) + (countdownSweetSpot ? 0.08 : 0), 0.1, 0.32),
+      now,
+      0.05
     );
-    const targetTriMix = clamp(
-      0.65 +
-        shiftTriBoost +
-        (goldenActive ? 0.14 : 0) +
-        (slipstreamActive ? 0.09 * slipstreamStrength : 0) +
-        (countdownSweetSpot ? 0.08 : 0),
-      0.55,
-      0.86
-    );
-    smoothParam(this.sawMix.gain, targetSawMix, now, 0.035);
-    smoothParam(this.triMix.gain, targetTriMix, now, 0.035);
 
-    // Lowpass resonant filter opens with RPM, shift flare, countdown sweet spot, slipstream & overdrive
-    let cutoff =
-      270 +
-      rpmNorm * 1680 +
-      boostIntensity * 1050 +
-      shiftCutoffBonus +
-      (airborne ? 340 : 0);
-    if (countdownSweetSpot) {
-      cutoff += 640;
-    } else if (countdownNearOverRev) {
-      cutoff += 780;
-    } else if (countdownRevving) {
-      cutoff += 220;
-    }
-    if (goldenActive) {
-      cutoff += 420 + 260 * Math.sin(tick * 1.25);
-    } else if (slipstreamActive) {
-      cutoff += (480 + 260 * Math.sin(tick * 0.72)) * slipstreamStrength;
-    }
-
-    if (kart.startRevStallTicks > 0) {
-      cutoff = 190;
+    // --- Tone: lowpass opens with RPM, never resonates harshly ---------------
+    let cutoff = 300 + rpmNorm * 1250 + boostIntensity * 700 + shiftCutoffBonus + (airborne ? 220 : 0);
+    if (countdownSweetSpot) cutoff += 420;
+    else if (countdownNearOverRev) cutoff += 560;
+    else if (countdownRevving) cutoff += 160;
+    if (goldenActive) cutoff += 300 + 160 * Math.sin(tick * 1.2);
+    if (stalled) {
+      cutoff = 210;
     } else if (
       kart.groundType === GroundType.Grass ||
       kart.groundType === GroundType.Sand ||
       kart.groundType === GroundType.Snow
     ) {
-      cutoff *= 0.78;
+      cutoff *= 0.8;
     }
+    if (finished) cutoff *= 0.6;
     const filterQ = clamp(
-      2.2 +
-        rpmNorm * 1.6 +
-        boostIntensity * 1.7 +
-        shiftQBonus +
-        (countdownSweetSpot ? 1.5 : countdownNearOverRev ? 1.9 : 0) +
-        (goldenActive ? 1.0 : slipstreamActive ? 0.95 * slipstreamStrength : 0) +
-        (airborne ? 0.5 : 0),
-      1.5,
-      7.2
+      1.2 + rpmNorm * 0.8 + boostIntensity * 0.6 + (countdownSweetSpot ? 0.6 : countdownNearOverRev ? 0.9 : 0),
+      0.9,
+      3.0
     );
-    smoothParam(this.engineFilter.frequency, clamp(cutoff, 140, 4800), now, 0.026);
-    smoothParam(this.engineFilter.Q, filterQ, now, 0.035);
+    smoothParam(this.engineFilter.frequency, clamp(cutoff, 160, 3200), now, stalled ? 0.1 : 0.03);
+    smoothParam(this.engineFilter.Q, filterQ, now, 0.05);
 
-    // Engine level stays tasteful beneath arcade music and punchy SFX
-    let targetEngineGain =
-      0.085 +
-      rpmNorm * 0.085 +
-      boostIntensity * 0.045 +
-      (countdownSweetSpot ? 0.02 : 0) +
-      (slipstreamActive ? 0.015 * slipstreamStrength : 0);
-    if (kart.respawnTimer > 0 || !kart.alive) {
-      targetEngineGain = 0.02;
-    } else if (phase === 'finished' || kart.finished) {
-      targetEngineGain *= 0.32;
+    // --- Level: tasteful under music & SFX, clean ducks on finish / downed ----
+    let targetEngineGain = 0.1 + rpmNorm * 0.06 + boostIntensity * 0.035 + (countdownSweetSpot ? 0.015 : 0);
+    if (stalled) targetEngineGain = 0.075;
+    if (downed) {
+      targetEngineGain = 0.015;
+    } else if (finished) {
+      targetEngineGain *= 0.28;
     }
-    smoothParam(this.engineGain.gain, clamp(targetEngineGain, 0, 0.24), now, 0.04);
+    smoothParam(this.engineGain.gain, clamp(targetEngineGain, 0, 0.2), now, finished || downed ? 0.08 : 0.04);
 
-    // Tire screech channel modulated smoothly by driftState !== 'none' with electrified Tier 3 tension
+    // --- Tire screech --------------------------------------------------------
     const isDrifting =
-      phase === 'racing' &&
-      !kart.finished &&
-      kart.alive &&
-      kart.grounded &&
-      kart.driftState !== 'none' &&
-      speedAbs > 36;
+      raceLive && kart.grounded && kart.driftState !== 'none' && speedAbs > 36;
 
     if (isDrifting) {
-      const driftTier = clamp(Math.floor(kart.driftTier), 0, 3);
-      const tierFreqs = [1180, 1560, 2020, 2540] as const;
-      const tierQs = [4.6, 6.2, 7.9, 9.8] as const;
-      const tierLevels = [0.052, 0.075, 0.098, 0.125] as const;
-      const wobbleAmps = [0.032, 0.042, 0.056, 0.078] as const;
-      const wobbleRates = [0.75, 0.98, 1.28, 1.95] as const;
-
-      let screechFreq: number = tierFreqs[driftTier] + speedRatio * 260;
-      let screechQ: number = tierQs[driftTier];
+      const tier = clamp(Math.floor(kart.driftTier), 0, 3);
+      let screechFreq: number = SCREECH_TIER_FREQ[tier] + speedRatio * 180;
+      let screechQ: number = SCREECH_TIER_Q[tier];
       let surfaceScale = 1.0;
+      let chatterHz: number = SCREECH_TIER_CHATTER_HZ[tier];
 
       if (kart.groundType === GroundType.Ice) {
-        screechFreq *= 1.22;
-        screechQ = Math.max(8.5, screechQ + 1.2);
-        surfaceScale = 0.8;
+        screechFreq *= 1.15;
+        surfaceScale = 0.7;
+        chatterHz *= 0.6; // glassy slide, less grain
       } else if (
         kart.groundType === GroundType.Sand ||
         kart.groundType === GroundType.Grass ||
         kart.groundType === GroundType.Snow
       ) {
-        screechFreq *= 0.62;
-        screechQ = 2.6 + driftTier * 0.45;
-        surfaceScale = 0.75;
+        screechFreq *= 0.6;
+        screechQ = 1.2;
+        surfaceScale = 0.8; // gritty dirt spray instead of squeal
+        chatterHz *= 1.3;
       } else if (
         kart.groundType === GroundType.Water ||
         kart.groundType === GroundType.ShallowWater
       ) {
-        screechFreq *= 0.75;
-        screechQ = 2.2 + driftTier * 0.35;
+        screechFreq *= 0.7;
+        screechQ = 1.0;
         surfaceScale = 0.85;
       }
 
-      // Expressive flutter that electrifies and tightens on Tier 3 pre-release
-      const wobble = 1 + wobbleAmps[driftTier] * Math.sin(tick * wobbleRates[driftTier]);
-      const screechLevel = clamp(
-        (tierLevels[driftTier] + speedRatio * 0.042) * surfaceScale,
-        0,
-        0.19
-      );
-
-      smoothParam(this.screechFilter.frequency, clamp(screechFreq * wobble, 500, 3800), now, 0.03);
-      smoothParam(this.screechFilter.Q, clamp(screechQ, 1.8, 11.5), now, 0.035);
-      smoothParam(this.screechGain.gain, screechLevel, now, 0.032);
+      const wobble = 1 + 0.03 * Math.sin(tick * (0.7 + tier * 0.25));
+      const level = clamp((SCREECH_TIER_LEVEL[tier] + speedRatio * 0.025) * surfaceScale, 0, 0.12);
+      smoothParam(this.screechFilter.frequency, clamp(screechFreq * wobble, 400, 2600), now, 0.035);
+      smoothParam(this.screechFilter.Q, clamp(screechQ, 0.8, 3.4), now, 0.05);
+      smoothParam(this.chatterLfo.frequency, chatterHz, now, 0.05);
+      smoothParam(this.screechGain.gain, level, now, 0.022);
     } else {
-      smoothParam(this.screechGain.gain, 0, now, 0.03);
+      smoothParam(this.screechGain.gain, 0, now, 0.05);
     }
 
-    if (!this.active) {
-      this.active = true;
+    // --- Slipstream wind rush: swells as the draft builds, gusts when it fires --
+    let windLevel = 0;
+    let windFreq = 480;
+    if (slipstreamActive) {
+      windLevel = 0.085;
+      windFreq = 1500 + 260 * Math.sin(tick * 0.45);
+    } else if (slipBuild > 0.02) {
+      windLevel = 0.012 + slipBuild * slipBuild * 0.06;
+      windFreq = 520 + slipBuild * 900;
     }
-    smoothParam(this.outputGain.gain, 1.0, now, 0.035);
+    // Very subtle high-speed air bed keeps the world feeling fast
+    if (raceLive) windLevel += speedRatio * speedRatio * 0.012 + (airborne ? 0.012 : 0);
+    smoothParam(this.windFilter.frequency, windFreq, now, 0.08);
+    smoothParam(this.windGain.gain, clamp(windLevel, 0, 0.11), now, slipstreamActive ? 0.05 : 0.12);
+
+    this.active = true;
+    smoothParam(this.outputGain.gain, 1.0, now, 0.04);
   }
 
   /**
-   * Smoothly mutes kart engine and tire screech when paused or in menus (zero clicks/pops).
+   * Instantly but click-free silences the engine bus (pause, finish screen, menus).
+   * ~12 ms time constant: inaudible within ~60 ms, no discontinuity.
    */
   pause(): void {
     if (this.disposed) return;
@@ -609,50 +700,162 @@ export class KartEngineDsp {
     this.lastGear = -1;
     this.lastTick = -1;
     this.shiftKickTicks = 0;
+    this.prevRevCharge = 0;
+    this.prevStallTicks = 0;
+    this.revWasFalling = false;
     const now = this.ctx.currentTime;
-    smoothParam(this.screechGain.gain, 0, now, 0.025);
-    smoothParam(this.outputGain.gain, 0, now, 0.025);
+    smoothParam(this.screechGain.gain, 0, now, 0.012);
+    smoothParam(this.windGain.gain, 0, now, 0.012);
+    smoothParam(this.outputGain.gain, 0, now, 0.012);
   }
 
   dispose(): void {
     if (this.disposed) return;
+    this.pause();
     this.disposed = true;
-    this.active = false;
-    this.lastKartId = -1;
-    this.lastGear = -1;
-    this.lastTick = -1;
-    this.shiftKickTicks = 0;
     const now = this.ctx.currentTime;
 
     smoothParam(this.outputGain.gain, 0, now, 0.008);
-    try {
-      this.sawOsc.stop(now + 0.03);
-    } catch {
-      // Already stopped
-    }
-    try {
-      this.triOsc.stop(now + 0.03);
-    } catch {
-      // Already stopped
-    }
-    try {
-      this.screechSource.stop(now + 0.03);
-    } catch {
-      // Already stopped
+    const sources: Array<OscillatorNode | AudioBufferSourceNode> = [
+      this.bodyOsc,
+      this.subOsc,
+      this.harmOsc,
+      this.amLfo,
+      this.chatterLfo,
+      this.noiseSrc,
+    ];
+    for (const src of sources) {
+      try {
+        src.stop(now + 0.05);
+      } catch {
+        // Already stopped
+      }
     }
 
     this.voiceBudget.releaseContinuous(CONTINUOUS_ENGINE_VOICES);
 
+    const nodes: AudioNode[] = [
+      this.outputGain,
+      this.warmthFilter,
+      this.engineFilter,
+      this.bodyMix,
+      this.subMix,
+      this.harmMix,
+      this.putter,
+      this.amDepth,
+      this.engineGain,
+      this.screechFilter,
+      this.screechTame,
+      this.screechChatter,
+      this.chatterDepth,
+      this.screechGain,
+      this.windFilter,
+      this.windGain,
+    ];
+    for (const node of nodes) {
+      try {
+        node.disconnect();
+      } catch {
+        // Ignore disconnect issues on closed contexts
+      }
+    }
+  }
+
+  /**
+   * Short exhaust pop / backfire through the engine bus: a bandpassed noise crack
+   * plus a low sine thump. Budgeted as low-priority voices so it never steals music leads.
+   */
+  private firePop(intensity: number, now: number, backfire: boolean): void {
+    if (this.disposed || !this.active) return;
+    if (now - this.lastPopAt < MIN_POP_SPACING_SEC) return;
+    this.lastPopAt = now;
+
+    const level = clamp01(intensity);
+    const crackDur = backfire ? 0.09 : 0.045;
+    const thumpDur = backfire ? 0.16 : 0.07;
+
+    this.playOneShot(thumpDur, (start, end, out) => {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(backfire ? 140 : 120, start);
+      osc.frequency.exponentialRampToValueAtTime(backfire ? 38 : 52, end);
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, start);
+      env.gain.linearRampToValueAtTime((backfire ? 0.32 : 0.16) * (0.5 + level * 0.5), start + 0.003);
+      env.gain.exponentialRampToValueAtTime(0.0001, end);
+      osc.connect(env);
+      env.connect(out);
+      return { src: osc, env, nodes: [env] };
+    });
+
+    this.playOneShot(crackDur, (start, end, out) => {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(backfire ? 900 : 1300, start);
+      bp.frequency.exponentialRampToValueAtTime(backfire ? 420 : 760, end);
+      bp.Q.setValueAtTime(1.3, start);
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, start);
+      env.gain.linearRampToValueAtTime((backfire ? 0.26 : 0.12) * (0.5 + level * 0.5), start + 0.002);
+      env.gain.exponentialRampToValueAtTime(0.0001, end);
+      src.connect(bp);
+      bp.connect(env);
+      env.connect(out);
+      return { src, env, nodes: [bp, env], offset: (now * 7.31) % 1.0 };
+    });
+  }
+
+  private playOneShot(
+    duration: number,
+    build: (
+      start: number,
+      end: number,
+      out: AudioNode
+    ) => { src: AudioScheduledSourceNode; env: GainNode; nodes: AudioNode[]; offset?: number }
+  ): void {
+    const start = this.ctx.currentTime;
+    const end = start + Math.max(0.02, duration);
+    let built: { src: AudioScheduledSourceNode; env: GainNode } | null = null;
+
+    const release = this.voiceBudget.acquire(POP_PRIORITY, end + 0.02, start, () => {
+      // Stolen by a higher-priority voice: 5 ms fade, then stop (no click)
+      try {
+        if (built) {
+          const t = this.ctx.currentTime;
+          built.env.gain.cancelScheduledValues(t);
+          built.env.gain.setValueAtTime(built.env.gain.value, t);
+          built.env.gain.linearRampToValueAtTime(0, t + 0.005);
+          built.src.stop(t + 0.007);
+        }
+      } catch {
+        // Already stopped
+      }
+    });
+    if (!release) return;
+
     try {
-      this.outputGain.disconnect();
-      this.engineFilter.disconnect();
-      this.engineGain.disconnect();
-      this.sawMix.disconnect();
-      this.triMix.disconnect();
-      this.screechFilter.disconnect();
-      this.screechGain.disconnect();
+      const result = build(start, end, this.warmthFilter);
+      built = result;
+      result.src.onended = () => {
+        release();
+        try {
+          result.src.disconnect();
+          for (const n of result.nodes) n.disconnect();
+        } catch {
+          // Ignore
+        }
+      };
+      if (result.offset !== undefined) {
+        (result.src as AudioBufferSourceNode).start(start, result.offset);
+      } else {
+        result.src.start(start);
+      }
+      result.src.stop(end + 0.01);
     } catch {
-      // Ignore disconnect issues on closed contexts
+      release();
     }
   }
 }

@@ -709,6 +709,7 @@ export class GameApp {
         return;
       }
       this.input.setRacingMode(true);
+      this.audio.setGameplayPaused(false);
       this.ui.showScreen('racing', save, this.packManager.getStatus());
       this.forceRenderNext = true;
       return;
@@ -717,6 +718,7 @@ export class GameApp {
     if (screen === 'paused') {
       this.input.setRacingMode(false);
       this.audio.pauseEngine();
+      this.audio.setGameplayPaused(true);
       this.ui.showScreen('paused', save, this.packManager.getStatus());
       this.forceRenderNext = true;
       return;
