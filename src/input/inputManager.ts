@@ -467,6 +467,10 @@ export class InputManager {
     this.touchState = { ...EMPTY_TOUCH_SNAPSHOT };
   }
 
+  clearPendingPause(): void {
+    this.pendingPause = false;
+  }
+
   consumeAudioUnlockActivity(): boolean {
     const pads = this.getConnectedGamepads();
     this.syncConnectedControllers(pads);
@@ -735,6 +739,13 @@ export class InputManager {
           const slot = humanSlotOf(ev.kartId);
           if (slot >= 0) {
             consider(0.08, 0.22, 35, slot);
+          }
+          break;
+        }
+        case 'kart_trick': {
+          const slot = humanSlotOf(ev.kartId);
+          if (slot >= 0) {
+            consider(0.26, 0.56, 95, slot);
           }
           break;
         }

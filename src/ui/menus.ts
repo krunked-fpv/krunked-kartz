@@ -115,6 +115,7 @@ export interface MenuCallbacks {
   setPackMode: (mode: AssetPackMode) => Promise<void>;
   importCustomPackFolder: (files: FileList) => Promise<void>;
   clearCustomPack: () => Promise<void>;
+  retriggerControlHints?: () => void;
   resetSave: () => void;
 }
 
@@ -342,7 +343,7 @@ export function renderCharacterPreviewCanvas(
   out.width = cell;
   out.height = cell;
   out.className = 'kk-pixel';
-  const ctx = out.getContext('2d');
+  const ctx = out.getContext('2d', { willReadFrequently: true });
   if (!ctx) return out;
   ctx.imageSmoothingEnabled = false;
 
@@ -372,7 +373,7 @@ export function renderCharacterPreviewCanvas(
         const palCanvas = document.createElement('canvas');
         palCanvas.width = SPRITESHEET_CONFIG.lutSize;
         palCanvas.height = SPRITESHEET_CONFIG.lutSize;
-        const pCtx = palCanvas.getContext('2d');
+        const pCtx = palCanvas.getContext('2d', { willReadFrequently: true });
         if (pCtx) {
           pCtx.imageSmoothingEnabled = false;
           pCtx.drawImage(palAsset, 0, 0, SPRITESHEET_CONFIG.lutSize, SPRITESHEET_CONFIG.lutSize);
@@ -447,6 +448,7 @@ export class MenusManager {
   private trophySelectedCharId = 'racer-01';
   private rebindingAction: keyof KeyBindings | null = null;
   private confirmResetSave = false;
+  private titlePackDrawerOpen = false;
 
   private lastSave: SaveData | null = null;
   private lastPackStatus: PackManagerStatus;
@@ -557,6 +559,9 @@ export class MenusManager {
     if (packStatus) this.lastPackStatus = packStatus;
     this.confirmResetSave = false;
     this.rebindingAction = null;
+    if (screen !== 'title') {
+      this.titlePackDrawerOpen = false;
+    }
 
     if (this.selectedCharactersBySlot[0] !== save.selectedCharacterId) {
       this.selectedCharactersBySlot[0] = save.selectedCharacterId;
@@ -1337,12 +1342,9 @@ export class MenusManager {
 
     center.appendChild(nav);
 
-    const bottomStack = document.createElement('div');
-    bottomStack.style.display = 'flex';
-    bottomStack.style.flexDirection = 'column';
-    bottomStack.style.gap = '8px';
-    bottomStack.appendChild(this.buildPackBarElement());
-    bottomStack.appendChild(
+    const bottomRow = document.createElement('div');
+    bottomRow.className = 'kk-title-bottom-row';
+    bottomRow.appendChild(
       this.createPromptBar({
         hasBack: false,
         hasTabs: false,
@@ -1351,9 +1353,55 @@ export class MenusManager {
       })
     );
 
+    // Compact corner toggle pill for Art Pack ("ART PACK: BUILT-IN" / "CUSTOM")
+    // Expands an overlay drawer on click so the live attract race stays unobstructed!
+    const packCorner = document.createElement('div');
+    packCorner.className = 'kk-pack-corner-wrap';
+
+    const isCustomPack = this.lastPackStatus.mode === 'custom';
+    if (this.titlePackDrawerOpen) {
+      const drawer = document.createElement('div');
+      drawer.className = 'kk-pack-drawer-overlay';
+      drawer.setAttribute('role', 'dialog');
+      drawer.setAttribute('aria-label', 'Art Pack Settings');
+
+      const dHead = document.createElement('div');
+      dHead.className = 'kk-pack-drawer-head';
+      const dTitle = document.createElement('span');
+      dTitle.textContent = 'ART PACK & CUSTOM ASSETS';
+      const dClose = document.createElement('button');
+      dClose.className = 'kk-btn kk-btn-sm';
+      dClose.textContent = '×';
+      dClose.setAttribute('aria-label', 'Close Art Pack Drawer');
+      dClose.onclick = () => {
+        this.cb.playUiSound('back');
+        this.titlePackDrawerOpen = false;
+        this.renderTitle(save);
+      };
+      dHead.appendChild(dTitle);
+      dHead.appendChild(dClose);
+
+      drawer.appendChild(dHead);
+      drawer.appendChild(this.buildPackBarElement());
+      packCorner.appendChild(drawer);
+    }
+
+    const packPill = document.createElement('button');
+    packPill.className = `kk-pack-toggle-pill${isCustomPack ? ' is-custom' : ''}${this.titlePackDrawerOpen ? ' is-open' : ''}`;
+    packPill.setAttribute('data-nav-id', 'title-art-pack');
+    packPill.setAttribute('aria-expanded', this.titlePackDrawerOpen ? 'true' : 'false');
+    packPill.textContent = `🎨 ART PACK: ${isCustomPack ? 'CUSTOM' : 'BUILT-IN'}`;
+    packPill.onclick = () => {
+      this.cb.playUiSound('toggle');
+      this.titlePackDrawerOpen = !this.titlePackDrawerOpen;
+      this.renderTitle(save);
+    };
+    packCorner.appendChild(packPill);
+    bottomRow.appendChild(packCorner);
+
     layout.appendChild(top);
     layout.appendChild(center);
-    layout.appendChild(bottomStack);
+    layout.appendChild(bottomRow);
     this.overlay.appendChild(layout);
   }
 
@@ -2627,6 +2675,16 @@ export class MenusManager {
       },
       { id: 'pause-restart', label: '↻ RESTART', cls: 'kk-btn', fn: () => this.cb.restartCurrent() },
       { id: 'pause-options', label: '⚙ OPTIONS & CONTROLS', cls: 'kk-btn', fn: () => this.cb.navigate('options') },
+      {
+        id: 'pause-hints',
+        label: '⌨ SHOW CONTROL HINTS',
+        cls: 'kk-btn',
+        fn: () => {
+          this.cb.updateRenderSettings({ showControlHints: true });
+          this.cb.retriggerControlHints?.();
+          this.cb.resumeRace();
+        },
+      },
       { id: 'pause-quit', label: '⌂ QUIT TO MENU', cls: 'kk-btn kk-btn-danger', fn: () => this.cb.quitToTitle() },
     ];
 
@@ -3111,6 +3169,7 @@ export class MenusManager {
         [
           { value: 30, label: '30 FPS' },
           { value: 60, label: '60 FPS' },
+          { value: 90, label: '90 FPS' },
           { value: 120, label: '120 FPS' },
         ],
         rs.targetFps,
@@ -3155,6 +3214,19 @@ export class MenusManager {
     dispSec.appendChild(
       makeToggleRow('Track Minimap', 'opt-minimap', rs.showMinimap, (showMinimap) =>
         this.cb.updateRenderSettings({ showMinimap })
+      )
+    );
+    dispSec.appendChild(
+      makeToggleRow(
+        'Control Hint Bar (Auto-Fade)',
+        'opt-hints',
+        rs.showControlHints,
+        (showControlHints) => {
+          this.cb.updateRenderSettings({ showControlHints });
+          if (showControlHints) {
+            this.cb.retriggerControlHints?.();
+          }
+        }
       )
     );
 

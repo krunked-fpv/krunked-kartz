@@ -7,6 +7,7 @@ export {
   createSimWorld,
   stepSimWorld,
   triggerDebugPowerup,
+  triggerDebugIncomingThreat,
   triggerInstantWin,
   setKartGodMode,
   generateDevGhostTape,
@@ -22,7 +23,12 @@ export {
   applyRaceToGrandPrixSession,
   type CupStandingEntry,
 } from './race.js';
-export { rollItemForRank, isPowerupTrailable } from './weapons.js';
+export {
+  rollItemForRank,
+  isPowerupTrailable,
+  updateIncomingThreats,
+  spawnDebugIncomingThreat,
+} from './weapons.js';
 export { computeMissionMedal } from './mission.js';
 export {
   normalizeSeed,

@@ -50,8 +50,11 @@ export function applyWallDeflect(
   const vn = kart.vx * nx + kart.vz * nz;
 
   if (vn < 0) {
-    if (myForwardDot < HANDLING_CONFIG.wallHeadOnDotThreshold) {
-      // Head-on impact: bounce cleanly away so kart never sticks perpendicular to wall
+    const isTrueHeadOnCrunch =
+      myForwardDot < HANDLING_CONFIG.wallHeadOnDotThreshold && Math.abs(vn) > 6.5;
+
+    if (isTrueHeadOnCrunch) {
+      // True head-on crunch: bounce cleanly away so kart never sticks perpendicular to wall
       const bounce = 1.48;
       kart.vx -= bounce * vn * nx;
       kart.vz -= bounce * vn * nz;
@@ -63,6 +66,7 @@ export function applyWallDeflect(
       kart.driftState = 'none';
       kart.driftChargeSec = 0;
       kart.driftTier = 0;
+      kart.driftStallTimer = 0;
 
       if (guideYaw !== null) {
         const diff = wrapAngle(guideYaw - kart.yaw);
@@ -73,18 +77,31 @@ export function applyWallDeflect(
         const diff = wrapAngle(tangentYaw - kart.yaw);
         kart.yaw = wrapAngle(kart.yaw + Math.sign(diff || 1) * Math.min(Math.abs(diff), 0.32));
       }
+    } else if (myForwardDot < HANDLING_CONFIG.wallHeadOnDotThreshold) {
+      // Low-speed frontal nudge: gently deflect away without harsh crunch
+      kart.vx -= 1.2 * vn * nx;
+      kart.vz -= 1.2 * vn * nz;
+      kart.vx += nx * 2.0;
+      kart.vz += nz * 2.0;
+      kart.speedToMove *= 0.88;
+      kart.forwardSpeed *= 0.88;
+      if (guideYaw !== null) {
+        const diff = wrapAngle(guideYaw - kart.yaw);
+        kart.yaw = wrapAngle(kart.yaw + Math.sign(diff || 1) * Math.min(Math.abs(diff), 0.24));
+      }
     } else {
-      // Glancing contact: strip inward velocity component and glide smoothly
+      // Glancing wall rub: preserve drift charge & glide smoothly along tight corners!
       kart.vx -= vn * nx;
       kart.vz -= vn * nz;
       kart.vx += nx * 1.35;
       kart.vz += nz * 1.35;
-      kart.speedToMove *= 0.94;
-      kart.forwardSpeed *= 0.94;
+      const rubKeep = kart.driftState !== 'none' ? 0.985 : 0.955;
+      kart.speedToMove *= rubKeep;
+      kart.forwardSpeed *= rubKeep;
 
       if (guideYaw !== null) {
         const diff = wrapAngle(guideYaw - kart.yaw);
-        kart.yaw = wrapAngle(kart.yaw + diff * 0.14);
+        kart.yaw = wrapAngle(kart.yaw + diff * (kart.driftState !== 'none' ? 0.1 : 0.14));
       }
     }
   } else {

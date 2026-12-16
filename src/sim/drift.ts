@@ -23,6 +23,7 @@ const DEG_TO_RAD = Math.PI / 180;
 const BASE_TURN_RAD_PER_SEC = 0.98;
 const BASE_DRIFT_TURN_RAD_PER_SEC = 1.12;
 const MIN_DRIFT_SPEED = 12.0;
+const DRIFT_STALL_CANCEL_SEC = 0.25; // sustained stall required before cancelling an active drift
 
 export interface DriftStepResult {
   yawDelta: number;
@@ -90,9 +91,11 @@ export function stepHopAndDrift(
     }
   }
 
-  // 2. Initiate drift if holding hopDrift while turning at speed
+  // 2. Initiate drift if holding hopDrift while turning at speed (never hijack an open ramp trick window)
+  const inRampTrickWindow = !kart.grounded && !kart.hopActive && kart.trickWindowTimer > 0;
   if (
     canControl &&
+    !inRampTrickWindow &&
     input.hopDrift &&
     kart.driftState === 'none' &&
     kart.forwardSpeed >= MIN_DRIFT_SPEED &&
@@ -101,11 +104,19 @@ export function stepHopAndDrift(
     kart.driftState = steer > 0 ? 'right' : 'left';
     kart.driftChargeSec = 0;
     kart.driftTier = 0;
+    kart.driftStallTimer = 0;
   }
 
   // 3. Maintain or release active drift
   if (kart.driftState !== 'none') {
-    const mustCancel = !canControl || kart.forwardSpeed < MIN_DRIFT_SPEED * 0.75;
+    if (kart.forwardSpeed < MIN_DRIFT_SPEED * 0.65) {
+      kart.driftStallTimer = Math.min(1.0, kart.driftStallTimer + SIM_DT);
+    } else {
+      kart.driftStallTimer = Math.max(0, kart.driftStallTimer - SIM_DT * 2.0);
+    }
+
+    const sustainedStall = kart.driftStallTimer >= DRIFT_STALL_CANCEL_SEC;
+    const mustCancel = !canControl || sustainedStall;
     const playerReleased = !input.hopDrift;
 
     if (mustCancel || playerReleased) {
@@ -124,6 +135,7 @@ export function stepHopAndDrift(
       kart.driftState = 'none';
       kart.driftChargeSec = 0;
       kart.driftTier = 0;
+      kart.driftStallTimer = 0;
     } else {
       // Active drift charging
       const driftSign = kart.driftState === 'right' ? 1 : -1;
@@ -176,6 +188,7 @@ export function stepHopAndDrift(
       kart.driftAngleOffset += (targetOffsetRad - kart.driftAngleOffset) * blendIn;
     }
   } else {
+    kart.driftStallTimer = 0;
     // Smoothly return drift angle offset toward 0
     const blendOut = Math.min(1, DRIFT_CONFIG.speedOut * 6.0 * SIM_DT);
     kart.driftAngleOffset += (0 - kart.driftAngleOffset) * blendOut;

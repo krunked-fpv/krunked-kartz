@@ -753,6 +753,161 @@ const CROWD_PALETTE = [
   '#9e6dff',
 ] as const;
 
+const SCENERY_CAMERA_CLEARANCE_BUFFER = 4.4;
+const SCENERY_ADJACENT_TRACK_BUFFER = 3.2;
+
+/**
+ * Conservative horizontal half-footprint (meters at scale=1.0) for each SceneryKind
+ * so roadside props stay completely clear of the drivable road, shoulder, and chase camera.
+ */
+export function getSceneryHorizontalRadius(kind: SceneryKind): number {
+  switch (kind) {
+    case 'pillar':
+      return 2.1;
+    case 'tree':
+      return 2.5;
+    case 'pine':
+      return 2.7;
+    case 'palm':
+      return 2.8;
+    case 'building':
+      return 5.1;
+    case 'crystal':
+      return 2.2;
+    case 'banner':
+      return 1.6;
+    case 'lamp':
+      return 1.4;
+    case 'rock':
+      return 2.7;
+    case 'grandstand':
+      return 3.6;
+    case 'cactus':
+      return 1.6;
+    case 'mushroom':
+      return 2.7;
+    case 'volcano':
+      return 14.5;
+    case 'ship':
+      return 6.8;
+    case 'arch':
+    case 'ringGate':
+    default:
+      return 0;
+  }
+}
+
+export interface SafeSceneryPlacement {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  lateralMeters: number;
+  sample: SplineSample;
+}
+
+function getDrivableCorridorHalfWidth(sm: SplineSample, side: -1 | 1): number {
+  const hasWall = side < 0 ? sm.wallLeft : sm.wallRight;
+  if (hasWall) {
+    // Curb + guardrail wall sits just outside halfWidth
+    return sm.halfWidth + 2.0;
+  }
+  const margin = Math.max(4.5, sm.offroadMargin);
+  return sm.halfWidth + margin;
+}
+
+function collidesWithAnyTrackSegment(
+  compiled: CompiledTrack,
+  wx: number,
+  wy: number,
+  wz: number,
+  propRadius: number
+): boolean {
+  const samples = compiled.samples;
+  const n = samples.length;
+  // Check every 2nd sample (~256 points) for O(1) fast clearance validation
+  for (let i = 0; i < n; i += 2) {
+    const sm = samples[i];
+    if (Math.abs(wy - sm.y) > 18) continue;
+    const dx = wx - sm.x;
+    const dz = wz - sm.z;
+    const maxDrivable = sm.halfWidth + Math.max(4.5, sm.offroadMargin);
+    const minDist = maxDrivable + SCENERY_ADJACENT_TRACK_BUFFER + propRadius;
+    if (dx * dx + dz * dz < minDist * minDist) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Computes a collision-free world position for a trackside scenery anchor outside
+ * the drivable road, off-road shoulder, and chase-camera clearance buffer across all 4 eras.
+ * Returns null only if no safe side exists without encroaching on another track segment.
+ */
+export function resolveSafeSceneryPlacement(
+  compiled: CompiledTrack,
+  sc: SceneryAnchor
+): SafeSceneryPlacement | null {
+  const sm = sampleSplineAtS(compiled, sc.s);
+  const scale = sc.scale ?? 1.0;
+
+  // Overhead spanning structures (arch & ringGate) are centered on the track spline
+  if (sc.kind === 'arch' || sc.kind === 'ringGate') {
+    return {
+      x: sm.x,
+      y: sm.y,
+      z: sm.z,
+      yaw: sm.yaw,
+      lateralMeters: 0,
+      sample: sm,
+    };
+  }
+
+  const mirrorSign = compiled.mirror ? -1 : 1;
+  const rawSignedSide: -1 | 1 = (sc.lateralMult * mirrorSign) < 0 ? -1 : 1;
+  const propRadius = getSceneryHorizontalRadius(sc.kind) * scale;
+  const requestedAbsMeters = Math.abs(sc.lateralMult) * sm.halfWidth;
+
+  // Extra sightline breathing room around the starting grid & finish gantry so chase camera
+  // and rear-view mirror remain unobstructed on frame 1!
+  const nearStartGrid = sc.s < 0.045 || sc.s > 0.92;
+  const startGridExtra = nearStartGrid ? 3.5 : 0;
+
+  // Ships hover 11m+ overhead; tall structures (pillars/buildings) get extra chase-camera breathing room
+  const tallStructureExtra = sc.kind === 'building' || sc.kind === 'pillar' ? 2.5 : 0;
+  const extraBuffer =
+    sc.kind === 'ship' ? 2.5 : SCENERY_CAMERA_CLEARANCE_BUFFER + startGridExtra + tallStructureExtra;
+
+  const hLen = Math.hypot(sm.rx, sm.rz) || 1;
+  const ux = sm.rx / hLen;
+  const uz = sm.rz / hLen;
+
+  // Try preferred side first, then opposite side if inside-curve encroaches on adjacent track
+  for (const side of [rawSignedSide, (-rawSignedSide as -1 | 1)] as const) {
+    const corridor = getDrivableCorridorHalfWidth(sm, side);
+    const minAbsMeters = corridor + extraBuffer + propRadius;
+    const finalAbsMeters = Math.max(requestedAbsMeters, minAbsMeters);
+    const signedMeters = side * finalAbsMeters;
+    const wx = sm.x + ux * signedMeters;
+    const wy = sm.y + sm.ry * signedMeters;
+    const wz = sm.z + uz * signedMeters;
+
+    if (!collidesWithAnyTrackSegment(compiled, wx, wy, wz, propRadius)) {
+      return {
+        x: wx,
+        y: wy,
+        z: wz,
+        yaw: sm.yaw,
+        lateralMeters: signedMeters,
+        sample: sm,
+      };
+    }
+  }
+
+  return null;
+}
+
 /**
  * Populates instanced & grouped animated scenery props for all 16 SceneryKind types!
  * Zero per-frame allocations in update(), clean ResourceTracker disposal.
@@ -777,16 +932,17 @@ function buildSceneryProps(
   >();
 
   for (const sc of track.scenery) {
-    const pos = splinePointWorldPos(compiled, sc.s, sc.lateralMult);
+    const placed = resolveSafeSceneryPlacement(compiled, sc);
+    if (!placed) continue;
     const list = byKind.get(sc.kind) ?? [];
     list.push({
       anchor: sc,
-      x: pos.x,
-      y: pos.y,
-      z: pos.z,
-      yaw: pos.yaw,
+      x: placed.x,
+      y: placed.y,
+      z: placed.z,
+      yaw: placed.yaw,
       scale: sc.scale ?? 1.0,
-      sm: pos.sample,
+      sm: placed.sample,
     });
     byKind.set(sc.kind, list);
   }
@@ -1558,7 +1714,8 @@ function buildSceneryProps(
       new THREE.MeshBasicMaterial({ color: track.theme.accentGlow })
     );
     for (const it of arches) {
-      const span = Math.max(12, it.sm.halfWidth * 2.25);
+      const shoulderPad = Math.max(3.5, Math.min(8.0, it.sm.offroadMargin * 0.6));
+      const span = Math.max(18, (it.sm.halfWidth + shoulderPad + 1.5) * 2);
       const torusGeo = tracker.trackGeo(new THREE.TorusGeometry(span * 0.5, 0.72, 6, 18, Math.PI));
       const archMesh = new THREE.Mesh(torusGeo, archMat);
       archMesh.position.set(it.sm.x, it.sm.y - 0.2, it.sm.z);
@@ -1598,10 +1755,16 @@ function buildSceneryProps(
     const gateItems: Array<{ holder: THREE.Group; spinner: THREE.Group; baseY: number; phase: number }> = [];
     for (let i = 0; i < ringGates.length; i++) {
       const it = ringGates[i];
+      // Scale ring gate from inner ring radius (7.7) so BOTH inner energy ring and outer arch
+      // clear the road, curbs, and inner shoulder cleanly!
+      const minInnerClearRadius =
+        it.sm.halfWidth + Math.max(3.6, Math.min(7.5, it.sm.offroadMargin * 0.55));
+      const gateScale = Math.max(it.scale, minInnerClearRadius / 7.2);
       const holder = new THREE.Group();
-      const baseY = it.sm.y + 6.5 * it.scale;
+      const baseY = it.sm.y + 4.4 * gateScale;
       holder.position.set(it.sm.x, baseY, it.sm.z);
       setBasisFromSample(holder, it.sm);
+      holder.scale.setScalar(gateScale);
 
       holder.add(new THREE.Mesh(rgGeo, rgMat));
 

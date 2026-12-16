@@ -245,8 +245,16 @@ export class UiManager {
     return this.drawer.toggle();
   }
 
+  setPlaytestDrawerOpen(open: boolean): void {
+    this.drawer.setOpen(open);
+  }
+
   isPlaytestDrawerOpen(): boolean {
     return this.drawer.isOpen();
+  }
+
+  retriggerControlHints(): void {
+    this.hud.retriggerControlHints();
   }
 
   dispose(): void {

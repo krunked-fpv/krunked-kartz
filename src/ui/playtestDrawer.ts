@@ -49,6 +49,7 @@ export interface PlaytestDrawerCallbacks {
   instantWin: () => void;
   step60Ticks: () => string;
   togglePackMode: () => Promise<void>;
+  spawnIncomingThreat?: () => void;
 }
 
 export class PlaytestDrawer {
@@ -73,6 +74,7 @@ export class PlaytestDrawer {
     this.root = document.createElement('aside');
     this.root.className = 'kk-drawer';
     this.root.setAttribute('aria-label', 'Playtest Debug Drawer');
+    this.root.setAttribute('aria-hidden', 'true');
 
     // Header
     const head = document.createElement('div');
@@ -253,10 +255,19 @@ export class PlaytestDrawer {
       void this.cb.togglePackMode();
     };
 
+    const threatBtn = document.createElement('button');
+    threatBtn.className = 'kk-btn kk-btn-sm';
+    threatBtn.textContent = 'TEST THREAT';
+    threatBtn.title = 'Spawn an approaching homing Loconut behind Player 1';
+    threatBtn.onclick = () => {
+      this.cb.spawnIncomingThreat?.();
+    };
+
     qaRow.appendChild(this.godBtn);
     qaRow.appendChild(winBtn);
     qaRow.appendChild(stepBtn);
     qaRow.appendChild(this.packBtn);
+    qaRow.appendChild(threatBtn);
 
     this.stepOutEl = document.createElement('div');
     this.stepOutEl.style.fontFamily = 'var(--kk-font-mono)';
@@ -278,6 +289,24 @@ export class PlaytestDrawer {
   setOpen(next: boolean): void {
     this.open = next;
     this.root.classList.toggle('is-open', next);
+    this.root.setAttribute('aria-hidden', next ? 'false' : 'true');
+    if (!next) {
+      this.blurFocusedInside();
+    }
+  }
+
+  private blurFocusedInside(): void {
+    if (typeof document === 'undefined') return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active && this.root.contains(active) && typeof active.blur === 'function') {
+      active.blur();
+    }
+    const controls = this.root.querySelectorAll<HTMLElement>('select, input, button, textarea');
+    for (let i = 0; i < controls.length; i++) {
+      if (document.activeElement === controls[i]) {
+        controls[i].blur();
+      }
+    }
   }
 
   toggle(): boolean {

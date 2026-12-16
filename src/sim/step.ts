@@ -74,9 +74,11 @@ import {
   updateRaceRankingsAndCompletion,
 } from './race.js';
 import {
+  spawnDebugIncomingThreat,
   stepKartWeapons,
   stepProjectiles,
   stepTrackPickups,
+  updateIncomingThreats,
   type WeaponCallbacks,
 } from './weapons.js';
 
@@ -249,9 +251,16 @@ function createInitialKart(
     driftAngleOffset: 0,
     driftChargeSec: 0,
     driftTier: 0,
+    driftStallTimer: 0,
     slipstreamTimer: 0,
     slipstreamGraceTimer: 0,
     slipstreamActive: false,
+
+    trickWindowTimer: 0,
+    trickAnimTimer: 0,
+    trickLandingBoostPending: false,
+    trickCount: 0,
+    incomingThreat: null,
 
     boostTimer: 0,
     boostTier: 0,
@@ -692,8 +701,9 @@ export function stepSimWorld(
     },
   });
 
-  // Projectiles & Track Pickups
+  // Projectiles, Incoming-Threat Detection & Track Pickups
   stepProjectiles(state, compiledTrack, arena, weaponCallbacks);
+  updateIncomingThreats(state);
   stepTrackPickups(state);
 
   // Mode-specific win conditions & ranking
@@ -746,6 +756,14 @@ export function setKartGodMode(
   const kart = world.state.karts[kartSlot];
   if (!kart) return;
   kart.godMode = enabled;
+}
+
+export function triggerDebugIncomingThreat(
+  world: SimWorld,
+  kind: 'loconut' | 'pumpking' | 'greenMelon' = 'loconut',
+  targetKartSlot = 0
+): boolean {
+  return spawnDebugIncomingThreat(world.state, targetKartSlot, kind) !== null;
 }
 
 export function triggerInstantWin(world: SimWorld): void {

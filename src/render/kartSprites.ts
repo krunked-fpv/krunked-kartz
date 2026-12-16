@@ -13,6 +13,7 @@ import {
   GOLDEN_BLINK_WARN_SEC,
   MAX_KARTS,
   SPRITESHEET_CONFIG,
+  TRICK_CONFIG,
   type CharacterDef,
   type KartState,
   type PowerupId,
@@ -205,10 +206,15 @@ function makeDummy1x1Texture(r: number, g: number, b: number, a: number): THREE.
   return tex;
 }
 
+let inspectScratchCanvas: HTMLCanvasElement | null = null;
+let inspectScratchCtx: CanvasRenderingContext2D | null = null;
+
 /**
  * Inspects a loaded 512x512 spritesheet once at cache time to determine:
  *  - Whether it is full RGBA (Built-In) or indexed pmap (Custom Pack)
  *  - Whether it contains a second tire-flicker frame in cells 32..56 or 25..49
+ * Always performs readback through a dedicated `willReadFrequently: true` 2D scratch
+ * canvas so GPU-accelerated source canvases NEVER trigger Canvas2D readback warnings.
  */
 export function inspectSpritesheetAsset(asset: PackVisualAsset): {
   spriteMode: 0 | 1 | 2;
@@ -221,30 +227,35 @@ export function inspectSpritesheetAsset(asset: PackVisualAsset): {
   const cellW = Math.max(1, Math.floor(w / SPRITESHEET_CONFIG.gridCols));
   const cellH = Math.max(1, Math.floor(h / SPRITESHEET_CONFIG.gridRows));
 
-  // Fast 1-cell scratch readback (64x64 instead of full 512x512 -> zero frame hitch on pack hot-swap!)
-  let tmpCanvas: HTMLCanvasElement | null = null;
-  let tmpCtx: CanvasRenderingContext2D | null = null;
-  const srcCtx = isCanvas ? asset.getContext('2d') : null;
-
   const sampleCell = (cellIdx: number): ImageData | null => {
     const col = cellIdx % SPRITESHEET_CONFIG.gridCols;
     const row = Math.floor(cellIdx / SPRITESHEET_CONFIG.gridCols);
     if ((row + 1) * cellH > h || (col + 1) * cellW > w) return null;
     try {
-      if (srcCtx) {
-        return srcCtx.getImageData(col * cellW, row * cellH, cellW, cellH);
-      }
       if (typeof document === 'undefined') return null;
-      if (!tmpCanvas) {
-        tmpCanvas = document.createElement('canvas');
-        tmpCanvas.width = cellW;
-        tmpCanvas.height = cellH;
-        tmpCtx = tmpCanvas.getContext('2d', { willReadFrequently: true });
+      if (!inspectScratchCanvas) {
+        inspectScratchCanvas = document.createElement('canvas');
+        inspectScratchCanvas.width = cellW;
+        inspectScratchCanvas.height = cellH;
+        inspectScratchCtx = inspectScratchCanvas.getContext('2d', { willReadFrequently: true });
+      } else if (inspectScratchCanvas.width !== cellW || inspectScratchCanvas.height !== cellH) {
+        inspectScratchCanvas.width = cellW;
+        inspectScratchCanvas.height = cellH;
       }
-      if (!tmpCtx) return null;
-      tmpCtx.clearRect(0, 0, cellW, cellH);
-      tmpCtx.drawImage(asset, col * cellW, row * cellH, cellW, cellH, 0, 0, cellW, cellH);
-      return tmpCtx.getImageData(0, 0, cellW, cellH);
+      if (!inspectScratchCtx) return null;
+      inspectScratchCtx.clearRect(0, 0, cellW, cellH);
+      inspectScratchCtx.drawImage(
+        asset,
+        col * cellW,
+        row * cellH,
+        cellW,
+        cellH,
+        0,
+        0,
+        cellW,
+        cellH
+      );
+      return inspectScratchCtx.getImageData(0, 0, cellW, cellH);
     } catch {
       return null;
     }
@@ -946,14 +957,27 @@ export class KartSpriteManager {
       const wx = ix + rightX * shake;
       const wz = iz + rightZ * shake;
 
-      // Visual yaw includes drift slip angle, steering angle, and 360° spinout rotation!
+      // Visual yaw includes drift slip angle, steering angle, ramp trick 360° spin & spinout rotation!
       let visualYaw = interpYaw + kart.driftAngleOffset - kart.visualSteer * 0.14;
+      let trickRollTilt = 0;
+      let trickLiftY = 0;
+      let trickSquashBoost = 0;
+      if (kart.trickAnimTimer > 0) {
+        const progress = Math.max(0, Math.min(1, 1 - kart.trickAnimTimer / TRICK_CONFIG.animSec));
+        // Snappy eased 360° mid-air spin + barrel-tilt flair!
+        const eased = 1 - Math.pow(1 - progress, 2.2);
+        const dir = kart.id % 2 === 0 ? 1 : -1;
+        visualYaw += dir * eased * Math.PI * 2;
+        trickRollTilt = dir * Math.sin(progress * Math.PI) * 2.4;
+        trickLiftY = Math.sin(progress * Math.PI) * 0.42;
+        trickSquashBoost = Math.sin(progress * Math.PI) * 0.16;
+      }
       if (kart.spinoutTimer > 0) {
         visualYaw += kart.spinoutTimer * Math.PI * 5.2;
       }
 
       // Idle engine purr during countdown + joyful podium hop bounce when finished!
-      let extraLiftY = slot.boostWheelie * 0.12;
+      let extraLiftY = slot.boostWheelie * 0.12 + trickLiftY;
       let purrSquash = 0;
       let victorySquash = 0;
 
@@ -981,7 +1005,7 @@ export class KartSpriteManager {
       slot.y = iy;
       slot.z = wz;
       slot.visualYaw = visualYaw;
-      slot.visualLean = kart.visualLean + wheelieTilt;
+      slot.visualLean = kart.visualLean + wheelieTilt + trickRollTilt;
       slot.tireFrame = kart.tireFlickerFrame;
 
       // Invulnerability pulse (keep kart always visible with bright arcade pulse instead of hiding!)
@@ -998,7 +1022,15 @@ export class KartSpriteManager {
       const baseSquash = Number.isFinite(kart.squashY) && kart.squashY > 0.1 ? kart.squashY : 1.0;
       const combinedY = Math.max(
         0.55,
-        Math.min(1.38, baseSquash + slot.springY + slot.boostWheelie * 0.11 + purrSquash + victorySquash)
+        Math.min(
+          1.38,
+          baseSquash +
+            slot.springY +
+            slot.boostWheelie * 0.11 +
+            purrSquash +
+            victorySquash +
+            trickSquashBoost
+        )
       );
       let scaleY = combinedY;
       let scaleX = 1.0 / Math.sqrt(Math.max(0.45, combinedY));
@@ -1025,6 +1057,10 @@ export class KartSpriteManager {
       if (goldenMix > 0.15) {
         auraCol.setRGB(1.0, 0.92, 0.36);
         auraMix = 0.52 * goldenMix;
+      } else if (kart.trickAnimTimer > 0 || kart.trickLandingBoostPending) {
+        const pulse = 0.5 + 0.5 * Math.sin(timeSec * 28 + kart.id);
+        auraCol.setRGB(1.0, 0.86 - pulse * 0.18, 0.18 + pulse * 0.78);
+        auraMix = kart.trickAnimTimer > 0 ? 0.92 : 0.62;
       } else if (kart.boostTimer > 0) {
         const pulse = 0.5 + 0.5 * Math.sin(timeSec * 22 + kart.id);
         if (kart.boostTier >= 3) {

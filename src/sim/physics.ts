@@ -13,6 +13,7 @@ import {
   SPEED_CLASSES,
   SPRITESHEET_CONFIG,
   START_REV_CONFIG,
+  TRICK_CONFIG,
   type ArenaDef,
   type CharacterDef,
   type DriftTier,
@@ -252,6 +253,10 @@ function triggerPitfallRespawn(kart: KartState, state: SimState): void {
   kart.driftState = 'none';
   kart.driftChargeSec = 0;
   kart.driftTier = 0;
+  kart.driftStallTimer = 0;
+  kart.trickWindowTimer = 0;
+  kart.trickAnimTimer = 0;
+  kart.trickLandingBoostPending = false;
   kart.boostTimer = 0;
   kart.boostTier = 0;
   kart.ringChain = 0;
@@ -304,12 +309,52 @@ function getSurfaceProfile(groundType: GroundTypeId): SurfacePhysicsProfile {
   }
 }
 
+function openRampTrickWindow(kart: KartState): void {
+  kart.trickWindowTimer = TRICK_CONFIG.windowSec;
+  kart.trickLandingBoostPending = false;
+}
+
+function tryTriggerRampTrick(
+  kart: KartState,
+  state: SimState,
+  hopRisingEdge: boolean,
+  canControl: boolean
+): void {
+  if (
+    !canControl ||
+    kart.grounded ||
+    kart.hopActive ||
+    kart.trickWindowTimer <= 0 ||
+    kart.trickLandingBoostPending ||
+    !hopRisingEdge
+  ) {
+    return;
+  }
+
+  kart.trickWindowTimer = 0;
+  kart.trickAnimTimer = TRICK_CONFIG.animSec;
+  kart.trickLandingBoostPending = true;
+  kart.trickCount++;
+  kart.vy = Math.max(kart.vy, 3.2) + TRICK_CONFIG.airPopVyBonus;
+  kart.squashY = 1.3;
+  state.events.push({
+    type: 'kart_trick',
+    kartId: kart.id,
+    x: kart.x,
+    y: kart.y,
+    z: kart.z,
+  });
+}
+
 export function stepKartPhysics(
   kart: KartState,
   input: InputFrame,
   ctx: KartPhysicsContext
 ): SplineProjection | null {
   const { state, character, era, compiledTrack, trackPads, arena, aiSpeedFactor } = ctx;
+
+  // Snapshot rising edge of Jump/Drift BEFORE stepHopAndDrift mutates prevHopInput!
+  const hopRisingEdge = input.hopDrift && !kart.prevHopInput;
 
   // Snapshot previous frame transform for renderer interpolation
   kart.prevX = kart.x;
@@ -348,6 +393,12 @@ export function stepKartPhysics(
   }
   if (kart.wallDebounceTimer > 0) {
     kart.wallDebounceTimer = Math.max(0, kart.wallDebounceTimer - SIM_DT);
+  }
+  if (kart.trickWindowTimer > 0) {
+    kart.trickWindowTimer = Math.max(0, kart.trickWindowTimer - SIM_DT);
+  }
+  if (kart.trickAnimTimer > 0) {
+    kart.trickAnimTimer = Math.max(0, kart.trickAnimTimer - SIM_DT);
   }
   if (kart.startRevStallTicks > 0) {
     kart.startRevStallTicks--;
@@ -519,6 +570,10 @@ export function stepKartPhysics(
       kart.driftState = 'none';
       kart.driftChargeSec = 0;
       kart.driftTier = 0;
+      kart.driftStallTimer = 0;
+      kart.trickWindowTimer = 0;
+      kart.trickAnimTimer = 0;
+      kart.trickLandingBoostPending = false;
       state.events.push({ type: 'cannonLaunch', kartId: kart.id });
       return proj;
     }
@@ -527,6 +582,7 @@ export function stepKartPhysics(
       kart.grounded = false;
       kart.hopActive = false; // use ramp gravity for big air!
       kart.squashY = 1.26;
+      openRampTrickWindow(kart);
       triggerBoostPad(kart, state, 1, 0.65);
     }
 
@@ -543,6 +599,7 @@ export function stepKartPhysics(
           kart.grounded = false;
           kart.hopActive = false;
           kart.squashY = 1.25;
+          openRampTrickWindow(kart);
           triggerBoostPad(kart, state, 1, 0.65);
         } else if (pad.kind === 'hazard' && !boostImmune && kart.invulnTimer <= 0) {
           kart.spinoutTimer = Math.max(kart.spinoutTimer, 1.0);
@@ -724,8 +781,12 @@ export function stepKartPhysics(
       kart.grounded = false;
       kart.hopActive = false;
       kart.squashY = 1.24;
+      openRampTrickWindow(kart);
     }
   }
+
+  // 7b. Ramp Trick-Boost input check while airborne off a ramp (!grounded && !hopActive)
+  tryTriggerRampTrick(kart, state, hopRisingEdge, canDrive);
 
   // 8. Vertical Motion, Gravity & Ground Snapping
   const gravity = kart.hopActive ? HOP_GRAVITY : RAMP_GRAVITY;
@@ -740,6 +801,22 @@ export function stepKartPhysics(
       kart.vy = 0;
       kart.grounded = true;
       kart.hopActive = false;
+      kart.trickWindowTimer = 0;
+      if (kart.trickLandingBoostPending) {
+        kart.trickLandingBoostPending = false;
+        const landingTier = TRICK_CONFIG.landingBoostTier as 1 | 2 | 3;
+        kart.boostTimer = Math.max(kart.boostTimer, TRICK_CONFIG.landingBoostLifeSec);
+        if (landingTier > kart.boostTier) {
+          kart.boostTier = landingTier;
+        }
+        kart.boostForce = Math.max(kart.boostForce, spec.boostForce[0] * 1.15);
+        state.events.push({
+          type: 'boostTrigger',
+          kartId: kart.id,
+          tier: landingTier,
+          source: 'trick',
+        });
+      }
     }
   } else {
     // Follow road crests & dips cleanly without unintended air loss on smooth hills
@@ -748,6 +825,10 @@ export function stepKartPhysics(
       // Drove off an elevated drop-off/ramp crest
       kart.grounded = false;
       kart.hopActive = false;
+      if (kart.forwardSpeed > 15) {
+        openRampTrickWindow(kart);
+        tryTriggerRampTrick(kart, state, hopRisingEdge, canDrive);
+      }
     } else {
       kart.y = groundY;
       kart.vy = 0;

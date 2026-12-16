@@ -23,6 +23,7 @@ import {
   type InputFrame,
   type KartState,
   type PowerupId,
+  type ProjectileKind,
   type RenderSettings,
   type SimState,
   type TrackDef,
@@ -168,12 +169,22 @@ interface PaneRefs {
   driftWrap: HTMLDivElement;
   driftLabel: HTMLSpanElement;
   driftFill: HTMLDivElement;
+  threatAlert: HTMLDivElement;
+  threatCanvas: HTMLCanvasElement;
+  threatCtx: CanvasRenderingContext2D | null;
+  threatLabel: HTMLSpanElement;
+  threatDist: HTMLSpanElement;
   koBanner: HTMLDivElement;
 
   // Dirty-tracking & transition detection (zero DOM thrashing at 120 FPS!)
   lastProcessedTick: number;
   lastDrawnItem: PowerupId | null;
   lastDrawnRevision: number;
+  lastThreatKind: ProjectileKind | null;
+  lastThreatDistText: string;
+  lastThreatVisible: boolean;
+  lastThreatUrgent: boolean;
+  lastThreatRevision: number;
   lastItemNameText: string;
   lastLapSeen: number;
   lastLapText: string;
@@ -198,6 +209,7 @@ interface PaneRefs {
   prevHitFlashTimer: number;
   prevSpinoutTimer: number;
   prevStartRevStallTicks: number;
+  prevTrickCount: number;
   bannerTicksLeft: number;
   bannerText: string;
   bannerFinal: boolean;
@@ -224,6 +236,10 @@ export class HudManager {
   private lastHintKey = '';
   private lastInputStatus: InputDeviceStatus | null = null;
   private lastAutoAccelerate = false;
+  private showControlHintsEnabled = true;
+  private controlHintBaseRaceTick = 0;
+  private controlHintPendingRetrigger = false;
+  private controlHintFaded = false;
 
   constructor(container: HTMLElement, packManager: PackManager) {
     this.packManager = packManager;
@@ -255,23 +271,7 @@ export class HudManager {
 
     this.controlHintEl = document.createElement('div');
     this.controlHintEl.className = 'kk-hud-control-hint';
-    this.controlHintEl.style.position = 'absolute';
-    this.controlHintEl.style.bottom = '12px';
-    this.controlHintEl.style.left = '50%';
-    this.controlHintEl.style.transform = 'translateX(-50%)';
     this.controlHintEl.style.display = 'none';
-    this.controlHintEl.style.alignItems = 'center';
-    this.controlHintEl.style.gap = '10px';
-    this.controlHintEl.style.padding = '4px 12px';
-    this.controlHintEl.style.borderRadius = '999px';
-    this.controlHintEl.style.background = 'rgba(6, 10, 24, 0.72)';
-    this.controlHintEl.style.border = '1px solid rgba(0, 229, 255, 0.28)';
-    this.controlHintEl.style.fontSize = '11px';
-    this.controlHintEl.style.fontWeight = '700';
-    this.controlHintEl.style.color = 'rgba(235, 244, 255, 0.88)';
-    this.controlHintEl.style.whiteSpace = 'nowrap';
-    this.controlHintEl.style.pointerEvents = 'none';
-    this.controlHintEl.style.zIndex = '13';
     this.root.appendChild(this.controlHintEl);
 
     container.appendChild(this.root);
@@ -301,11 +301,19 @@ export class HudManager {
     this.refreshControlHint();
   }
 
+  retriggerControlHints(): void {
+    this.controlHintPendingRetrigger = true;
+    this.controlHintFaded = false;
+    this.controlHintEl.classList.remove('is-faded');
+    this.refreshControlHint();
+  }
+
   private refreshControlHint(): void {
     const winW = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const winH = typeof window !== 'undefined' ? window.innerHeight : 720;
     const shouldShow =
       this.visible &&
+      this.showControlHintsEnabled &&
       !this.touchOverlayActive &&
       this.activeHumanCount === 1 &&
       winW >= 820 &&
@@ -325,6 +333,7 @@ export class HudManager {
     if (this.controlHintEl.style.display !== 'inline-flex') {
       this.controlHintEl.style.display = 'inline-flex';
     }
+    this.controlHintEl.classList.toggle('is-faded', this.controlHintFaded);
     if (this.lastHintKey === key) return;
     this.lastHintKey = key;
 
@@ -373,10 +382,22 @@ export class HudManager {
   }
 
   resetTransientState(): void {
+    this.controlHintBaseRaceTick = 0;
+    this.controlHintPendingRetrigger = false;
+    this.controlHintFaded = false;
+    this.controlHintEl.classList.remove('is-faded');
+
     for (const p of this.panes) {
       p.lastProcessedTick = -1;
       p.lastDrawnItem = null;
       p.lastDrawnRevision = -1;
+      p.lastThreatKind = null;
+      p.lastThreatDistText = '';
+      p.lastThreatVisible = false;
+      p.lastThreatUrgent = false;
+      p.lastThreatRevision = -1;
+      p.threatAlert.className = 'kk-threat-alert';
+      p.threatAlert.style.display = 'none';
       p.lastItemNameText = '';
       p.lastLapSeen = 0;
       p.lastLapText = '';
@@ -401,6 +422,7 @@ export class HudManager {
       p.prevHitFlashTimer = 0;
       p.prevSpinoutTimer = 0;
       p.prevStartRevStallTicks = 0;
+      p.prevTrickCount = 0;
       p.bannerTicksLeft = 0;
       p.bannerText = '';
       p.bannerFinal = false;
@@ -442,6 +464,31 @@ export class HudManager {
     const humans = Math.max(1, Math.min(MAX_LOCAL_PLAYERS, state.humanCount || 1));
     if (humans !== this.activeHumanCount) {
       this.applyGridLayout(humans);
+    }
+
+    // Auto-fade bottom-center control hint bar after ~4.0 seconds (240 ticks) of active driving
+    const nextHintsEnabled = settings.showControlHints !== false;
+    if (nextHintsEnabled !== this.showControlHintsEnabled) {
+      this.showControlHintsEnabled = nextHintsEnabled;
+      if (nextHintsEnabled) {
+        this.controlHintBaseRaceTick = state.raceTicks;
+        this.controlHintPendingRetrigger = false;
+        this.controlHintFaded = false;
+      }
+      this.refreshControlHint();
+    }
+    if (this.controlHintPendingRetrigger) {
+      this.controlHintBaseRaceTick = state.raceTicks;
+      this.controlHintPendingRetrigger = false;
+    }
+    if (state.raceTicks < this.controlHintBaseRaceTick) {
+      this.controlHintBaseRaceTick = 0;
+    }
+    const shouldFade =
+      state.phase === 'racing' && state.raceTicks - this.controlHintBaseRaceTick >= 240; // ~4.0s @ 60Hz
+    if (shouldFade !== this.controlHintFaded) {
+      this.controlHintFaded = shouldFade;
+      this.controlHintEl.classList.toggle('is-faded', shouldFade);
     }
 
     // Match karts to player panes
@@ -755,6 +802,24 @@ export class HudManager {
     br.appendChild(row);
     root.appendChild(br);
 
+    // Bottom-Center: Mario Kart-style Incoming-Threat Lock-On Warning Alert
+    const threatAlert = document.createElement('div');
+    threatAlert.className = 'kk-threat-alert';
+    threatAlert.style.display = 'none';
+    threatAlert.innerHTML =
+      `<span class="kk-threat-chev" aria-hidden="true">▲</span>` +
+      `<canvas class="kk-threat-canvas kk-pixel" width="32" height="32"></canvas>` +
+      `<div class="kk-threat-meta">` +
+      `<span class="kk-threat-label">INCOMING!</span>` +
+      `<span class="kk-threat-dist">24m</span>` +
+      `</div>` +
+      `<span class="kk-threat-chev" aria-hidden="true">▲</span>`;
+    const threatCanvas = threatAlert.querySelector('.kk-threat-canvas') as HTMLCanvasElement;
+    const threatCtx = threatCanvas.getContext('2d');
+    const threatLabel = threatAlert.querySelector('.kk-threat-label') as HTMLSpanElement;
+    const threatDist = threatAlert.querySelector('.kk-threat-dist') as HTMLSpanElement;
+    root.appendChild(threatAlert);
+
     const koBanner = document.createElement('div');
     koBanner.className = 'kk-ko-banner';
     koBanner.textContent = 'ELIMINATED!';
@@ -807,10 +872,20 @@ export class HudManager {
       driftWrap,
       driftLabel,
       driftFill,
+      threatAlert,
+      threatCanvas,
+      threatCtx,
+      threatLabel,
+      threatDist,
       koBanner,
       lastProcessedTick: -1,
       lastDrawnItem: null,
       lastDrawnRevision: -1,
+      lastThreatKind: null,
+      lastThreatDistText: '',
+      lastThreatVisible: false,
+      lastThreatUrgent: false,
+      lastThreatRevision: -1,
       lastItemNameText: '',
       lastLapSeen: 0,
       lastLapText: '',
@@ -835,6 +910,7 @@ export class HudManager {
       prevHitFlashTimer: 0,
       prevSpinoutTimer: 0,
       prevStartRevStallTicks: 0,
+      prevTrickCount: 0,
       bannerTicksLeft: 0,
       bannerText: '',
       bannerFinal: false,
@@ -848,12 +924,74 @@ export class HudManager {
     const slotIndex = pane.calloutCursor;
     pane.calloutCursor = (pane.calloutCursor + 1) % CALLOUT_POOL_SIZE;
 
-    // Slight vertical stagger so consecutive rapid callouts remain cleanly legible
-    slot.style.top = `${50 + (slotIndex % 2 === 0 ? -6 : 14)}%`;
+    // Slight vertical stagger high in the upper sky (well clear of horizon & kart helmet!)
+    slot.style.top = `${slotIndex % 2 === 0 ? 44 : 58}%`;
     slot.className = `kk-callout tone-${tone}`;
     slot.textContent = text;
     void slot.offsetWidth;
     slot.classList.add('is-pop');
+  }
+
+  private drawThreatIcon(pane: PaneRefs, kind: ProjectileKind): void {
+    if (pane.lastThreatKind === kind && pane.lastThreatRevision === this.packRevision) {
+      return;
+    }
+    pane.lastThreatKind = kind;
+    pane.lastThreatRevision = this.packRevision;
+
+    const ctx = pane.threatCtx;
+    if (!ctx) return;
+    ctx.clearRect(0, 0, 32, 32);
+    ctx.imageSmoothingEnabled = false;
+
+    const powerupForKind: PowerupId | null =
+      kind === 'loconut'
+        ? 'loconut'
+        : kind === 'pumpking'
+          ? 'pumpking'
+          : kind === 'greenMelon'
+            ? 'greenMelon'
+            : kind === 'pineapple'
+              ? 'pineapple'
+              : kind === 'tomato'
+                ? 'tomato'
+                : null;
+
+    const strip = this.packManager.getSpriteCanvasOrImage('hud/roulette-strip');
+    if (strip && powerupForKind) {
+      const def = getPowerupDef(powerupForKind);
+      const idx = Math.max(0, Math.min(SPRITESHEET_CONFIG.rouletteItemCount - 1, def.stripIndex));
+      const sw =
+        strip instanceof HTMLCanvasElement ? strip.width : strip.naturalWidth || strip.width;
+      const sh =
+        strip instanceof HTMLCanvasElement ? strip.height : strip.naturalHeight || strip.height;
+      const cellW = Math.max(1, Math.floor(sw / SPRITESHEET_CONFIG.rouletteItemCount));
+      ctx.drawImage(strip, idx * cellW, 0, cellW, sh, 0, 0, 32, 32);
+      return;
+    }
+
+    // Crisp fallback warning emblem for non-powerup hazards
+    ctx.fillStyle = '#ff3b5c';
+    ctx.beginPath();
+    ctx.moveTo(16, 4);
+    ctx.lineTo(29, 27);
+    ctx.lineTo(3, 27);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#fff5a8';
+    ctx.fillRect(14, 11, 4, 9);
+    ctx.fillRect(14, 22, 4, 4);
+  }
+
+  private triggerBanner(pane: PaneRefs, text: string, isFinal: boolean, ticks = 72): void {
+    pane.bannerText = text;
+    pane.bannerFinal = isFinal;
+    pane.bannerTicksLeft = ticks;
+    pane.banner.textContent = text;
+    pane.banner.style.display = 'block';
+    pane.banner.className = `kk-banner${isFinal ? ' is-final' : ''}`;
+    void pane.banner.offsetWidth;
+    pane.banner.classList.add('is-flash');
   }
 
   private triggerPaneFlash(pane: PaneRefs, kind: FlashKind, shake = false): void {
@@ -927,6 +1065,7 @@ export class HudManager {
       pane.prevHitFlashTimer = 0;
       pane.prevSpinoutTimer = 0;
       pane.prevStartRevStallTicks = 0;
+      pane.prevTrickCount = 0;
       pane.wasSpinning = false;
       pane.prevHeldItem = null;
     }
@@ -941,12 +1080,28 @@ export class HudManager {
     let lockBurstTriggered = false;
     let itemFiredTriggered = false;
     let directHitEmitted = false;
+    let trickCalloutEmitted = false;
 
     // 1. Process SimEvents deduped strictly per state.tick
     const events = state.events;
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       switch (ev.type) {
+        case 'kart_trick':
+          if (ev.kartId === kart.id) {
+            trickCalloutEmitted = true;
+            this.spawnCallout(pane, 'TRICK!!', 'gold-green');
+            boostFlashTier = Math.max(boostFlashTier, 1) as 0 | 1 | 2 | 3;
+          }
+          break;
+
+        case 'finalLap':
+          if (ev.kartId === kart.id) {
+            pane.lastLapSeen = Math.max(pane.lastLapSeen, kart.lap);
+            this.triggerBanner(pane, 'FINAL LAP!', true, 72);
+          }
+          break;
+
         case 'driftRelease':
           if (ev.kartId === kart.id) {
             if (ev.tier === 3) {
@@ -1046,7 +1201,12 @@ export class HudManager {
       }
     }
 
-    // 2. State-transition fallback triggers (deduped cleanly per tick)
+    // 2. State-transition fallback triggers (deduped cleanly per tick — immune to multi-tick 30fps steps!)
+    if (!trickCalloutEmitted && kart.trickCount > pane.prevTrickCount) {
+      this.spawnCallout(pane, 'TRICK!!', 'gold-green');
+      boostFlashTier = Math.max(boostFlashTier, 1) as 0 | 1 | 2 | 3;
+    }
+
     if (kart.startRevStallTicks > 0 && pane.prevStartRevStallTicks === 0) {
       this.spawnCallout(pane, 'OVER-REV STALL!', 'red');
       hitFlashTriggered = true;
@@ -1120,6 +1280,7 @@ export class HudManager {
     pane.prevHitFlashTimer = kart.hitFlashTimer;
     pane.prevSpinoutTimer = kart.spinoutTimer;
     pane.prevStartRevStallTicks = kart.startRevStallTicks;
+    pane.prevTrickCount = kart.trickCount;
   }
 
   private updateSpeedlinesAndVignette(
@@ -1370,13 +1531,14 @@ export class HudManager {
       if (kart.lap < state.laps) {
         const displayLap = kart.lap + 1;
         const isFinal = displayLap === state.laps && state.laps > 1;
-        pane.bannerText = isFinal ? 'FINAL LAP!' : `LAP ${displayLap} / ${state.laps}`;
-        pane.bannerFinal = isFinal;
-        pane.bannerTicksLeft = 115;
+        this.triggerBanner(
+          pane,
+          isFinal ? 'FINAL LAP!' : `LAP ${displayLap} / ${state.laps}`,
+          isFinal,
+          72
+        );
       } else if (kart.finished) {
-        pane.bannerText = 'FINISH!';
-        pane.bannerFinal = false;
-        pane.bannerTicksLeft = 140;
+        this.triggerBanner(pane, 'FINISH!', false, 84);
       }
     }
 
@@ -1385,12 +1547,43 @@ export class HudManager {
       if (pane.banner.style.display !== 'block') {
         pane.banner.style.display = 'block';
       }
-      if (pane.banner.textContent !== pane.bannerText) {
-        pane.banner.textContent = pane.bannerText;
-      }
-      pane.banner.classList.toggle('is-final', pane.bannerFinal);
     } else if (pane.banner.style.display !== 'none') {
       pane.banner.style.display = 'none';
+      pane.banner.classList.remove('is-flash');
+    }
+
+    // 4b. Incoming-Threat Lock-On Warning (Mario Kart-style flashing bottom-center alert!)
+    const threat = state.phase === 'racing' && !kart.finished ? kart.incomingThreat : null;
+    if (threat) {
+      if (!pane.lastThreatVisible) {
+        pane.lastThreatVisible = true;
+        pane.threatAlert.style.display = 'inline-flex';
+      }
+      this.drawThreatIcon(pane, threat.kind);
+      const isUrgent = threat.urgency >= 0.62 || threat.distance <= 18;
+      if (isUrgent !== pane.lastThreatUrgent) {
+        pane.lastThreatUrgent = isUrgent;
+        pane.threatAlert.classList.toggle('is-urgent', isUrgent);
+      }
+      const labelTxt =
+        threat.kind === 'loconut'
+          ? 'LOCK-ON!'
+          : threat.kind === 'pumpking'
+            ? 'PUMPKING!'
+            : 'INCOMING!';
+      if (pane.threatLabel.textContent !== labelTxt) {
+        pane.threatLabel.textContent = labelTxt;
+      }
+      const distTxt = `${Math.max(1, Math.round(threat.distance))}m`;
+      if (distTxt !== pane.lastThreatDistText) {
+        pane.lastThreatDistText = distTxt;
+        pane.threatDist.textContent = distTxt;
+      }
+    } else if (pane.lastThreatVisible) {
+      pane.lastThreatVisible = false;
+      pane.lastThreatUrgent = false;
+      pane.threatAlert.style.display = 'none';
+      pane.threatAlert.classList.remove('is-urgent');
     }
 
     // 5. Battle / Mission Mode HUD strip

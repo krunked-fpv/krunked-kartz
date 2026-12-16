@@ -1033,6 +1033,35 @@ export class VfxAndEntityPool {
             break;
           }
 
+          case 'kart_trick': {
+            // Snappy mid-air trick burst: golden-cyan starburst sparkles + rising trick ring!
+            this.spawnShockwave(ev.x, ev.y + 0.85, ev.z, 3.6, 1.0, 0.88, 0.22, 0.36, 2);
+            for (let p = 0; p < 18; p++) {
+              const ang = (p / 18) * Math.PI * 2 + this.rand() * 0.25;
+              const spd = 4.5 + this.rand() * 5.8;
+              const rgb = RAINBOW_RGB[p % RAINBOW_RGB.length];
+              this.spawnParticle(
+                ev.x + Math.cos(ang) * 0.4,
+                ev.y + 0.95,
+                ev.z + Math.sin(ang) * 0.4,
+                Math.cos(ang) * spd,
+                2.5 + this.rand() * 4.2,
+                Math.sin(ang) * spd,
+                0.38 + this.rand() * 0.16,
+                0.34,
+                rgb[0],
+                rgb[1],
+                rgb[2],
+                -7.5,
+                1.6,
+                1.0,
+                1.2,
+                false
+              );
+            }
+            break;
+          }
+
           case 'driftRelease': {
             const k = this.findKartById(state, ev.kartId);
             if (!k) break;

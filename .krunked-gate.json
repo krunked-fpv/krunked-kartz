@@ -1,0 +1,9 @@
+{
+  "npmScripts": [
+    "typecheck",
+    "test",
+    "verify:assets",
+    "verify:sim",
+    "build"
+  ]
+}

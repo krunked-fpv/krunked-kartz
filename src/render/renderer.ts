@@ -408,6 +408,13 @@ export class GameRenderer {
           }
           break;
         }
+        case 'kart_trick': {
+          const hIdx = this.findHumanIndexByKartId(state, ev.kartId);
+          if (hIdx >= 0) {
+            this.cameraRig.triggerBoostKick(hIdx, 1.15);
+          }
+          break;
+        }
         case 'boostTrigger': {
           const hIdx = this.findHumanIndexByKartId(state, ev.kartId);
           if (hIdx >= 0) {

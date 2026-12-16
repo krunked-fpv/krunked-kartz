@@ -1,6 +1,6 @@
 # Krunked Kartz
 
-A standalone, IP-clean, multi-era retro 3D kart racing and battle arena game running natively on WebGL2 (Three.js) at 30 / 60 / 120 FPS with a deterministic 60 Hz physics simulation, original procedural pixel-billboard art, synthesized Web Audio soundtrack, and optional hot-swappable Custom Pack support via Vite dev middleware or browser IndexedDB folder import.
+A standalone, IP-clean, multi-era retro 3D kart racing and battle arena game running natively on WebGL2 (Three.js) at 30 / 60 / 90 / 120 FPS with a deterministic 60 Hz physics simulation, original procedural pixel-billboard art, synthesized Web Audio soundtrack, and optional hot-swappable Custom Pack support via Vite dev middleware or browser IndexedDB folder import.
 
 ## Features
 

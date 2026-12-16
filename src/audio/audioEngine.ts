@@ -830,6 +830,12 @@ export class AudioEngine {
         }
         return;
 
+      case 'kart_trick':
+        if (isListenerKart(ev.kartId, listeners)) {
+          sfx.playDriftTierUp(2, 0.92);
+        }
+        return;
+
       case 'driftTierUp':
         if (isListenerKart(ev.kartId, listeners)) {
           sfx.playDriftTierUp(ev.tier, 1.0);
@@ -845,7 +851,8 @@ export class AudioEngine {
       case 'boostTrigger': {
         const gain = kartEventGain(ev.kartId, state.karts, listeners, 0.45);
         if (gain > 0.05) {
-          sfx.playBoost(ev.tier, ev.source, gain);
+          const audioSource = ev.source === 'trick' ? 'pad' : ev.source;
+          sfx.playBoost(ev.tier, audioSource, gain);
         }
         return;
       }

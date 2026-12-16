@@ -19,6 +19,7 @@ import {
   createSimWorld,
   isPowerupTrailable,
   rollItemForRank,
+  spawnDebugIncomingThreat,
   stepSimWorld,
   triggerDebugPowerup,
   type SimWorld,
@@ -582,5 +583,115 @@ describe('Powerups, 8-Rank Roulette Pools, Rings & Golden Shrooms', () => {
     expect(kart.boostTimer).toBeGreaterThan(1.1);
     expect(shroomEvs.some((e) => e.type === 'goldenShroomCollect' && e.count === 1)).toBe(true);
     expect(shroomEvs.some((e) => e.type === 'boostTrigger' && e.source === 'shroom' && e.tier === 2)).toBe(true);
+  });
+
+  it('detects incoming homing Locos, Pumpkings, and fast rear-closing projectiles while ignoring safe traps', () => {
+    const world = createSimWorld({
+      mode: 'battle',
+      battleMode: 'elimination',
+      seed: 2099,
+      speedClass: 2,
+      humanCount: 1,
+      totalKarts: 3,
+      arena: makeFlatArena(120),
+      characters: CHARACTERS.slice(0, 3),
+    });
+    for (let i = 0; i < START_REV_CONFIG.countdownTotalTicks; i++) {
+      stepSimWorld(world, [createEmptyInput()]);
+    }
+
+    const p1 = world.state.karts[0];
+    p1.x = 0;
+    p1.y = 0;
+    p1.z = 0;
+    p1.yaw = 0; // facing +Z
+    p1.vx = 0;
+    p1.vz = 18;
+
+    // 1. Clean baseline: no projectiles -> no threat
+    stepSimWorld(world, [{ throttle: 1 }]);
+    expect(p1.incomingThreat).toBeNull();
+
+    // 2. Stationary Gelato trap behind kart -> must NOT trigger lock-on warning
+    world.state.projectiles.push({
+      id: world.state.nextEntityId++,
+      kind: 'gelato',
+      ownerKartId: 1,
+      x: 0,
+      y: 0.7,
+      z: -12,
+      prevX: 0,
+      prevY: 0.7,
+      prevZ: -12,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      yaw: 0,
+      radius: 1.25,
+      bouncesLeft: 0,
+      lifeTicks: 300,
+      armDelayTicks: 0,
+      targetKartId: null,
+      splineT: 0,
+      active: true,
+    });
+    stepSimWorld(world, [{ throttle: 1 }]);
+    expect(p1.incomingThreat).toBeNull();
+
+    // 3. Homing Loconut locked onto P1 -> MUST trigger incomingThreat!
+    world.state.projectiles.length = 0;
+    const loco = spawnDebugIncomingThreat(world.state, 0, 'loconut');
+    expect(loco).not.toBeNull();
+    expect(p1.incomingThreat).not.toBeNull();
+    expect(p1.incomingThreat!.kind).toBe('loconut');
+    expect(p1.incomingThreat!.distance).toBeGreaterThan(15);
+    expect(p1.incomingThreat!.urgency).toBeGreaterThan(0.1);
+
+    // Advance a few ticks and verify threat closes distance
+    const initialDist = p1.incomingThreat!.distance;
+    for (let t = 0; t < 8; t++) {
+      stepSimWorld(world, [{ throttle: 1 }]);
+    }
+    expect(p1.incomingThreat).not.toBeNull();
+    expect(p1.incomingThreat!.distance).toBeLessThan(initialDist);
+
+    // 4. Approaching rear Pumpking Juggernaut -> MUST trigger incomingThreat!
+    world.state.projectiles.length = 0;
+    spawnDebugIncomingThreat(world.state, 0, 'pumpking');
+    expect(p1.incomingThreat).not.toBeNull();
+    expect(p1.incomingThreat!.kind).toBe('pumpking');
+
+    // 5. Fast rear-closing Green Melon -> MUST trigger incomingThreat!
+    world.state.projectiles.length = 0;
+    spawnDebugIncomingThreat(world.state, 0, 'greenMelon');
+    expect(p1.incomingThreat).not.toBeNull();
+    expect(p1.incomingThreat!.kind).toBe('greenMelon');
+
+    // 6. Projectile flying AWAY from P1 -> must NOT trigger false alarm
+    world.state.projectiles.length = 0;
+    world.state.projectiles.push({
+      id: world.state.nextEntityId++,
+      kind: 'greenMelon',
+      ownerKartId: 1,
+      x: 0,
+      y: 0.7,
+      z: p1.z - 15,
+      prevX: 0,
+      prevY: 0.7,
+      prevZ: p1.z - 15,
+      vx: 0,
+      vy: 0,
+      vz: -85, // flying away (-Z)
+      yaw: Math.PI,
+      radius: 1.1,
+      bouncesLeft: 3,
+      lifeTicks: 300,
+      armDelayTicks: 0,
+      targetKartId: null,
+      splineT: 0,
+      active: true,
+    });
+    stepSimWorld(world, [{ throttle: 1 }]);
+    expect(p1.incomingThreat).toBeNull();
   });
 });

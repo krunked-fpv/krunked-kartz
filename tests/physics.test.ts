@@ -8,6 +8,7 @@ import {
   SPEED_CLASSES,
   STAR_TURN_MULTIPLIERS,
   START_REV_CONFIG,
+  TRICK_CONFIG,
   compileTrackSpline,
   createEmptyInput,
   projectPointToSpline,
@@ -888,5 +889,203 @@ describe('Core Kart Physics & Kinematics', () => {
     expect(km.z).toBeCloseTo(kn.z, 2);
     expect(Math.abs(wrapAngle(km.yaw + kn.yaw))).toBeLessThan(0.01);
     expect(km.forwardSpeed).toBeCloseTo(kn.forwardSpeed, 2);
+  });
+
+  it('triggers Ramp Trick-Boost within the ~0.28s airborne window and banks a ~0.85s landing mini-turbo', () => {
+    const track = makeOvalTrack({ id: 'test-ramp-trick', radius: 140, halfWidth: 14 });
+    track.features.push({ kind: 'ramp', s: 0.03, lateralNorm: 0, radius: 5.5 });
+
+    const world = createSimWorld({
+      mode: 'timeTrial',
+      seed: 4201,
+      speedClass: 2,
+      humanCount: 1,
+      totalKarts: 1,
+      track,
+      characters: [CHARACTERS[0]],
+    });
+    skipCountdown(world);
+
+    const kart = world.state.karts[0];
+    // Accelerate cleanly into the ramp without holding hop
+    let launched = false;
+    for (let t = 0; t < 180; t++) {
+      stepSimWorld(world, [{ throttle: 1 }]);
+      if (!kart.grounded && !kart.hopActive) {
+        launched = true;
+        break;
+      }
+    }
+    expect(launched).toBe(true);
+    expect(kart.trickWindowTimer).toBeGreaterThan(0);
+    expect(kart.trickWindowTimer).toBeLessThanOrEqual(TRICK_CONFIG.windowSec + 1e-4);
+
+    // Press Jump/Drift 4 ticks after launch (well inside the forgiving 0.28s window!)
+    for (let t = 0; t < 4; t++) {
+      stepSimWorld(world, [{ throttle: 1, hopDrift: false }]);
+    }
+    expect(kart.trickWindowTimer).toBeGreaterThan(0);
+
+    const trickEvs = stepSimWorld(world, [{ throttle: 1, hopDrift: true }]);
+    expect(trickEvs.some((e) => e.type === 'kart_trick' && e.kartId === kart.id)).toBe(true);
+    expect(kart.trickAnimTimer).toBeGreaterThan(0);
+    expect(kart.trickLandingBoostPending).toBe(true);
+    expect(kart.trickCount).toBe(1);
+
+    // Wait for touchdown and verify banked ~0.85s landing mini-turbo triggers cleanly!
+    let sawLandingBoost = false;
+    let landingBoostLife = 0;
+    for (let t = 0; t < 180; t++) {
+      const evs = stepSimWorld(world, [{ throttle: 1, hopDrift: false }]);
+      if (evs.some((e) => e.type === 'boostTrigger' && e.kartId === kart.id && e.source === 'trick')) {
+        sawLandingBoost = true;
+        landingBoostLife = kart.boostTimer;
+        break;
+      }
+    }
+    expect(sawLandingBoost).toBe(true);
+    expect(kart.grounded).toBe(true);
+    expect(kart.trickLandingBoostPending).toBe(false);
+    expect(landingBoostLife).toBeGreaterThanOrEqual(TRICK_CONFIG.landingBoostLifeSec - 0.05);
+
+    // Negative check: missing the 0.28s window does NOT trigger a trick
+    const missedWorld = createSimWorld({
+      mode: 'timeTrial',
+      seed: 4202,
+      speedClass: 2,
+      humanCount: 1,
+      totalKarts: 1,
+      track,
+      characters: [CHARACTERS[0]],
+    });
+    skipCountdown(missedWorld);
+    const mk = missedWorld.state.karts[0];
+    for (let t = 0; t < 180; t++) {
+      stepSimWorld(missedWorld, [{ throttle: 1 }]);
+      if (!mk.grounded && !mk.hopActive) break;
+    }
+    expect(mk.trickWindowTimer).toBeGreaterThan(0);
+    // Wait 24 ticks (~0.40s > 0.28s window) before pressing hop
+    for (let t = 0; t < 24; t++) {
+      stepSimWorld(missedWorld, [{ throttle: 1, hopDrift: false }]);
+    }
+    expect(mk.trickWindowTimer).toBe(0);
+    const lateEvs = stepSimWorld(missedWorld, [{ throttle: 1, hopDrift: true }]);
+    expect(lateEvs.some((e) => e.type === 'kart_trick')).toBe(false);
+    expect(mk.trickLandingBoostPending).toBe(false);
+    expect(mk.trickCount).toBe(0);
+  });
+
+  it('preserves drift charge through light glancing wall rubs while wiping on true head-on crunch', () => {
+    const track = makeOvalTrack({
+      id: 'test-drift-wall-rub',
+      radius: 140,
+      halfWidth: 18,
+      wallLeft: true,
+      wallRight: true,
+    });
+    const world = createSimWorld({
+      mode: 'timeTrial',
+      seed: 4301,
+      speedClass: 2,
+      humanCount: 1,
+      totalKarts: 1,
+      track,
+      characters: [CHARACTERS[0]],
+    });
+    skipCountdown(world);
+
+    const kart = world.state.karts[0];
+    // Accelerate and build a solid Tier 1+ drift charge along the natural right curve of the oval
+    stepMany(world, 65, () => [{ throttle: 1 }]);
+    stepMany(world, 55, () => [{ throttle: 1, steer: 0.45, hopDrift: true }]);
+    expect(kart.driftState).toBe('right');
+    expect(kart.driftTier).toBeGreaterThanOrEqual(1);
+    const chargeBeforeRub = kart.driftChargeSec;
+
+    // Position kart right against the right guardrail at a glancing angle (parallel to wall)
+    const proj = projectPointToSpline(world.compiledTrack!, kart.x, kart.z, kart.splineT, kart.y);
+    const sm = proj.sample;
+    const hLen = Math.hypot(sm.rx, sm.rz) || 1;
+    const ux = sm.rx / hLen;
+    const uz = sm.rz / hLen;
+    kart.x = sm.x + ux * (sm.halfWidth - 0.3);
+    kart.z = sm.z + uz * (sm.halfWidth - 0.3);
+    kart.yaw = wrapAngle(sm.yaw - 0.14); // shallow ~8 deg rub toward wall
+    kart.vx = Math.sin(kart.yaw) * 32;
+    kart.vz = Math.cos(kart.yaw) * 32;
+    kart.wallDebounceTimer = 0;
+
+    const rubEvs = stepSimWorld(world, [{ throttle: 1, steer: 0.3, hopDrift: true }]);
+    expect(rubEvs.some((e) => e.type === 'wallHit')).toBe(true);
+    expect(kart.driftState).toBe('right');
+    expect(kart.driftChargeSec).toBeGreaterThanOrEqual(chargeBeforeRub);
+    expect(kart.driftTier).toBeGreaterThanOrEqual(1);
+
+    // Now test a true head-on crunch straight into the right guardrail -> MUST wipe drift!
+    const proj2 = projectPointToSpline(world.compiledTrack!, kart.x, kart.z, kart.splineT, kart.y);
+    const sm2 = proj2.sample;
+    const hLen2 = Math.hypot(sm2.rx, sm2.rz) || 1;
+    const ux2 = sm2.rx / hLen2;
+    const uz2 = sm2.rz / hLen2;
+    kart.x = sm2.x + ux2 * (sm2.halfWidth - 0.2);
+    kart.z = sm2.z + uz2 * (sm2.halfWidth - 0.2);
+    kart.yaw = Math.atan2(ux2, uz2); // aimed dead-on into right wall (dot = -1.0 < -0.4)
+    kart.vx = ux2 * 28;
+    kart.vz = uz2 * 28;
+    kart.wallDebounceTimer = 0;
+
+    stepSimWorld(world, [{ throttle: 1, steer: 0, hopDrift: true }]);
+    expect(kart.driftState).toBe('none');
+    expect(kart.driftChargeSec).toBe(0);
+    expect(kart.driftTier).toBe(0);
+  });
+
+  it('emits finalLap SimEvent exactly on entering the final lap', () => {
+    const track = makeOvalTrack({ id: 'test-final-lap', radius: 90, halfWidth: 14 });
+    track.laps = 2;
+    const world = createSimWorld({
+      mode: 'timeTrial',
+      seed: 4401,
+      speedClass: 3,
+      laps: 2,
+      humanCount: 1,
+      totalKarts: 1,
+      track,
+      characters: [CHARACTERS[0]],
+    });
+    skipCountdown(world);
+
+    const kart = world.state.karts[0];
+    const compiled = world.compiledTrack!;
+    // Advance cleanly across checkpoints 0 -> 1 -> 2 -> 3 by crossing each boundary monotonically
+    const transitions: Array<[number, number]> = [
+      [0.22, 0.28],
+      [0.47, 0.54],
+      [0.72, 0.79],
+      [0.92, 0.97],
+    ];
+    for (const [prevS, nextS] of transitions) {
+      const idx = Math.floor(nextS * compiled.sampleCount) % compiled.sampleCount;
+      const sm = compiled.samples[idx];
+      kart.splineT = prevS;
+      kart.x = sm.x;
+      kart.y = sm.y;
+      kart.z = sm.z;
+      kart.yaw = sm.yaw;
+      stepSimWorld(world, [{ throttle: 1 }]);
+    }
+    expect(kart.maxCheckpoint).toBe(3);
+
+    // Cross start/finish line forward (prevS > 0.75 -> s < 0.25)
+    const sNext = compiled.samples[6];
+    kart.splineT = 0.97;
+    kart.x = sNext.x;
+    kart.y = sNext.y;
+    kart.z = sNext.z;
+    kart.yaw = sNext.yaw;
+    const crossEvs = stepSimWorld(world, [{ throttle: 1 }]);
+    expect(kart.lap).toBe(1);
+    expect(crossEvs.some((e) => e.type === 'finalLap' && e.kartId === kart.id)).toBe(true);
   });
 });

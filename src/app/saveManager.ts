@@ -40,6 +40,7 @@ export const DEFAULT_RENDER_SETTINGS: RenderSettings = {
   cameraMode: 'chase',
   showRearMirror: true,
   showMinimap: true,
+  showControlHints: true,
 };
 
 const VALID_TROPHY_RANKS: readonly TrophyRank[] = ['none', 'bronze', 'silver', 'gold', 'master'];
@@ -51,7 +52,7 @@ const TROPHY_ORDER: Record<TrophyRank, number> = {
   master: 4,
 };
 
-const VALID_TARGET_FPS: readonly TargetFps[] = [30, 60, 120];
+const VALID_TARGET_FPS: readonly TargetFps[] = [30, 60, 90, 120];
 const VALID_RES_MODES: readonly ResolutionMode[] = ['native', 'retro320', 'retro240'];
 const VALID_CAM_MODES: readonly CameraViewMode[] = ['chase', 'cockpit'];
 const VALID_PACK_MODES: readonly AssetPackMode[] = ['builtin', 'custom'];
@@ -133,6 +134,8 @@ function sanitizeRenderSettings(raw: unknown): RenderSettings {
         : def.cameraMode,
     showRearMirror: typeof raw.showRearMirror === 'boolean' ? raw.showRearMirror : def.showRearMirror,
     showMinimap: typeof raw.showMinimap === 'boolean' ? raw.showMinimap : def.showMinimap,
+    showControlHints:
+      typeof raw.showControlHints === 'boolean' ? raw.showControlHints : def.showControlHints,
   };
 }
 

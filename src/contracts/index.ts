@@ -111,6 +111,14 @@ export const DRIFT_CONFIG = {
   hopEraMult: { vr: 1.2, super16: 1.2, advance: 1.25, ultra64: 1.4 } as const,
 } as const;
 
+export const TRICK_CONFIG = {
+  windowSec: 0.28,
+  animSec: 0.44,
+  landingBoostLifeSec: 0.85,
+  landingBoostTier: 1 as DriftTier,
+  airPopVyBonus: 1.6,
+} as const;
+
 export const SLIPSTREAM_CONFIG = {
   buildRatePerSec: 1.0,
   decayRatePerSec: 0.5,
@@ -565,9 +573,19 @@ export interface KartState {
   driftAngleOffset: number; // radians
   driftChargeSec: number;
   driftTier: DriftTier;
+  driftStallTimer: number;
   slipstreamTimer: number;
   slipstreamGraceTimer: number;
   slipstreamActive: boolean;
+
+  // Ramp Trick-Boost
+  trickWindowTimer: number;
+  trickAnimTimer: number;
+  trickLandingBoostPending: boolean;
+  trickCount: number;
+
+  // Incoming-Threat Lock-On Warning (deterministic sim detection)
+  incomingThreat: IncomingThreatInfo | null;
 
   // Boost, Hazards & Recovery
   boostTimer: number;
@@ -644,6 +662,15 @@ export type ProjectileKind =
   | 'shard'
   | 'bossHazard';
 
+export interface IncomingThreatInfo {
+  projectileId: number;
+  kind: ProjectileKind;
+  distance: number; // meters
+  closingSpeed: number; // m/s
+  urgency: number; // 0..1
+  lateralOffset: number; // signed meters relative to kart heading
+}
+
 export interface PowerupEntity {
   id: number;
   kind: ProjectileKind;
@@ -697,9 +724,10 @@ export type SimEvent =
   | { type: 'countdownTick'; value: 3 | 2 | 1 }
   | { type: 'raceGo' }
   | { type: 'hop'; kartId: number }
+  | { type: 'kart_trick'; kartId: number; x: number; y: number; z: number }
   | { type: 'driftTierUp'; kartId: number; tier: 1 | 2 | 3 }
   | { type: 'driftRelease'; kartId: number; tier: 1 | 2 | 3 }
-  | { type: 'boostTrigger'; kartId: number; tier: 1 | 2 | 3; source: 'pad' | 'item' | 'start' | 'ring' | 'shroom' | 'golden' }
+  | { type: 'boostTrigger'; kartId: number; tier: 1 | 2 | 3; source: 'pad' | 'item' | 'start' | 'ring' | 'shroom' | 'golden' | 'trick' }
   | { type: 'slipstreamTrigger'; kartId: number }
   | { type: 'wallHit'; kartId: number; x: number; y: number; z: number; intensity: number }
   | { type: 'kartBump'; kartA: number; kartB: number; x: number; y: number; z: number }
@@ -801,7 +829,7 @@ export interface SimState {
 // ----------------------------------------------------------------------------
 // 10. RENDER, AUDIO, PACK, SAVE & DEBUG BRIDGE CONTRACTS
 // ----------------------------------------------------------------------------
-export type TargetFps = 30 | 60 | 120;
+export type TargetFps = 30 | 60 | 90 | 120;
 export type ResolutionMode = 'native' | 'retro320' | 'retro240';
 export type CameraViewMode = 'chase' | 'cockpit';
 export type AssetPackMode = 'builtin' | 'custom';
@@ -814,6 +842,7 @@ export interface RenderSettings {
   cameraMode: CameraViewMode;
   showRearMirror: boolean;
   showMinimap: boolean;
+  showControlHints: boolean;
 }
 
 export interface AudioSettings {
@@ -1035,7 +1064,43 @@ export interface DebugBridge {
   setRenderSettings: (patch: Partial<RenderSettings>) => void;
   getInputStatus: () => InputDeviceStatus;
   setControllerSettings: (patch: Partial<ControllerSettings>) => void;
+  spawnIncomingThreat: (kind?: 'loconut' | 'pumpking' | 'greenMelon') => boolean;
   resetSave: () => void;
+}
+
+export interface QaTrickStateSnapshot {
+  readonly phase: 'none' | 'window' | 'tricking';
+  readonly windowSec: number;
+  readonly animSec: number;
+  readonly landingBoostPending: boolean;
+  readonly trickCount: number;
+}
+
+export interface QaStateSnapshot {
+  readonly screen: UiScreenId;
+  readonly mode: GameMode | null;
+  readonly era: EraId | null;
+  readonly trackId: string | null;
+  readonly lap: number;
+  readonly maxLaps: number;
+  readonly rank: number;
+  readonly speed: number;
+  readonly gear: number;
+  readonly driftTier: DriftTier;
+  readonly boostLife: number;
+  readonly trickState: QaTrickStateSnapshot;
+  readonly incomingThreat: Readonly<IncomingThreatInfo> | null;
+  readonly pos: Readonly<{ x: number; y: number; z: number }>;
+  readonly hp: number;
+  readonly paused: boolean;
+  readonly simTick: number;
+  readonly stateHash: string;
+  readonly fps: number;
+  readonly targetFps: TargetFps;
+}
+
+export interface QaBridge {
+  readonly getState: () => QaStateSnapshot;
 }
 
 export * from './splineMath.js';
@@ -1043,5 +1108,6 @@ export * from './splineMath.js';
 declare global {
   interface Window {
     __KRUNKED_DEBUG__?: DebugBridge;
+    __KRUNKED_QA__?: QaBridge;
   }
 }

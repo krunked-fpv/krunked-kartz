@@ -3,6 +3,7 @@ import {
   DEFAULT_CONTROLLER_SETTINGS,
   DEFAULT_KEY_BINDINGS,
   SAVE_KEY,
+  compileTrackSpline,
   type GhostTape,
   type PackManifest,
 } from '../src/contracts/index.js';
@@ -14,6 +15,10 @@ import {
   sanitizeSaveData,
 } from '../src/app/saveManager.js';
 import { createPackManager, type PackVisualAsset } from '../src/assets/packManager.js';
+import {
+  getSceneryHorizontalRadius,
+  resolveSafeSceneryPlacement,
+} from '../src/render/trackMesh.js';
 
 class MemoryStorage {
   private readonly store = new Map<string, string>();
@@ -429,5 +434,53 @@ describe('Persistence (SaveManager) & Asset Pack Fallback (PackManager)', () => 
 
     unsubscribe();
     pmPartial.dispose();
+  });
+
+  it('supports 90 FPS targetFps persistence and backward-compatible showControlHints saves', () => {
+    const sm = new SaveManager();
+    sm.updateRenderSettings({ targetFps: 90, showControlHints: false });
+
+    const reloaded = new SaveManager().getData();
+    expect(reloaded.renderSettings.targetFps).toBe(90);
+    expect(reloaded.renderSettings.showControlHints).toBe(false);
+
+    // All 4 valid FPS caps persist cleanly
+    for (const fps of [30, 60, 90, 120] as const) {
+      const sanitized = sanitizeSaveData({ renderSettings: { targetFps: fps } });
+      expect(sanitized.renderSettings.targetFps).toBe(fps);
+    }
+
+    // Legacy v1 save missing showControlHints safely defaults to true
+    const legacy = sanitizeSaveData({
+      version: 1,
+      renderSettings: { targetFps: 90, showMinimap: true },
+    });
+    expect(legacy.renderSettings.targetFps).toBe(90);
+    expect(legacy.renderSettings.showControlHints).toBe(true);
+  });
+
+  it('enforces strict trackside scenery clearance outside drivable road/shoulder across all 48 tracks & 4 eras', () => {
+    let checkedProps = 0;
+    for (const track of TRACKS) {
+      for (const mirror of [false, true]) {
+        const compiled = compileTrackSpline(track, mirror, 256);
+        for (const sc of track.scenery) {
+          if (sc.kind === 'arch' || sc.kind === 'ringGate') continue;
+          const placed = resolveSafeSceneryPlacement(compiled, sc);
+          if (!placed) continue;
+          checkedProps++;
+          const sm = placed.sample;
+          const propRadius = getSceneryHorizontalRadius(sc.kind) * (sc.scale ?? 1.0);
+          const hasWall = placed.lateralMeters < 0 ? sm.wallLeft : sm.wallRight;
+          const drivableCorridor = hasWall
+            ? sm.halfWidth + 2.0
+            : sm.halfWidth + Math.max(4.5, sm.offroadMargin);
+          // Prop inner edge MUST remain strictly outside drivable road/shoulder + safety buffer!
+          const innerEdge = Math.abs(placed.lateralMeters) - propRadius;
+          expect(innerEdge).toBeGreaterThanOrEqual(drivableCorridor + 2.4);
+        }
+      }
+    }
+    expect(checkedProps).toBeGreaterThan(500);
   });
 });

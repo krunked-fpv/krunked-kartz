@@ -19,6 +19,8 @@ import {
   type KeyBindings,
   type MenuNavAction,
   type PowerupId,
+  type QaBridge,
+  type QaStateSnapshot,
   type RenderSettings,
   type SpeedClassId,
   type TrophyRank,
@@ -47,6 +49,7 @@ import {
   hashSimState,
   setKartGodMode,
   stepSimWorld,
+  triggerDebugIncomingThreat,
   triggerDebugPowerup,
   triggerInstantWin,
   type SimWorld,
@@ -118,6 +121,7 @@ export class GameApp {
   private resizeObserver: ResizeObserver | null = null;
   private readonly onWindowResizeBound: () => void;
   private readonly onFirstGestureBound: () => void;
+  private readonly onGlobalCaptureKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onMenuKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onFullscreenChangeBound: () => void;
 
@@ -193,6 +197,12 @@ export class GameApp {
     window.addEventListener('pointerdown', this.onFirstGestureBound, { passive: true });
     window.addEventListener('keydown', this.onFirstGestureBound, { passive: true });
 
+    // 5a. Capture-phase Escape handler for F9 Playtest Drawer:
+    // Closes drawer, blurs any focused <select>/<input>/<button> inside it, does NOT pause
+    // the game underneath, and keeps live driving input active on frame 1!
+    this.onGlobalCaptureKeyDownBound = (e: KeyboardEvent) => this.handleGlobalCaptureKeyDown(e);
+    window.addEventListener('keydown', this.onGlobalCaptureKeyDownBound, { capture: true });
+
     // 5b. Keyboard menu navigation (Arrows / Enter / Escape / [ ])
     this.onMenuKeyDownBound = (e: KeyboardEvent) => this.handleMenuKeyDown(e);
     window.addEventListener('keydown', this.onMenuKeyDownBound);
@@ -207,8 +217,9 @@ export class GameApp {
     // 7. Auto-probe Custom Pack & restore saved preference
     void this.probeAndRestorePackMode();
 
-    // 8. Expose full DebugBridge
+    // 8. Expose full DebugBridge & strictly read-only Hive QA Bridge
     window.__KRUNKED_DEBUG__ = this.createDebugBridge();
+    window.__KRUNKED_QA__ = this.createQaBridge();
 
     // 9. Start main RAF loop
     this.lastRafMs = performance.now();
@@ -227,6 +238,7 @@ export class GameApp {
     window.removeEventListener('resize', this.onWindowResizeBound);
     window.removeEventListener('pointerdown', this.onFirstGestureBound);
     window.removeEventListener('keydown', this.onFirstGestureBound);
+    window.removeEventListener('keydown', this.onGlobalCaptureKeyDownBound, { capture: true });
     window.removeEventListener('keydown', this.onMenuKeyDownBound);
     document.removeEventListener('fullscreenchange', this.onFullscreenChangeBound);
     document.removeEventListener('webkitfullscreenchange', this.onFullscreenChangeBound as EventListener);
@@ -241,6 +253,9 @@ export class GameApp {
     this.renderer.dispose();
     if (window.__KRUNKED_DEBUG__) {
       delete window.__KRUNKED_DEBUG__;
+    }
+    if (window.__KRUNKED_QA__) {
+      delete window.__KRUNKED_QA__;
     }
   }
 
@@ -760,7 +775,11 @@ export class GameApp {
     const pauseEdge = edges.pause && !this.suppressNextPauseEdge;
     this.suppressNextPauseEdge = false;
     if (pauseEdge) {
-      if (screen === 'racing') {
+      if (this.ui.isPlaytestDrawerOpen()) {
+        // Never pause underneath an open F9 drawer; dismiss drawer and blur focus cleanly
+        this.ui.setPlaytestDrawerOpen(false);
+        this.forceRenderNext = true;
+      } else if (screen === 'racing') {
         this.audio.playUiSound('toggle');
         this.openScreen('paused');
         pauseTransitioned = true;
@@ -823,10 +842,10 @@ export class GameApp {
       this.trophyTimeSec += frameDt;
     }
 
-    // 3. Configurable Render FPS Cap (30 / 60 / 120)
+    // 3. Configurable Render FPS Cap (30 / 60 / 90 / 120) with clean sub-tick interpolation
     const renderSettings = this.saveManager.getData().renderSettings;
     const minIntervalMs =
-      renderSettings.targetFps >= 120 ? 0 : 1000 / renderSettings.targetFps - 1.5;
+      renderSettings.targetFps >= 120 ? 0 : 1000 / renderSettings.targetFps - 1.25;
 
     if (
       this.forceRenderNext ||
@@ -1046,6 +1065,18 @@ export class GameApp {
       if (this.ui.getScreen() !== currentScreen) {
         return;
       }
+    }
+  }
+
+  private handleGlobalCaptureKeyDown(e: KeyboardEvent): void {
+    if (this.disposed) return;
+    if (e.code === 'Escape' && !e.repeat && this.ui.isPlaytestDrawerOpen()) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.ui.setPlaytestDrawerOpen(false);
+      this.input.clearPendingPause();
+      this.suppressNextPauseEdge = true;
+      this.forceRenderNext = true;
     }
   }
 
@@ -1273,6 +1304,9 @@ export class GameApp {
         this.ui.refreshMenus(this.saveManager.getData(), status);
         this.forceRenderNext = true;
       },
+      retriggerControlHints: () => {
+        this.ui.retriggerControlHints();
+      },
       resetSave: () => {
         const fresh = this.saveManager.reset();
         this.input.setKeyBindings(fresh.keyBindings);
@@ -1381,6 +1415,11 @@ export class GameApp {
         this.saveManager.setPreferredPackMode(active);
         this.renderer.refreshAssets();
         this.ui.refreshMenus(this.saveManager.getData(), this.packManager.getStatus());
+        this.forceRenderNext = true;
+      },
+      spawnIncomingThreat: () => {
+        if (!this.world) return;
+        triggerDebugIncomingThreat(this.world, 'loconut', 0);
         this.forceRenderNext = true;
       },
     };
@@ -1554,6 +1593,12 @@ export class GameApp {
         this.ui.setControllerSettings(next);
         this.ui.refreshMenus(this.saveManager.getData(), this.packManager.getStatus());
       },
+      spawnIncomingThreat: (kind: 'loconut' | 'pumpking' | 'greenMelon' = 'loconut') => {
+        if (!this.world) return false;
+        const ok = triggerDebugIncomingThreat(this.world, kind, 0);
+        this.forceRenderNext = true;
+        return ok;
+      },
       resetSave: () => {
         const fresh = this.saveManager.reset();
         this.input.setKeyBindings(fresh.keyBindings);
@@ -1563,6 +1608,74 @@ export class GameApp {
         this.ui.refreshMenus(fresh, this.packManager.getStatus());
       },
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // window.__KRUNKED_QA__ (Strictly Read-Only Hive QA State Bridge)
+  // ---------------------------------------------------------------------------
+
+  private createQaBridge(): QaBridge {
+    const getState = (): QaStateSnapshot => {
+      const screen = this.ui.getScreen();
+      const world = this.world;
+      const st = world?.state ?? null;
+      const p1 = st
+        ? (st.karts.find((k) => k.isHuman && k.humanIndex === 0) ?? st.karts[0] ?? null)
+        : null;
+      const maxLaps = st?.laps ?? 0;
+      const lap = st && p1 ? Math.min(maxLaps, p1.lap + 1) : 0;
+      const trickPhase: 'none' | 'window' | 'tricking' =
+        !p1
+          ? 'none'
+          : p1.trickAnimTimer > 0
+            ? 'tricking'
+            : p1.trickWindowTimer > 0
+              ? 'window'
+              : 'none';
+
+      const trickState = Object.freeze({
+        phase: trickPhase,
+        windowSec: p1 ? Math.round(p1.trickWindowTimer * 1000) / 1000 : 0,
+        animSec: p1 ? Math.round(p1.trickAnimTimer * 1000) / 1000 : 0,
+        landingBoostPending: Boolean(p1?.trickLandingBoostPending),
+        trickCount: p1?.trickCount ?? 0,
+      });
+
+      const incomingThreat = p1?.incomingThreat
+        ? Object.freeze({ ...p1.incomingThreat })
+        : null;
+
+      const pos = Object.freeze({
+        x: p1 ? Math.round(p1.x * 100) / 100 : 0,
+        y: p1 ? Math.round(p1.y * 100) / 100 : 0,
+        z: p1 ? Math.round(p1.z * 100) / 100 : 0,
+      });
+
+      return Object.freeze({
+        screen,
+        mode: this.activeMode,
+        era: world?.era ?? null,
+        trackId: st?.trackId ?? null,
+        lap,
+        maxLaps,
+        rank: p1?.rank ?? 0,
+        speed: p1 ? Math.round(p1.forwardSpeed * 100) / 100 : 0,
+        gear: p1 ? p1.gear + 1 : 0,
+        driftTier: p1?.driftTier ?? 0,
+        boostLife: p1 ? Math.round(p1.boostTimer * 1000) / 1000 : 0,
+        trickState,
+        incomingThreat,
+        pos,
+        hp: p1?.hp ?? 0,
+        paused: screen === 'paused',
+        simTick: st?.tick ?? 0,
+        stateHash: st ? hashSimState(st) : '0000000000000000',
+        fps: this.currentFps,
+        targetFps: this.saveManager.getData().renderSettings.targetFps,
+      });
+    };
+
+    return Object.freeze({ getState });
   }
 }
 

@@ -13,6 +13,7 @@ import {
   SPEED_CLASSES,
   type ArenaDef,
   type DriftTier,
+  type IncomingThreatInfo,
   type InputFrame,
   type KartState,
   type PowerupEntity,
@@ -23,6 +24,7 @@ import {
 import {
   forwardFromYaw,
   projectPointToSpline,
+  rightFromYaw,
   sampleSplineAtS,
   wrapAngle,
   yawFromDir,
@@ -458,6 +460,10 @@ export function applyWeaponImpactToKart(
   victim.driftState = 'none';
   victim.driftChargeSec = 0;
   victim.driftTier = 0;
+  victim.driftStallTimer = 0;
+  victim.trickWindowTimer = 0;
+  victim.trickAnimTimer = 0;
+  victim.trickLandingBoostPending = false;
   victim.boostTimer = 0;
   victim.boostTier = 0;
   victim.ringChain = 0;
@@ -1002,4 +1008,168 @@ export function spawnHazardProjectile(
   };
   state.projectiles.push(entity);
   return entity;
+}
+
+/**
+ * Deterministically tracks approaching homing Locos, Pumpkings, or fast rear-closing
+ * projectiles threatening each kart so the HUD can surface a crisp Mario Kart-style
+ * danger lock-on alert in time for rear-trailed shields or dodges.
+ */
+export function updateIncomingThreats(state: SimState): void {
+  const karts = state.karts;
+  const projs = state.projectiles;
+
+  for (let kIdx = 0; kIdx < karts.length; kIdx++) {
+    const kart = karts[kIdx];
+    kart.incomingThreat = null;
+
+    if (
+      !kart.alive ||
+      kart.battleEliminated ||
+      kart.respawnTimer > 0 ||
+      kart.cannonTimer > 0 ||
+      kart.goldenTimer > 0
+    ) {
+      continue;
+    }
+
+    const fwd = forwardFromYaw(kart.yaw);
+    const right = rightFromYaw(kart.yaw);
+    let bestThreat: IncomingThreatInfo | null = null;
+    let bestScore = -1;
+
+    for (let pIdx = 0; pIdx < projs.length; pIdx++) {
+      const p = projs[pIdx];
+      if (!p.active || p.kind === 'shockwave' || p.kind === 'gelato') continue;
+      if (p.ownerKartId === kart.id && p.armDelayTicks > 0) continue;
+      if (Math.abs(kart.y - p.y) > 8.5) continue;
+
+      const toKartX = kart.x - p.x;
+      const toKartZ = kart.z - p.z;
+      const dist = Math.hypot(toKartX, toKartZ);
+      if (dist < 0.25 || dist > 56) continue;
+
+      const dirToKartX = toKartX / dist;
+      const dirToKartZ = toKartZ / dist;
+      const relVx = p.vx - kart.vx;
+      const relVz = p.vz - kart.vz;
+      const closingSpeed = relVx * dirToKartX + relVz * dirToKartZ;
+
+      // Positive behindDot means projectile is BEHIND kart (kart forward aligns with proj->kart)
+      const behindDot = dirToKartX * fwd.x + dirToKartZ * fwd.z;
+      // Signed lateral position of projectile relative to kart's right vector
+      const projRelX = p.x - kart.x;
+      const projRelZ = p.z - kart.z;
+      const lateralOffset = projRelX * right.x + projRelZ * right.z;
+
+      let isThreat = false;
+      let priorityBoost = 0;
+
+      if (p.kind === 'loconut' && p.targetKartId === kart.id) {
+        // Homing Loconut actively locked onto this kart!
+        if (dist <= 54) {
+          isThreat = true;
+          priorityBoost = 0.25;
+        }
+      } else if (p.kind === 'pumpking') {
+        // Giant Pumpking Juggernaut rumbling up from behind!
+        if (dist <= 48 && behindDot > 0.1 && closingSpeed > 3.5 && Math.abs(lateralOffset) <= 12) {
+          isThreat = true;
+          priorityBoost = 0.2;
+        }
+      } else if (
+        p.kind === 'greenMelon' ||
+        p.kind === 'pineapple' ||
+        p.kind === 'tomato' ||
+        p.kind === 'loconut' ||
+        p.kind === 'bossHazard'
+      ) {
+        // Fast rear-closing projectile aligned with our rear corridor
+        if (dist <= 40 && behindDot > 0.35 && closingSpeed > 10.0) {
+          const relSpeedSq = relVx * relVx + relVz * relVz;
+          if (relSpeedSq > 1) {
+            const tClosest = Math.max(
+              0,
+              Math.min(2.5, (toKartX * relVx + toKartZ * relVz) / relSpeedSq)
+            );
+            const missX = toKartX - relVx * tClosest;
+            const missZ = toKartZ - relVz * tClosest;
+            const missDist = Math.hypot(missX, missZ);
+            if (missDist <= p.radius + KART_RADIUS + 4.5) {
+              isThreat = true;
+            }
+          }
+        }
+      }
+
+      if (!isThreat) continue;
+
+      const tti = closingSpeed > 1 ? dist / closingSpeed : dist / 28;
+      const distNorm = Math.max(0, Math.min(1, 1 - dist / 52));
+      const ttiNorm = Math.max(0, Math.min(1, 1 - tti / 2.2));
+      const urgency = Math.max(0.12, Math.min(1, Math.max(distNorm, ttiNorm)));
+      const score = urgency + priorityBoost;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestThreat = {
+          projectileId: p.id,
+          kind: p.kind,
+          distance: Math.round(dist * 10) / 10,
+          closingSpeed: Math.round(Math.max(0, closingSpeed) * 10) / 10,
+          urgency: Math.round(urgency * 100) / 100,
+          lateralOffset: Math.round(lateralOffset * 10) / 10,
+        };
+      }
+    }
+
+    kart.incomingThreat = bestThreat;
+  }
+}
+
+/**
+ * Debug / Playtest helper: spawns a live homing or rear-closing threat projectile
+ * ~26m behind the target kart so threat warning UI & shield blocks can be verified live.
+ */
+export function spawnDebugIncomingThreat(
+  state: SimState,
+  targetKartSlot = 0,
+  kind: 'loconut' | 'pumpking' | 'greenMelon' = 'loconut'
+): PowerupEntity | null {
+  const target = state.karts[targetKartSlot];
+  if (!target || !target.alive || target.battleEliminated) return null;
+
+  const fwd = forwardFromYaw(target.yaw);
+  const spawnDist = 26;
+  const x = target.x - fwd.x * spawnDist;
+  const y = target.y + (kind === 'pumpking' ? 1.5 : 0.7);
+  const z = target.z - fwd.z * spawnDist;
+  const speed = Math.max(82, Math.abs(target.forwardSpeed) + 28);
+
+  const proj: PowerupEntity = {
+    id: state.nextEntityId++,
+    kind,
+    ownerKartId: -1,
+    x,
+    y,
+    z,
+    prevX: x,
+    prevY: y,
+    prevZ: z,
+    vx: fwd.x * speed,
+    vy: 0,
+    vz: fwd.z * speed,
+    yaw: target.yaw,
+    radius: kind === 'pumpking' ? 2.6 : 1.15,
+    bouncesLeft: kind === 'pumpking' ? 12 : 3,
+    lifeTicks: 300,
+    armDelayTicks: 0,
+    targetKartId: kind === 'loconut' ? target.id : null,
+    splineT: target.splineT,
+    active: true,
+  };
+
+  state.projectiles.push(proj);
+  updateIncomingThreats(state);
+  return proj;
 }

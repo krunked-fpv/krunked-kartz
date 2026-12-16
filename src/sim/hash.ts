@@ -109,7 +109,13 @@ export function hashSimState(state: SimState): string {
     h.float(k.driftAngleOffset, 1000);
     h.float(k.driftChargeSec, 1000);
     h.int(k.driftTier);
+    h.float(k.driftStallTimer, 1000);
     h.float(k.slipstreamTimer, 1000);
+    h.float(k.trickWindowTimer, 1000);
+    h.float(k.trickAnimTimer, 1000);
+    h.bool(k.trickLandingBoostPending);
+    h.int(k.trickCount);
+    h.int(k.incomingThreat ? k.incomingThreat.projectileId : -1);
     h.float(k.boostTimer, 1000);
     h.int(k.boostTier);
     h.float(k.goldenTimer, 1000);
