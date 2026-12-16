@@ -14,6 +14,7 @@ import {
   type ControllerSettings,
   type GamepadPreset,
   type GhostTape,
+  type KartStyle,
   type KeyBindings,
   type RenderSettings,
   type ResolutionMode,
@@ -41,7 +42,10 @@ export const DEFAULT_RENDER_SETTINGS: RenderSettings = {
   showRearMirror: true,
   showMinimap: true,
   showControlHints: true,
+  kartStyle: '3d',
 };
+
+const VALID_KART_STYLES: readonly KartStyle[] = ['3d', '2d'];
 
 const VALID_TROPHY_RANKS: readonly TrophyRank[] = ['none', 'bronze', 'silver', 'gold', 'master'];
 const TROPHY_ORDER: Record<TrophyRank, number> = {
@@ -136,6 +140,11 @@ function sanitizeRenderSettings(raw: unknown): RenderSettings {
     showMinimap: typeof raw.showMinimap === 'boolean' ? raw.showMinimap : def.showMinimap,
     showControlHints:
       typeof raw.showControlHints === 'boolean' ? raw.showControlHints : def.showControlHints,
+    kartStyle:
+      typeof raw.kartStyle === 'string' &&
+      (VALID_KART_STYLES as readonly string[]).includes(raw.kartStyle)
+        ? (raw.kartStyle as KartStyle)
+        : def.kartStyle,
   };
 }
 

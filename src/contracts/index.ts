@@ -834,6 +834,8 @@ export type ResolutionMode = 'native' | 'retro320' | 'retro240';
 export type CameraViewMode = 'chase' | 'cockpit';
 export type AssetPackMode = 'builtin' | 'custom';
 export type TrophyRank = 'none' | 'bronze' | 'silver' | 'gold' | 'master';
+/** '3d' = articulated toon 3D Arcade karts, '2d' = 25-angle pixel billboard Retro karts. */
+export type KartStyle = '3d' | '2d';
 
 export interface RenderSettings {
   targetFps: TargetFps;
@@ -843,6 +845,7 @@ export interface RenderSettings {
   showRearMirror: boolean;
   showMinimap: boolean;
   showControlHints: boolean;
+  kartStyle: KartStyle;
 }
 
 export interface AudioSettings {

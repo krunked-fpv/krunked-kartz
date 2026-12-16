@@ -885,6 +885,8 @@ export class GameApp {
         mirror: Boolean(state?.mirror),
         godMode: this.godModeEnabled,
         humanCount: state?.humanCount ?? 1,
+        kartStyle: renderSettings.kartStyle,
+        effectiveKartStyle: this.packManager.getMode() === 'custom' ? '2d' : renderSettings.kartStyle,
       });
     }
 
@@ -1416,6 +1418,12 @@ export class GameApp {
         const active = await this.packManager.setMode(next);
         this.saveManager.setPreferredPackMode(active);
         this.renderer.refreshAssets();
+        this.ui.refreshMenus(this.saveManager.getData(), this.packManager.getStatus());
+        this.forceRenderNext = true;
+      },
+      setKartStyle: (kartStyle) => {
+        // Live hot-swap: the renderer picks the active kart path every frame, so no reload
+        this.saveManager.updateRenderSettings({ kartStyle });
         this.ui.refreshMenus(this.saveManager.getData(), this.packManager.getStatus());
         this.forceRenderNext = true;
       },

@@ -459,6 +459,26 @@ describe('Persistence (SaveManager) & Asset Pack Fallback (PackManager)', () => 
     expect(legacy.renderSettings.showControlHints).toBe(true);
   });
 
+  it('defaults kartStyle to 3d Arcade, sanitizes bad values, and persists a 2d Retro choice across reloads', () => {
+    expect(createDefaultSaveData().renderSettings.kartStyle).toBe('3d');
+
+    // Legacy saves written before the Kart Style toggle existed load as 3D Arcade
+    const legacy = sanitizeSaveData({ version: 1, renderSettings: { targetFps: 60, showMinimap: true } });
+    expect(legacy.renderSettings.kartStyle).toBe('3d');
+    expect(legacy.renderSettings.targetFps).toBe(60);
+
+    expect(sanitizeSaveData({ renderSettings: { kartStyle: '2d' } }).renderSettings.kartStyle).toBe('2d');
+    expect(sanitizeSaveData({ renderSettings: { kartStyle: 'bogus' } }).renderSettings.kartStyle).toBe('3d');
+    expect(sanitizeSaveData({ renderSettings: { kartStyle: 3 } }).renderSettings.kartStyle).toBe('3d');
+
+    const sm = new SaveManager();
+    expect(sm.updateRenderSettings({ kartStyle: '2d' }).kartStyle).toBe('2d');
+    const reloaded = new SaveManager().getData();
+    expect(reloaded.renderSettings.kartStyle).toBe('2d');
+    // Unrelated render settings are untouched by the toggle
+    expect(reloaded.renderSettings.cameraMode).toBe('chase');
+  });
+
   it('enforces strict trackside scenery clearance outside drivable road/shoulder across all 48 tracks & 4 eras', () => {
     let checkedProps = 0;
     for (const track of TRACKS) {

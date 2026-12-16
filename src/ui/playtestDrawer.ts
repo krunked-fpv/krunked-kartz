@@ -10,6 +10,7 @@ import {
   type AssetPackMode,
   type BattleModeType,
   type GameMode,
+  type KartStyle,
   type PowerupId,
   type SpeedClassId,
   type UiScreenId,
@@ -35,6 +36,10 @@ export interface PlaytestTelemetry {
   mirror: boolean;
   godMode: boolean;
   humanCount: number;
+  /** Saved Kart Style preference (what the toggle shows). */
+  kartStyle: KartStyle;
+  /** Style actually on screen (Custom Pack forces 2D billboards). */
+  effectiveKartStyle: KartStyle;
 }
 
 export interface PlaytestDrawerCallbacks {
@@ -49,6 +54,7 @@ export interface PlaytestDrawerCallbacks {
   instantWin: () => void;
   step60Ticks: () => string;
   togglePackMode: () => Promise<void>;
+  setKartStyle: (style: KartStyle) => void;
   spawnIncomingThreat?: () => void;
 }
 
@@ -64,6 +70,8 @@ export class PlaytestDrawer {
   private readonly mirrorBtn: HTMLButtonElement;
   private readonly godBtn: HTMLButtonElement;
   private readonly packBtn: HTMLButtonElement;
+  private readonly kartStyleBtns: HTMLButtonElement[] = [];
+  private readonly kartStyleNoteEl: HTMLDivElement;
   private readonly stepOutEl: HTMLDivElement;
 
   private open = false;
@@ -94,6 +102,35 @@ export class PlaytestDrawer {
     this.statsEl = document.createElement('div');
     this.statsEl.className = 'kk-drawer-stats';
     body.appendChild(this.statsEl);
+
+    // 1b. Live Kart Style hot-swap (3D Arcade rigs <-> 2D Retro 25-angle billboards)
+    const styleSec = this.makeSection('KART STYLE (LIVE)');
+    const styleRow = document.createElement('div');
+    styleRow.className = 'kk-drawer-row';
+    for (const opt of [
+      { id: '3d', label: '3D ARCADE' },
+      { id: '2d', label: '2D RETRO' },
+    ] as const) {
+      const b = document.createElement('button');
+      b.className = 'kk-btn kk-btn-sm';
+      b.textContent = opt.label;
+      b.setAttribute('data-kart-style', opt.id);
+      b.onclick = () => {
+        this.cb.setKartStyle(opt.id);
+        for (const other of this.kartStyleBtns) {
+          other.classList.toggle('kk-btn-active', other === b);
+        }
+      };
+      this.kartStyleBtns.push(b);
+      styleRow.appendChild(b);
+    }
+    styleSec.appendChild(styleRow);
+    this.kartStyleNoteEl = document.createElement('div');
+    this.kartStyleNoteEl.style.fontFamily = 'var(--kk-font-mono)';
+    this.kartStyleNoteEl.style.fontSize = '10px';
+    this.kartStyleNoteEl.style.color = 'var(--kk-muted)';
+    styleSec.appendChild(this.kartStyleNoteEl);
+    body.appendChild(styleSec);
 
     // 2. Track Warp
     const trackSec = this.makeSection('TRACK / ERA WARP');
@@ -341,6 +378,13 @@ export class PlaytestDrawer {
     this.godBtn.classList.toggle('kk-btn-active', info.godMode);
     this.godBtn.textContent = info.godMode ? 'GOD: ON' : 'GOD: OFF';
     this.packBtn.textContent = `PACK: ${info.packMode.toUpperCase()}`;
+    for (const b of this.kartStyleBtns) {
+      b.classList.toggle('kk-btn-active', b.getAttribute('data-kart-style') === info.kartStyle);
+    }
+    this.kartStyleNoteEl.textContent =
+      info.effectiveKartStyle !== info.kartStyle
+        ? 'Custom Pack active: rendering 25-angle pack billboards'
+        : `Rendering: ${info.effectiveKartStyle === '3d' ? '3D Arcade rigs' : '2D Retro billboards'}`;
   }
 
   dispose(): void {

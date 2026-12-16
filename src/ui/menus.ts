@@ -23,6 +23,7 @@ import {
   type GamepadPreset,
   type GrandPrixSession,
   type InputDeviceStatus,
+  type KartStyle,
   type KeyBindings,
   type MenuNavAction,
   type MissionType,
@@ -3204,6 +3205,18 @@ export class MenusManager {
         ],
         rs.cameraMode,
         (cameraMode) => this.cb.updateRenderSettings({ cameraMode })
+      )
+    );
+    dispSec.appendChild(
+      makeChoiceRow<KartStyle>(
+        'Kart Style',
+        'opt-kart-style',
+        [
+          { value: '3d', label: '3D ARCADE' },
+          { value: '2d', label: '2D RETRO' },
+        ],
+        rs.kartStyle,
+        (kartStyle) => this.cb.updateRenderSettings({ kartStyle })
       )
     );
     dispSec.appendChild(
