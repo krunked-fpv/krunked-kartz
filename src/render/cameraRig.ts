@@ -4,11 +4,19 @@
 // behind-kart offset [0, 1.75, -7.15] with 15.8° pitch perspective, 12° drift
 // roll bank, 12° drift yaw look-ahead, smooth look-back flip & cockpit view)
 // enhanced with arcade tactile juice:
-//  - Boost launch whip pull-back & FOV surge (`triggerBoostKick`)
-//  - Air-to-ground landing vertical spring thump (`landingDip`)
+//  - Boost launch punch: quick FOV kick + camera pull-back (`triggerBoostKick`),
+//    scaling non-linearly so Tier 3 / golden / trick landings hit hardest
+//  - Trick-landing detection (airborne trick -> grounded with boost) for an extra punch
+//  - Air-to-ground landing camera dip
 //  - Dramatic 3-2-1-GO countdown camera glide-back
 //  - Calibrated impact shake + momentary FOV flinch on heavy hits
 //  - Heroic smooth victory cruise orbit when finished
+//
+// Smoothing model: every continuous channel (FOV, drift bank, yaw look-ahead,
+// kick/dip envelopes) runs through an exact closed-form critically-damped spring,
+// so the motion is identical at 30/60/90/120 FPS, never overshoots/oscillates and
+// never differentiates noisy inputs. Impulses (boost punch, landing dip, flinch)
+// are injected as spring velocity, giving a smooth rise-and-settle with no pops.
 // Independent state per local split-screen player (1P-4P), zero allocations!
 // ============================================================================
 
@@ -27,21 +35,29 @@ interface PlayerCamState {
   initialized: boolean;
   camera: THREE.PerspectiveCamera;
   smoothYaw: number;
+  // Critically-damped channels (value + velocity)
+  baseFov: number;
+  baseFovVel: number;
   currentFov: number;
   currentRollRad: number;
+  rollVel: number;
   currentYawAheadRad: number;
+  yawAheadVel: number;
   shakeAmp: number;
   lookBackBlend: number;
-  // Tactile boost whip, FOV surge & impact flinch springs
-  boostKickDist: number;
-  boostKickVel: number;
-  boostFovImpulse: number;
-  fovFlinch: number;
-  // Air-to-ground landing thump spring
-  prevGrounded: boolean;
-  airTimeSec: number;
+  // Impulse envelopes (critically-damped springs resting at 0)
+  kickFov: number;
+  kickFovVel: number;
+  kickDist: number;
+  kickDistVel: number;
+  flinchFov: number;
+  flinchVel: number;
   landingDip: number;
   landingDipVel: number;
+  // Air / trick-landing tracking
+  prevGrounded: boolean;
+  airTimeSec: number;
+  trickInAir: boolean;
   // Phase & victory cruise tracking
   prevPhase: SimPhase | null;
   victoryBlend: number;
@@ -51,6 +67,25 @@ interface PlayerCamState {
 }
 
 const DEG2RAD = Math.PI / 180;
+const E = Math.E;
+
+// Spring stiffness (angular frequency, rad/s). Impulse peak occurs at t = 1 / omega.
+const OMEGA_KICK_FOV = 10; // FOV punch peaks at ~0.10 s
+const OMEGA_KICK_DIST = 6.5; // pull-back peaks at ~0.15 s, settles in ~0.8 s
+const OMEGA_FLINCH = 16;
+const OMEGA_DIP = 9;
+// Critically-damped settle to ~90% takes about 3.9 / omega seconds.
+const OMEGA_FOV_UP = 11; // snappy widen into boost (~0.35 s)
+const OMEGA_FOV_DOWN = 4.2; // relaxed settle out of boost (~0.9 s)
+const OMEGA_ROLL_IN = 10; // snappy drift bank (~0.39 s)
+const OMEGA_ROLL_OUT = 7.5; // (~0.52 s)
+const OMEGA_YAW_AHEAD = 8;
+
+// Exponential follow rates (1/s) for position/target/yaw
+const RATE_YAW = 11.5;
+const RATE_POS = 18;
+const RATE_TARGET = 22;
+const RATE_LOOKBACK = 18;
 
 export class CameraRig {
   private readonly states: PlayerCamState[] = [];
@@ -63,25 +98,36 @@ export class CameraRig {
   private readonly lookDir = new THREE.Vector3();
   private readonly upVec = new THREE.Vector3(0, 1, 0);
 
+  // Scratch outputs of the critically-damped spring step
+  private springX = 0;
+  private springV = 0;
+
   constructor() {
     for (let i = 0; i < MAX_LOCAL_PLAYERS; i++) {
       this.states.push({
         initialized: false,
         camera: new THREE.PerspectiveCamera(CAMERA_CONFIG.baseFovDeg, 16 / 9, 0.25, 1300),
         smoothYaw: 0,
+        baseFov: CAMERA_CONFIG.baseFovDeg,
+        baseFovVel: 0,
         currentFov: CAMERA_CONFIG.baseFovDeg,
         currentRollRad: 0,
+        rollVel: 0,
         currentYawAheadRad: 0,
+        yawAheadVel: 0,
         shakeAmp: 0,
         lookBackBlend: 0,
-        boostKickDist: 0,
-        boostKickVel: 0,
-        boostFovImpulse: 0,
-        fovFlinch: 0,
-        prevGrounded: true,
-        airTimeSec: 0,
+        kickFov: 0,
+        kickFovVel: 0,
+        kickDist: 0,
+        kickDistVel: 0,
+        flinchFov: 0,
+        flinchVel: 0,
         landingDip: 0,
         landingDipVel: 0,
+        prevGrounded: true,
+        airTimeSec: 0,
+        trickInAir: false,
         prevPhase: null,
         victoryBlend: 0,
         victoryTime: 0,
@@ -95,25 +141,49 @@ export class CameraRig {
     for (let i = 0; i < this.states.length; i++) {
       const s = this.states[i];
       s.initialized = false;
+      s.baseFov = CAMERA_CONFIG.baseFovDeg;
+      s.baseFovVel = 0;
       s.currentFov = CAMERA_CONFIG.baseFovDeg;
       s.currentRollRad = 0;
+      s.rollVel = 0;
       s.currentYawAheadRad = 0;
+      s.yawAheadVel = 0;
       s.shakeAmp = 0;
       s.lookBackBlend = 0;
-      s.boostKickDist = 0;
-      s.boostKickVel = 0;
-      s.boostFovImpulse = 0;
-      s.fovFlinch = 0;
-      s.prevGrounded = true;
-      s.airTimeSec = 0;
+      s.kickFov = 0;
+      s.kickFovVel = 0;
+      s.kickDist = 0;
+      s.kickDistVel = 0;
+      s.flinchFov = 0;
+      s.flinchVel = 0;
       s.landingDip = 0;
       s.landingDipVel = 0;
+      s.prevGrounded = true;
+      s.airTimeSec = 0;
+      s.trickInAir = false;
       s.prevPhase = null;
       s.victoryBlend = 0;
       s.victoryTime = 0;
       s.smoothPos.set(0, 0, 0);
       s.smoothTarget.set(0, 0, 0);
     }
+  }
+
+  /**
+   * Exact closed-form critically-damped spring step (frame-rate independent).
+   * Result is written to springX / springV.
+   */
+  private critStep(x: number, v: number, target: number, omega: number, dt: number): void {
+    const decay = Math.exp(-omega * dt);
+    const delta = x - target;
+    const tmp = (v + omega * delta) * dt;
+    this.springV = (v - omega * tmp) * decay;
+    this.springX = target + (delta + tmp) * decay;
+  }
+
+  /** Velocity that makes a resting critically-damped spring peak at `peak` (at t = 1/omega). */
+  private static impulseFor(peak: number, omega: number): number {
+    return peak * omega * E;
   }
 
   triggerShake(playerIndex: number, intensity: number): void {
@@ -123,16 +193,19 @@ export class CameraRig {
   }
 
   /**
-   * Snappy camera spring pull-back + energetic FOV surge on boost / drift release /
-   * slipstream / cannon launch / GO launch!
+   * Boost punch: a quick FOV kick + slight camera pull-back that rises in ~0.1 s
+   * and settles smoothly. Scales non-linearly so Tier 3 / golden boosts and trick
+   * landings feel clearly bigger than small ring/T1 boosts.
    */
   triggerBoostKick(playerIndex: number, tier: number): void {
     const s = this.states[playerIndex];
     if (!s) return;
-    const clampedTier = Math.max(0.4, Math.min(3.2, tier));
-    // Push camera slightly back as kart lunges forward, then spring smoothly back
-    s.boostKickVel = Math.max(s.boostKickVel, 2.8 + clampedTier * 1.45);
-    s.boostFovImpulse = Math.max(s.boostFovImpulse, Math.min(6.2, 1.8 + clampedTier * 1.35));
+    const norm = Math.max(0.15, Math.min(1.1, tier / 3));
+    const curve = Math.pow(norm, 1.35);
+    const fovPeak = 1.6 + 5.4 * curve; // ~2.9° (T1) .. ~7° (T3)
+    const distPeak = 0.22 + 0.85 * curve; // ~0.45 m (T1) .. ~1.07 m (T3)
+    s.kickFovVel = Math.max(s.kickFovVel, CameraRig.impulseFor(fovPeak, OMEGA_KICK_FOV));
+    s.kickDistVel = Math.max(s.kickDistVel, CameraRig.impulseFor(distPeak, OMEGA_KICK_DIST));
   }
 
   /**
@@ -141,7 +214,8 @@ export class CameraRig {
   triggerImpactFlinch(playerIndex: number, strengthDeg: number): void {
     const s = this.states[playerIndex];
     if (!s) return;
-    s.fovFlinch = Math.max(s.fovFlinch, Math.min(5.0, Math.max(0, strengthDeg)));
+    const peak = Math.min(5.0, Math.max(0, strengthDeg));
+    s.flinchVel = Math.max(s.flinchVel, CameraRig.impulseFor(peak, OMEGA_FLINCH));
   }
 
   getCamera(playerIndex: number): THREE.PerspectiveCamera {
@@ -179,12 +253,17 @@ export class CameraRig {
     if (!st.initialized) {
       st.initialized = true;
       st.smoothYaw = kartYaw;
+      st.baseFov = CAMERA_CONFIG.baseFovDeg;
+      st.baseFovVel = 0;
       st.currentFov = CAMERA_CONFIG.baseFovDeg;
       st.currentRollRad = 0;
+      st.rollVel = 0;
       st.currentYawAheadRad = 0;
+      st.yawAheadVel = 0;
       st.lookBackBlend = lookBack ? 1 : 0;
       st.prevGrounded = kart.grounded;
       st.airTimeSec = 0;
+      st.trickInAir = false;
       st.prevPhase = phase ?? null;
       st.victoryBlend = 0;
       st.victoryTime = 0;
@@ -192,45 +271,54 @@ export class CameraRig {
 
     // Countdown -> Racing transition snap!
     if (st.prevPhase === 'countdown' && phase === 'racing') {
-      st.boostKickVel = Math.max(st.boostKickVel, 2.6);
-      st.boostFovImpulse = Math.max(st.boostFovImpulse, 2.4);
+      this.triggerBoostKick(idx, 1.2);
     }
     if (phase !== undefined) {
       st.prevPhase = phase;
     }
 
-    // Air-to-ground landing thump detection & vertical damped spring
+    // Air-to-ground landing dip + trick-landing punch detection
     if (!kart.grounded) {
       st.airTimeSec = Math.min(2.0, st.airTimeSec + safeDt);
+      if (kart.trickAnimTimer > 0 || kart.trickLandingBoostPending) st.trickInAir = true;
     } else {
       if (!st.prevGrounded && st.airTimeSec > 0.08) {
-        const impact = Math.min(1.0, 0.32 + st.airTimeSec * 1.45);
-        st.landingDipVel -= 3.6 * impact;
+        const impact = Math.min(1.0, 0.3 + st.airTimeSec * 1.4);
+        const dipPeak = 0.06 + 0.2 * impact; // metres
+        st.landingDipVel = Math.min(st.landingDipVel, -CameraRig.impulseFor(dipPeak, OMEGA_DIP));
         if (st.airTimeSec > 0.34) {
           st.shakeAmp = Math.max(st.shakeAmp, Math.min(0.11, 0.04 + st.airTimeSec * 0.08));
         }
+        if (st.trickInAir && kart.boostTimer > 0) {
+          // Trick landing turbo: hit as hard as a Tier 3 release
+          this.triggerBoostKick(idx, 3.0);
+        }
       }
       st.airTimeSec = 0;
+      st.trickInAir = false;
     }
     st.prevGrounded = kart.grounded;
 
-    // Integrate damped landing dip spring
-    const dipAccel = -145 * st.landingDip - 17 * st.landingDipVel;
-    st.landingDipVel += dipAccel * safeDt;
-    st.landingDip = Math.max(-0.34, Math.min(0.16, st.landingDip + st.landingDipVel * safeDt));
+    // Integrate impulse envelopes (all rest at 0)
+    this.critStep(st.landingDip, st.landingDipVel, 0, OMEGA_DIP, safeDt);
+    st.landingDip = Math.max(-0.34, Math.min(0.16, this.springX));
+    st.landingDipVel = this.springV;
 
-    // Integrate damped boost kick pull-back spring
-    const kickAccel = -72 * st.boostKickDist - 12.5 * st.boostKickVel;
-    st.boostKickVel += kickAccel * safeDt;
-    st.boostKickDist = Math.max(-0.2, Math.min(1.35, st.boostKickDist + st.boostKickVel * safeDt));
+    this.critStep(st.kickDist, st.kickDistVel, 0, OMEGA_KICK_DIST, safeDt);
+    st.kickDist = Math.max(-0.2, Math.min(1.35, this.springX));
+    st.kickDistVel = this.springV;
 
-    // Decay transient FOV surge & impact flinch
-    st.boostFovImpulse = Math.max(0, st.boostFovImpulse - safeDt * 12.5);
-    st.fovFlinch = Math.max(0, st.fovFlinch - safeDt * 18.0);
+    this.critStep(st.kickFov, st.kickFovVel, 0, OMEGA_KICK_FOV, safeDt);
+    st.kickFov = Math.max(0, Math.min(8, this.springX));
+    st.kickFovVel = this.springV;
 
-    // Smooth camera follow yaw (tracks kart tightly without sluggish lag)
+    this.critStep(st.flinchFov, st.flinchVel, 0, OMEGA_FLINCH, safeDt);
+    st.flinchFov = Math.max(0, Math.min(5, this.springX));
+    st.flinchVel = this.springV;
+
+    // Smooth camera follow yaw (frame-rate independent exponential follow)
     const yawDiff = wrapAngle(kartYaw - st.smoothYaw);
-    st.smoothYaw = wrapAngle(st.smoothYaw + yawDiff * Math.min(1, safeDt * 11.5));
+    st.smoothYaw = wrapAngle(st.smoothYaw + yawDiff * (1 - Math.exp(-RATE_YAW * safeDt)));
 
     // Countdown dramatic glide parameter (0 at "3", 1 at "GO!")
     const inCountdown = phase === 'countdown' && countdownTicks !== undefined;
@@ -271,13 +359,14 @@ export class CameraRig {
         CAMERA_CONFIG.baseFovDeg + Math.min(4.8, Math.max(0, kart.forwardSpeed - 18) * 0.145);
     }
 
-    // Apply snappy boost impulse surge & impact flinch
-    const excitedTargetFov = Math.max(
-      40,
-      Math.min(68, targetFov + st.boostFovImpulse - st.fovFlinch)
-    );
-    const fovRate = st.boostFovImpulse > 0.2 || st.fovFlinch > 0.2 ? 14.0 : 7.8;
-    st.currentFov += (excitedTargetFov - st.currentFov) * Math.min(1, safeDt * fovRate);
+    // Base FOV: snappy widen into boost, relaxed settle back out
+    const fovOmega = targetFov > st.baseFov ? OMEGA_FOV_UP : OMEGA_FOV_DOWN;
+    this.critStep(st.baseFov, st.baseFovVel, targetFov, fovOmega, safeDt);
+    st.baseFov = this.springX;
+    st.baseFovVel = this.springV;
+
+    // Additive punch (boost kick) & impact flinch on top of the smoothed base
+    st.currentFov = Math.max(40, Math.min(70, st.baseFov + st.kickFov - st.flinchFov));
 
     // Drift roll bank (±12°) & drift yaw look-ahead (±12°)
     let targetRollDeg = 0;
@@ -292,18 +381,24 @@ export class CameraRig {
       }
     }
 
-    const rollSpeed =
-      kart.driftState !== 'none'
-        ? CAMERA_CONFIG.driftRollSpeedIn * 3.0
-        : CAMERA_CONFIG.driftRollSpeedOut * 4.5;
-    st.currentRollRad +=
-      (targetRollDeg * DEG2RAD - st.currentRollRad) * Math.min(1, safeDt * rollSpeed);
-    st.currentYawAheadRad +=
-      (targetYawAheadDeg * DEG2RAD - st.currentYawAheadRad) * Math.min(1, safeDt * 5.2);
+    const rollOmega = kart.driftState !== 'none' ? OMEGA_ROLL_IN : OMEGA_ROLL_OUT;
+    this.critStep(st.currentRollRad, st.rollVel, targetRollDeg * DEG2RAD, rollOmega, safeDt);
+    st.currentRollRad = this.springX;
+    st.rollVel = this.springV;
+
+    this.critStep(
+      st.currentYawAheadRad,
+      st.yawAheadVel,
+      targetYawAheadDeg * DEG2RAD,
+      OMEGA_YAW_AHEAD,
+      safeDt
+    );
+    st.currentYawAheadRad = this.springX;
+    st.yawAheadVel = this.springV;
 
     // Smooth look-back flip
     const targetBack = lookBack ? 1 : 0;
-    st.lookBackBlend += (targetBack - st.lookBackBlend) * Math.min(1, safeDt * 18);
+    st.lookBackBlend += (targetBack - st.lookBackBlend) * (1 - Math.exp(-RATE_LOOKBACK * safeDt));
     const backSign = st.lookBackBlend > 0.5 ? -1 : 1;
 
     // Decay impact shake
@@ -337,12 +432,14 @@ export class CameraRig {
       const pitchRad = CAMERA_CONFIG.pitchDownDeg * DEG2RAD;
       const baseHeight = CAMERA_CONFIG.localOffset[1] + backDist * Math.sin(pitchRad) * 0.56; // ~2.84m
 
-      // Apply countdown dramatic low/close sweep + boost launch spring pull-back + landing thump
-      const camHeight = baseHeight - countdownIntro * 0.62 + st.landingDip;
+      // Apply countdown dramatic low/close sweep + boost punch pull-back + landing dip.
+      // Distance follows the smoothed base FOV (not the kick) so the punch reads as a
+      // distinct lunge rather than a dolly-zoom wash.
+      const camHeight = baseHeight - countdownIntro * 0.62 + st.landingDip + st.kickDist * 0.12;
       const camDist =
-        backDist * (1.0 + (st.currentFov - CAMERA_CONFIG.baseFovDeg) * 0.0055) -
+        backDist * (1.0 + (st.baseFov - CAMERA_CONFIG.baseFovDeg) * 0.0055) -
         countdownIntro * 1.45 +
-        st.boostKickDist;
+        st.kickDist;
 
       const latOffset =
         backSign > 0
@@ -398,10 +495,8 @@ export class CameraRig {
         st.smoothPos.copy(this.desiredPos);
         st.smoothTarget.copy(this.desiredTarget);
       } else {
-        const posLerp = Math.min(1, safeDt * 18);
-        const tgtLerp = Math.min(1, safeDt * 22);
-        st.smoothPos.lerp(this.desiredPos, posLerp);
-        st.smoothTarget.lerp(this.desiredTarget, tgtLerp);
+        st.smoothPos.lerp(this.desiredPos, 1 - Math.exp(-RATE_POS * safeDt));
+        st.smoothTarget.lerp(this.desiredTarget, 1 - Math.exp(-RATE_TARGET * safeDt));
       }
     }
 

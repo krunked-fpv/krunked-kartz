@@ -4,7 +4,8 @@
 // ShaderMaterials with automatic Built-In RGBA vs Custom Pack pmap+LUT support,
 // Drift/Boost rim-energy aura sheen, Golden invincibility (<5s blink warning),
 // visual-only damped spring squash/rebound, boost wheelie pop, countdown idle
-// purr, victory hops, grounded contact shadows, orbiting melons, trailing item,
+// purr, victory hops, crisp pixel-stepped contact shadows, distance-scaled rival
+// silhouette rim + readability lift, orbiting melons, trailing item,
 // layered holographic Beeta-Blokka aura, Relic crown + halo & bouncy balloons!
 // ============================================================================
 
@@ -28,9 +29,12 @@ import type { PackManager, PackVisualAsset } from '../assets/packManager.js';
 
 const KART_VERT = /* glsl */ `
 varying vec2 vLocalUv;
+varying float vViewDepth;
 void main() {
   vLocalUv = uv;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+  vViewDepth = -mvPos.z;
+  gl_Position = projectionMatrix * mvPos;
 }
 `;
 
@@ -49,8 +53,25 @@ uniform float uTireFlicker;   // 0 or 1 fallback pixel shimmer when sheet lacks 
 uniform vec3 uAuraColor;      // Drift tier / boost / slipstream rim-energy glow tint
 uniform float uAuraMix;       // 0..1 rim-energy aura intensity
 uniform float uTime;
+uniform float uReadBoost;     // 0 = main viewport, 1 = tiny rear-view mirror inset
 
 varying vec2 vLocalUv;
+varying float vViewDepth;
+
+// Rival silhouette clarity: fades in with camera distance (karts closer than
+// ~16 units look exactly as authored) and is forced up inside the mirror inset.
+const float CLARITY_NEAR = 16.0;
+const float CLARITY_FAR = 70.0;
+const vec3 SILHOUETTE_RIM = vec3(0.035, 0.03, 0.07);
+
+float bayer2(vec2 a) {
+  a = floor(a);
+  return fract(a.x * 0.5 + a.y * a.y * 0.75);
+}
+
+float bayer4(vec2 a) {
+  return bayer2(0.5 * a) * 0.25 + bayer2(a);
+}
 
 vec3 sampleLutIndex(sampler2D lut, float idx) {
   float clamped = clamp(floor(idx + 0.25), 0.0, 63.0);
@@ -60,8 +81,9 @@ vec3 sampleLutIndex(sampler2D lut, float idx) {
   return texture2D(lut, lutUv).rgb;
 }
 
-// Helper used ONLY when uAuraMix > 0.01 to detect exact 1-pixel sprite silhouette edges
-// identically across Built-In RGBA (0), Grayscale pmap (1), and RG-UV pmap (2)!
+// Helper used ONLY for the aura rim (uAuraMix > 0.01) and the distant-rival silhouette
+// rim (clarity > 0) to detect exact sprite silhouette edges identically across
+// Built-In RGBA (0), Grayscale pmap (1), and RG-UV pmap (2)!
 float samplePixelSolid(vec2 localUv) {
   if (localUv.x < 0.004 || localUv.x > 0.996 || localUv.y < 0.004 || localUv.y > 0.996) {
     return 0.0;
@@ -87,7 +109,25 @@ float samplePixelSolid(vec2 localUv) {
   return step(0.5, texture2D(uPaletteTex, lutUv).a);
 }
 
+// 1-screen-pixel dark outline OUTSIDE the silhouette: an empty fragment becomes a
+// rim pixel if any 4-neighbour (at least one texel, and at least one screen pixel
+// away so it survives minification at distance) is solid sprite.
+float silhouetteRim(vec2 uv, vec2 stepUv) {
+  float n = samplePixelSolid(uv + vec2(-stepUv.x, 0.0));
+  n = max(n, samplePixelSolid(uv + vec2(stepUv.x, 0.0)));
+  n = max(n, samplePixelSolid(uv + vec2(0.0, -stepUv.y)));
+  n = max(n, samplePixelSolid(uv + vec2(0.0, stepUv.y)));
+  return n;
+}
+
 void main() {
+  // Screen-space texel footprint must be taken before any discard / branching
+  vec2 rimStepUv = clamp(fwidth(vLocalUv), vec2(1.0 / 64.0), vec2(0.125));
+  float clarity = smoothstep(CLARITY_NEAR, CLARITY_FAR, vViewDepth);
+  clarity = max(clarity, uReadBoost);
+  // Never outline the translucent Time Trial ghost
+  clarity *= step(0.98, uGhostAlpha);
+
   // Clamp slightly inside cell to prevent NearestFilter bleeding from adjacent cells
   vec2 insetUv = clamp(vLocalUv, vec2(0.004), vec2(0.996));
   // Subtle bottom-band horizontal jitter when custom sheet only has 1 tire frame
@@ -97,38 +137,44 @@ void main() {
   vec2 atlasUv = uCellOrigin + insetUv * uCellSize;
   vec4 raw = texture2D(uSpriteTex, atlasUv);
 
-  if (raw.a < 0.35) {
-    discard;
-  }
-
-  vec3 col;
+  vec3 col = vec3(0.0);
   vec2 pmapLutUv = vec2(0.5);
   bool isPmap = uSpriteMode > 0.5;
+  bool solid = raw.a >= 0.35;
 
-  if (uSpriteMode < 0.5) {
-    // Built-In Full RGBA spritesheet
-    col = raw.rgb;
-  } else if (uSpriteMode < 1.5) {
-    // Grayscale / Red-channel 64-index pmap
-    float idx = raw.r * uPmapScale;
-    float clamped = clamp(floor(idx + 0.25), 0.0, 63.0);
-    pmapLutUv = vec2((mod(clamped, 8.0) + 0.5) / 8.0, 1.0 - (floor(clamped / 8.0) + 0.5) / 8.0);
-    vec4 lutSample = texture2D(uPaletteTex, pmapLutUv);
-    if (lutSample.a < 0.5) {
-      discard;
+  if (solid) {
+    if (uSpriteMode < 0.5) {
+      // Built-In Full RGBA spritesheet
+      col = raw.rgb;
+    } else if (uSpriteMode < 1.5) {
+      // Grayscale / Red-channel 64-index pmap
+      float idx = raw.r * uPmapScale;
+      float clamped = clamp(floor(idx + 0.25), 0.0, 63.0);
+      pmapLutUv = vec2((mod(clamped, 8.0) + 0.5) / 8.0, 1.0 - (floor(clamped / 8.0) + 0.5) / 8.0);
+      vec4 lutSample = texture2D(uPaletteTex, pmapLutUv);
+      solid = lutSample.a >= 0.5;
+      col = lutSample.rgb;
+    } else {
+      // RG-UV 8x8 pmap (OpenGL flipY=true matches PNG row 0 at v=7.5/8 directly!)
+      pmapLutUv = vec2(
+        (floor(raw.r * 7.999) + 0.5) / 8.0,
+        (floor(raw.g * 7.999) + 0.5) / 8.0
+      );
+      vec4 lutSample = texture2D(uPaletteTex, pmapLutUv);
+      solid = lutSample.a >= 0.5;
+      col = lutSample.rgb;
     }
-    col = lutSample.rgb;
-  } else {
-    // RG-UV 8x8 pmap (OpenGL flipY=true matches PNG row 0 at v=7.5/8 directly!)
-    pmapLutUv = vec2(
-      (floor(raw.r * 7.999) + 0.5) / 8.0,
-      (floor(raw.g * 7.999) + 0.5) / 8.0
-    );
-    vec4 lutSample = texture2D(uPaletteTex, pmapLutUv);
-    if (lutSample.a < 0.5) {
-      discard;
+  }
+
+  if (!solid) {
+    // Distant / mirror rivals: ordered-dithered dark 1px rim fades in with distance
+    if (clarity > 0.04 && step(bayer4(gl_FragCoord.xy) + 0.03, clarity) > 0.5) {
+      if (silhouetteRim(insetUv, rimStepUv) > 0.5) {
+        gl_FragColor = vec4(SILHOUETTE_RIM, 1.0);
+        return;
+      }
     }
-    col = lutSample.rgb;
+    discard;
   }
 
   // Golden Invincibility LUT swap + radiant sunburst sheen & metallic glint
@@ -172,6 +218,15 @@ void main() {
     float rimBlend = clamp(rim * 0.76 * rimPulse * uAuraMix, 0.0, 0.88);
     col = mix(col, uAuraColor, clamp(bodyTint + rimBlend, 0.0, 0.9));
     col = clamp(col + uAuraColor * rim * uAuraMix * 0.34, 0.0, 1.0);
+  }
+
+  // Distance readability lift: gentle saturation + contrast + brightness so rivals pop
+  // against dark asphalt and bright crest skies (zero effect on close-up karts)
+  if (clarity > 0.01) {
+    float lum = dot(col, vec3(0.299, 0.587, 0.114));
+    vec3 lifted = mix(vec3(lum), col, 1.18);
+    lifted = clamp((lifted - 0.5) * 1.12 + 0.5 + 0.055, 0.0, 1.0);
+    col = mix(col, lifted, clarity * 0.75);
   }
 
   // Hit flash highlight
@@ -380,6 +435,7 @@ export function createKartShaderMaterial(
       uAuraColor: { value: new THREE.Color(0, 0, 0) },
       uAuraMix: { value: 0 },
       uTime: { value: 0 },
+      uReadBoost: { value: 0 },
     },
   });
 }
@@ -427,23 +483,51 @@ export function setKartMaterialCell(
   mat.uniforms.uTireFlicker.value = flickerCellOffset === 0 && tireFrame === 1 ? 1.0 : 0.0;
 }
 
-function createContactShadowTexture(): THREE.CanvasTexture {
-  const size = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    const grad = ctx.createRadialGradient(32, 32, 6, 32, 32, 30);
-    grad.addColorStop(0, 'rgba(8, 10, 20, 0.72)');
-    grad.addColorStop(0.65, 'rgba(8, 10, 20, 0.44)');
-    grad.addColorStop(1, 'rgba(8, 10, 20, 0.0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, size, size);
+const SHADOW_TEX_W = 30;
+const SHADOW_TEX_H = 36;
+const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+/**
+ * Crisp pixel-stepped elliptical contact shadow (no canvas, no blur): a dark
+ * core, a mid ring, and an ordered-dithered outer ring. NearestFilter keeps each
+ * texel chunky at roughly 2x the kart sprite pixel size.
+ */
+function createContactShadowTexture(): THREE.DataTexture {
+  const w = SHADOW_TEX_W;
+  const h = SHADOW_TEX_H;
+  const data = new Uint8Array(w * h * 4);
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+  const rx = w * 0.5 - 0.5;
+  const ry = h * 0.5 - 0.5;
+  for (let py = 0; py < h; py++) {
+    for (let px = 0; px < w; px++) {
+      const nx = (px + 0.5 - cx) / rx;
+      const ny = (py + 0.5 - cy) / ry;
+      const r = Math.sqrt(nx * nx + ny * ny);
+      let alpha = 0;
+      if (r < 0.56) {
+        alpha = 0.7;
+      } else if (r < 0.8) {
+        alpha = 0.48;
+      } else if (r < 1.0) {
+        // Outer ring: 50% ordered dither for a hard-edged but soft-reading falloff
+        const b = BAYER4[(py & 3) * 4 + (px & 3)];
+        alpha = b < 8 ? 0.4 : 0;
+      }
+      const o = (py * w + px) * 4;
+      data[o] = 8;
+      data[o + 1] = 10;
+      data[o + 2] = 20;
+      data[o + 3] = Math.round(alpha * 255);
+    }
   }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
+  const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.needsUpdate = true;
   return tex;
 }
@@ -529,6 +613,7 @@ interface KartRenderSlot {
   billboard: THREE.Mesh;
   material: THREE.ShaderMaterial;
   shadow: THREE.Mesh;
+  shadowMat: THREE.MeshBasicMaterial;
   shieldAura: THREE.Mesh;
   shieldWire: THREE.Mesh;
   shieldRing: THREE.Mesh;
@@ -550,8 +635,7 @@ export class KartSpriteManager {
 
   private readonly billboardGeo: THREE.PlaneGeometry;
   private readonly shadowGeo: THREE.PlaneGeometry;
-  private readonly shadowTex: THREE.CanvasTexture;
-  private readonly shadowMat: THREE.MeshBasicMaterial;
+  private readonly shadowTex: THREE.DataTexture;
   private readonly melonGeo: THREE.SphereGeometry;
   private readonly melonMat: THREE.MeshLambertMaterial;
   private readonly trailGeo: THREE.SphereGeometry;
@@ -585,17 +669,10 @@ export class KartSpriteManager {
     this.billboardGeo = new THREE.PlaneGeometry(2.35, 2.35);
     this.billboardGeo.translate(0, 1.12, 0);
 
-    this.shadowGeo = new THREE.PlaneGeometry(2.1, 2.5);
+    // Sized to the kart's tire footprint (sprite body spans ~80% of the 2.35 quad)
+    this.shadowGeo = new THREE.PlaneGeometry(1.95, 2.4);
     this.shadowGeo.rotateX(-Math.PI / 2);
     this.shadowTex = createContactShadowTexture();
-    this.shadowMat = new THREE.MeshBasicMaterial({
-      map: this.shadowTex,
-      transparent: true,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -5,
-      polygonOffsetUnits: -5,
-    });
 
     const melonTex = createMelonStripeTexture();
     const balloonTex = createBalloonGlossTexture();
@@ -674,7 +751,17 @@ export class KartSpriteManager {
     billboard.frustumCulled = false;
     this.root.add(billboard);
 
-    const shadow = new THREE.Mesh(this.shadowGeo, this.shadowMat);
+    // Per-slot material so each kart's shadow can lighten independently while airborne
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: this.shadowTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -5,
+      polygonOffsetUnits: -5,
+    });
+    if (isGhost) shadowMat.opacity = 0.6;
+    const shadow = new THREE.Mesh(this.shadowGeo, shadowMat);
     shadow.visible = false;
     shadow.renderOrder = 2;
     this.root.add(shadow);
@@ -748,6 +835,7 @@ export class KartSpriteManager {
       billboard,
       material,
       shadow,
+      shadowMat,
       shieldAura,
       shieldWire,
       shieldRing,
@@ -1106,7 +1194,9 @@ export class KartSpriteManager {
         }
       }
       const airHeight = Math.max(0, iy + extraLiftY - groundY);
-      const shadowScale = Math.max(0.45, 1.0 - airHeight * 0.085);
+      // Grounded: full-strength tight footprint. Airborne: shrinks and lightens with height.
+      const shadowScale = Math.max(0.45, 0.96 - airHeight * 0.09);
+      slot.shadowMat.opacity = Math.max(0.38, 1.0 - airHeight * 0.14);
       slot.shadow.visible = true;
       slot.shadow.position.set(wx, groundY + 0.045, wz);
       slot.shadow.rotation.y = interpYaw;
@@ -1266,7 +1356,8 @@ export class KartSpriteManager {
   private orientSingleSlot(
     slot: KartRenderSlot,
     camPos: THREE.Vector3,
-    hideKartSlot: number
+    hideKartSlot: number,
+    readBoost: number
   ): void {
     if (!slot.active) return;
 
@@ -1275,6 +1366,7 @@ export class KartSpriteManager {
     if (!slot.billboard.visible) {
       return;
     }
+    slot.material.uniforms.uReadBoost.value = readBoost;
 
     // Cylindrical Y-axis billboard facing active viewport camera
     const dx = camPos.x - slot.x;
@@ -1296,12 +1388,14 @@ export class KartSpriteManager {
   /**
    * Updates billboard facing & 25-angle UV slices for the active camera viewport.
    * Call once per split-screen viewport right before `renderer.render(...)`.
+   * `readBoost` (0..1) forces rival silhouette clarity up for tiny insets such as
+   * the rear-view mirror, where even nearby karts cover only a handful of pixels.
    */
-  orientForCamera(cameraPos: THREE.Vector3, hideKartSlot = -1): void {
+  orientForCamera(cameraPos: THREE.Vector3, hideKartSlot = -1, readBoost = 0): void {
     for (let i = 0; i < this.slots.length; i++) {
-      this.orientSingleSlot(this.slots[i], cameraPos, hideKartSlot);
+      this.orientSingleSlot(this.slots[i], cameraPos, hideKartSlot, readBoost);
     }
-    this.orientSingleSlot(this.ghostSlot, cameraPos, -1);
+    this.orientSingleSlot(this.ghostSlot, cameraPos, -1, readBoost);
   }
 
   /**
@@ -1334,7 +1428,6 @@ export class KartSpriteManager {
     this.billboardGeo.dispose();
     this.shadowGeo.dispose();
     this.shadowTex.dispose();
-    this.shadowMat.dispose();
     this.melonGeo.dispose();
     this.melonMat.dispose();
     this.trailGeo.dispose();
@@ -1352,9 +1445,11 @@ export class KartSpriteManager {
     for (const m of this.balloonMats) m.dispose();
     for (const slot of this.slots) {
       slot.material.dispose();
+      slot.shadowMat.dispose();
       slot.trailingMat.dispose();
     }
     this.ghostSlot.material.dispose();
+    this.ghostSlot.shadowMat.dispose();
     this.ghostSlot.trailingMat.dispose();
   }
 }

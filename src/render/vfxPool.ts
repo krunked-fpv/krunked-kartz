@@ -9,6 +9,14 @@
 //  - 512 road-hugging 3D skidmarks & glowing boost plasma ribbons (SkidMarkPool)
 //  - Animated rainbow '?' Item Boxes, glinting Rings, Golden Shrooms, Mission
 //    gates/jewels/enemies, Battle Relic, reactive Boss entity & 3D projectiles!
+//  - "Hot" additive pixel-arcade FX pool (1024 instances, one draw call):
+//    velocity-stretched white-hot spark streaks, pixel starbursts, banded flash
+//    cores and twin-pipe turbo flame plumes. Billboarding happens in the vertex
+//    shader, so every split-screen viewport & the rear mirror get correctly
+//    camera-facing sprites with zero per-viewport CPU work.
+//  - Chunky voxel dust/debris pool (384 instances): landing puffs, off-road
+//    grass/sand/snow kick-up, explosion debris & smoke.
+// All pools are struct-of-arrays Float32Arrays allocated once in the constructor.
 // ============================================================================
 
 import * as THREE from 'three';
@@ -33,6 +41,181 @@ const MAX_GATES = 48;
 const MAX_ENEMIES = 48;
 const MAX_PROJECTILES = 96;
 const MAX_PICKUP_TRACK = 512;
+
+// --- Hot additive FX pool (sparks / stars / flashes / flame plumes) ---
+const MAX_HOT = 1024;
+const MAX_HOT_PARTICLES = 880; // remaining 144 instances are reserved for attached flame plumes
+const HOT_STREAK = 0;
+const HOT_STAR = 1;
+const HOT_FLAME = 2;
+const HOT_FLASH = 3;
+// Struct-of-arrays layout (one Float32Array, fixed stride)
+const H_X = 0;
+const H_Y = 1;
+const H_Z = 2;
+const H_VX = 3;
+const H_VY = 4;
+const H_VZ = 5;
+const H_AGE = 6;
+const H_LIFE = 7; // <= 0 means slot is free
+const H_SIZE = 8;
+const H_GROW = 9;
+const H_STREAK = 10;
+const H_R = 11;
+const H_G = 12;
+const H_B = 13;
+const H_HEAT = 14;
+const H_SHAPE = 15;
+const H_GRAV = 16;
+const H_DRAG = 17;
+const H_SEED = 18;
+const H_SPIN = 19;
+// Reference (emitter) velocity: streaks stretch along motion RELATIVE to the emitting kart,
+// which matches what the kart-following chase camera actually sees as motion blur.
+const H_RVX = 20;
+const H_RVZ = 21;
+const H_STRIDE = 22;
+
+// --- Chunky voxel dust / debris pool ---
+const MAX_DUST = 384;
+const D_X = 0;
+const D_Y = 1;
+const D_Z = 2;
+const D_VX = 3;
+const D_VY = 4;
+const D_VZ = 5;
+const D_AGE = 6;
+const D_LIFE = 7; // <= 0 means slot is free
+const D_SIZE = 8;
+const D_R = 9;
+const D_G = 10;
+const D_B = 11;
+const D_GRAV = 12;
+const D_DRAG = 13;
+const D_ROT = 14;
+const D_TUMBLE = 15;
+const D_FLOOR = 16;
+const D_STRIDE = 17;
+
+// Per-kart visual trackers (landing detection, flame kick envelopes)
+const MAX_FX_KARTS = 16;
+
+// Kart-local emitter anchors (x = right, y = up, z = forward) in metres
+const REAR_WHEEL_X = 0.72;
+const REAR_WHEEL_Z = -0.78;
+const REAR_WHEEL_Y = 0.06;
+const EXHAUST_X = 0.24;
+const EXHAUST_Y = 0.62;
+const EXHAUST_Z = -1.02;
+
+// Drift spark tier palettes (display-space RGB, additive)
+const TIER_SPARK_RGB: readonly (readonly [number, number, number])[] = [
+  [1.0, 0.74, 0.32], // T0 warm charge specks
+  [0.16, 0.86, 1.0], // T1 electric cyan
+  [0.12, 1.0, 0.42], // T2 emerald
+  [1.0, 0.2, 0.06], // T3 fiery red (alternates with gold below)
+];
+const TIER3_GOLD_RGB: readonly [number, number, number] = [1.0, 0.76, 0.12];
+
+const HOT_VERTEX_SHADER = /* glsl */ `
+attribute vec3 iPos;
+attribute vec4 iDir;
+attribute vec3 iTint;
+attribute vec4 iParams;
+varying vec2 vUv;
+varying vec3 vTint;
+varying vec4 vParams;
+void main() {
+  vUv = position.xy;
+  vTint = iTint;
+  vParams = iParams;
+  vec4 c = modelViewMatrix * vec4(iPos, 1.0);
+  float w = iDir.w;
+  float shape = iParams.z;
+  vec3 p;
+  if (shape < 0.5 || (shape > 1.5 && shape < 2.5)) {
+    // Velocity / plume stretched ribbon that always faces the eye
+    vec3 d = (modelViewMatrix * vec4(iDir.xyz, 0.0)).xyz;
+    float len = length(d);
+    vec3 ax = len > 1e-5 ? d / len : vec3(0.0, 1.0, 0.0);
+    vec3 side = cross(ax, normalize(c.xyz));
+    float sl = length(side);
+    if (sl < 1e-3) {
+      ax = vec3(0.0, 1.0, 0.0);
+      side = vec3(1.0, 0.0, 0.0);
+    } else {
+      side /= sl;
+    }
+    p = c.xyz + ax * (position.x * max(len, w)) + side * (position.y * w);
+  } else {
+    // Point sprite (starburst / flash) rotated in screen plane
+    float cs = cos(iParams.w);
+    float sn = sin(iParams.w);
+    vec2 r = vec2(position.x * cs - position.y * sn, position.x * sn + position.y * cs);
+    p = c.xyz + vec3(r * w, 0.0);
+  }
+  // Fade far away so additive FX never pop through distance fog
+  vParams.y *= 1.0 - smoothstep(140.0, 420.0, -c.z);
+  gl_Position = projectionMatrix * vec4(p, 1.0);
+}
+`;
+
+const HOT_FRAGMENT_SHADER = /* glsl */ `
+varying vec2 vUv;
+varying vec3 vTint;
+varying vec4 vParams;
+void main() {
+  float shape = vParams.z;
+  float heat = vParams.x;
+  float inten = vParams.y;
+  vec3 col;
+  float m;
+  if (shape < 0.5) {
+    // Spark streak: 8 x 4 pixel grid, tail (0) -> head (1), white-hot core at the head
+    vec2 q = (floor((vUv * 0.5 + 0.5) * vec2(8.0, 4.0)) + 0.5) / vec2(8.0, 4.0);
+    float a = q.x;
+    float across = abs(q.y * 2.0 - 1.0);
+    if (across > mix(0.3, 1.0, a)) discard;
+    float core = step(across, 0.3) * step(0.4, a);
+    col = mix(vTint, vec3(1.0), core * heat);
+    m = mix(0.22, 1.0, a);
+  } else if (shape < 1.5) {
+    // Pixel starburst: 9 x 9 grid plus-arms, short diagonals, white centre
+    vec2 q = floor((vUv * 0.5 + 0.5) * 9.0) - 4.0;
+    vec2 aq = abs(q);
+    float rmax = max(aq.x, aq.y);
+    float arm = step(min(aq.x, aq.y), 0.1) * step(rmax, 4.1);
+    float diag = step(abs(aq.x - aq.y), 0.1) * step(rmax, 2.1);
+    m = max(arm, diag * 0.75);
+    if (m <= 0.0) discard;
+    float r = rmax / 4.0;
+    col = mix(vTint, vec3(1.0), max(step(rmax, 1.1), (1.0 - r) * heat));
+    m *= mix(1.0, 0.4, r);
+  } else if (shape < 2.5) {
+    // Turbo flame plume: 10 x 6 grid, base (0) -> tip (1), white-yellow -> orange -> tint tips
+    vec2 q = (floor((vUv * 0.5 + 0.5) * vec2(10.0, 6.0)) + 0.5) / vec2(10.0, 6.0);
+    float t = q.x;
+    float across = abs(q.y * 2.0 - 1.0);
+    float width = t < 0.15 ? 0.62 + t * 2.5 : mix(1.0, 0.16, (t - 0.15) / 0.85);
+    if (across > width) discard;
+    vec3 cHot = vec3(1.0, 0.97, 0.74);
+    vec3 cMid = vec3(1.0, 0.52, 0.1);
+    vec3 g = t < 0.38 ? mix(cHot, cMid, t / 0.38) : mix(cMid, vTint, (t - 0.38) / 0.62);
+    float core = step(across, 0.34) * (1.0 - t);
+    col = mix(g, vec3(1.0), core * heat);
+    m = mix(1.0, 0.3, t);
+  } else {
+    // Banded pixel flash disc: white core -> tint ring -> dim rim
+    vec2 q = floor((vUv * 0.5 + 0.5) * 8.0) - 3.5;
+    float r = length(q) / 4.0;
+    if (r > 1.0) discard;
+    float inner = step(r, 0.45);
+    col = mix(vTint, vec3(1.0), max(inner * heat, (1.0 - r) * heat * 0.5));
+    m = r < 0.45 ? 1.0 : (r < 0.75 ? 0.72 : 0.38);
+  }
+  gl_FragColor = vec4(col * (m * inten), 1.0);
+}
+`;
 
 // Vivid rainbow palette for Item Box shatters, ring chain starbursts & victory confetti
 const RAINBOW_RGB: readonly (readonly [number, number, number])[] = [
@@ -106,6 +289,48 @@ export class VfxAndEntityPool {
   private readonly shockwaveGeo: THREE.TorusGeometry;
   private readonly shockwaveMat: THREE.MeshBasicMaterial;
 
+  // Hot additive FX pool (struct-of-arrays sim data + per-instance GPU attributes)
+  private readonly hot = new Float32Array(MAX_HOT_PARTICLES * H_STRIDE);
+  private hotCursor = 0;
+  private readonly hotPos = new Float32Array(MAX_HOT * 3);
+  private readonly hotDir = new Float32Array(MAX_HOT * 4);
+  private readonly hotTint = new Float32Array(MAX_HOT * 3);
+  private readonly hotParams = new Float32Array(MAX_HOT * 4);
+  private readonly hotPosAttr: THREE.InstancedBufferAttribute;
+  private readonly hotDirAttr: THREE.InstancedBufferAttribute;
+  private readonly hotTintAttr: THREE.InstancedBufferAttribute;
+  private readonly hotParamsAttr: THREE.InstancedBufferAttribute;
+  private readonly hotGeo: THREE.PlaneGeometry;
+  private readonly hotMat: THREE.ShaderMaterial;
+  private readonly hotMesh: THREE.InstancedMesh;
+
+  // Chunky voxel dust / debris pool
+  private readonly dust = new Float32Array(MAX_DUST * D_STRIDE);
+  private dustCursor = 0;
+  private readonly dustGeo: THREE.BoxGeometry;
+  private readonly dustMat: THREE.MeshBasicMaterial;
+  private readonly dustMesh: THREE.InstancedMesh;
+
+  // Per-kart visual trackers (indexed by position in state.karts)
+  private readonly kartPrevGrounded = new Uint8Array(MAX_FX_KARTS);
+  private readonly kartAirTime = new Float32Array(MAX_FX_KARTS);
+  private readonly kartSeen = new Uint8Array(MAX_FX_KARTS);
+  private readonly flameKick = new Float32Array(MAX_FX_KARTS);
+  private readonly flameTrick = new Float32Array(MAX_FX_KARTS);
+
+  // Scratch kart frame (interpolated, visual yaw incl. drift slip) — no allocations
+  private fkX = 0;
+  private fkY = 0;
+  private fkZ = 0;
+  private fkFwdX = 0;
+  private fkFwdZ = 0;
+  private fkRightX = 0;
+  private fkRightZ = 0;
+  // Scratch ground tint output
+  private tintR = 1;
+  private tintG = 1;
+  private tintB = 1;
+
   // World Pickups (InstancedMeshes)
   private readonly itemBoxTex: THREE.CanvasTexture;
   private readonly itemBoxGeo: THREE.BoxGeometry;
@@ -168,6 +393,7 @@ export class VfxAndEntityPool {
   private readonly tmpCol = new THREE.Color();
   private lastProcessedTick = -1;
   private emitAccum = 0;
+  private frameAlpha = 1;
   private rng = 0x9e3779b9;
 
   constructor() {
@@ -246,6 +472,57 @@ export class VfxAndEntityPool {
     this.shockwaveMesh.count = 0;
     this.shockwaveMesh.frustumCulled = false;
     this.root.add(this.shockwaveMesh);
+
+    // 2b. Hot additive FX pool (sparks / starbursts / flashes / flame plumes) — one draw call
+    this.hotGeo = new THREE.PlaneGeometry(2, 2);
+    this.hotPosAttr = new THREE.InstancedBufferAttribute(this.hotPos, 3);
+    this.hotDirAttr = new THREE.InstancedBufferAttribute(this.hotDir, 4);
+    this.hotTintAttr = new THREE.InstancedBufferAttribute(this.hotTint, 3);
+    this.hotParamsAttr = new THREE.InstancedBufferAttribute(this.hotParams, 4);
+    this.hotPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.hotDirAttr.setUsage(THREE.DynamicDrawUsage);
+    this.hotTintAttr.setUsage(THREE.DynamicDrawUsage);
+    this.hotParamsAttr.setUsage(THREE.DynamicDrawUsage);
+    this.hotGeo.setAttribute('iPos', this.hotPosAttr);
+    this.hotGeo.setAttribute('iDir', this.hotDirAttr);
+    this.hotGeo.setAttribute('iTint', this.hotTintAttr);
+    this.hotGeo.setAttribute('iParams', this.hotParamsAttr);
+    this.hotMat = new THREE.ShaderMaterial({
+      vertexShader: HOT_VERTEX_SHADER,
+      fragmentShader: HOT_FRAGMENT_SHADER,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+    this.hotMesh = new THREE.InstancedMesh(this.hotGeo, this.hotMat, MAX_HOT);
+    this.hotMesh.count = 0;
+    this.hotMesh.frustumCulled = false;
+    this.hotMesh.renderOrder = 6;
+    this.root.add(this.hotMesh);
+
+    // 2c. Chunky voxel dust / debris pool (baked per-face shading for a crisp pixel-block look)
+    this.dustGeo = new THREE.BoxGeometry(1, 1, 1);
+    {
+      const faceShade = [0.82, 0.7, 1.0, 0.5, 0.9, 0.62]; // +x, -x, +y, -y, +z, -z
+      const vCount = this.dustGeo.attributes.position.count;
+      const shade = new Float32Array(vCount * 3);
+      for (let v = 0; v < vCount; v++) {
+        // Vertex colours are linear; pre-linearize so the face contrast survives sRGB output
+        const s = Math.pow(faceShade[Math.min(5, Math.floor(v / 4))], 2.2);
+        shade[v * 3] = s;
+        shade[v * 3 + 1] = s;
+        shade[v * 3 + 2] = s;
+      }
+      this.dustGeo.setAttribute('color', new THREE.BufferAttribute(shade, 3));
+    }
+    this.dustMat = new THREE.MeshBasicMaterial({ color: '#ffffff', vertexColors: true });
+    this.dustMesh = new THREE.InstancedMesh(this.dustGeo, this.dustMat, MAX_DUST);
+    this.dustMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.dustMesh.count = 0;
+    this.dustMesh.frustumCulled = false;
+    this.root.add(this.dustMesh);
 
     // 3. Rainbow '?' Item Boxes
     this.itemBoxTex = createItemBoxTexture();
@@ -390,6 +667,8 @@ export class VfxAndEntityPool {
     const white = new THREE.Color(1, 1, 1);
     this.particleMesh.setColorAt(0, white);
     this.shockwaveMesh.setColorAt(0, white);
+    this.dustMesh.setColorAt(0, white);
+    if (this.dustMesh.instanceColor) this.dustMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
     this.itemBoxMesh.setColorAt(0, white);
     this.ringMesh.setColorAt(0, white);
     this.gateMesh.setColorAt(0, white);
@@ -500,6 +779,658 @@ export class VfxAndEntityPool {
     sw.b = b;
   }
 
+  /** Spawns one additive hot FX particle (streak / star / flash) into the ring-buffer pool. */
+  private spawnHot(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    life: number,
+    size: number,
+    r: number,
+    g: number,
+    b: number,
+    heat: number,
+    shape: number,
+    gravity = -14,
+    drag = 0,
+    streak = 0.045,
+    grow = 0.4,
+    spin = 0,
+    refVx = 0,
+    refVz = 0
+  ): void {
+    const o = this.hotCursor * H_STRIDE;
+    this.hotCursor = (this.hotCursor + 1) % MAX_HOT_PARTICLES;
+    const d = this.hot;
+    d[o + H_X] = x;
+    d[o + H_Y] = y;
+    d[o + H_Z] = z;
+    d[o + H_VX] = vx;
+    d[o + H_VY] = vy;
+    d[o + H_VZ] = vz;
+    d[o + H_AGE] = 0;
+    d[o + H_LIFE] = Math.max(0.02, life);
+    d[o + H_SIZE] = size;
+    d[o + H_GROW] = grow;
+    d[o + H_STREAK] = streak;
+    d[o + H_R] = r;
+    d[o + H_G] = g;
+    d[o + H_B] = b;
+    d[o + H_HEAT] = heat;
+    d[o + H_SHAPE] = shape;
+    d[o + H_GRAV] = gravity;
+    d[o + H_DRAG] = drag;
+    d[o + H_SEED] = this.rand() * Math.PI * 2;
+    d[o + H_SPIN] = spin;
+    d[o + H_RVX] = refVx;
+    d[o + H_RVZ] = refVz;
+  }
+
+  /** Spawns one chunky voxel dust / debris block. `floorY` stops it sinking into the ground. */
+  private spawnDust(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    life: number,
+    size: number,
+    r: number,
+    g: number,
+    b: number,
+    gravity: number,
+    drag: number,
+    floorY: number
+  ): void {
+    const o = this.dustCursor * D_STRIDE;
+    this.dustCursor = (this.dustCursor + 1) % MAX_DUST;
+    const d = this.dust;
+    d[o + D_X] = x;
+    d[o + D_Y] = y;
+    d[o + D_Z] = z;
+    d[o + D_VX] = vx;
+    d[o + D_VY] = vy;
+    d[o + D_VZ] = vz;
+    d[o + D_AGE] = 0;
+    d[o + D_LIFE] = Math.max(0.02, life);
+    d[o + D_SIZE] = size;
+    d[o + D_R] = r;
+    d[o + D_G] = g;
+    d[o + D_B] = b;
+    d[o + D_GRAV] = gravity;
+    d[o + D_DRAG] = drag;
+    d[o + D_ROT] = this.rand() * Math.PI * 2;
+    d[o + D_TUMBLE] = (this.rand() - 0.5) * 10;
+    d[o + D_FLOOR] = floorY;
+  }
+
+  private findKartIndexById(state: SimState, kartId: number): number {
+    for (let i = 0; i < state.karts.length; i++) {
+      if (state.karts[i].id === kartId) return i;
+    }
+    return -1;
+  }
+
+  /**
+   * Loads the interpolated kart frame (position + visual yaw incl. drift slip angle)
+   * into scratch fields so emitters stick exactly to the rendered sprite.
+   */
+  private setKartFrame(k: KartState, alpha: number): void {
+    this.fkX = k.prevX + (k.x - k.prevX) * alpha;
+    this.fkY = k.prevY + (k.y - k.prevY) * alpha;
+    this.fkZ = k.prevZ + (k.z - k.prevZ) * alpha;
+    let dYaw = k.yaw - k.prevYaw;
+    if (dYaw > Math.PI) dYaw -= Math.PI * 2;
+    else if (dYaw < -Math.PI) dYaw += Math.PI * 2;
+    const yaw = k.prevYaw + dYaw * alpha + k.driftAngleOffset;
+    this.fkFwdX = Math.sin(yaw);
+    this.fkFwdZ = Math.cos(yaw);
+    this.fkRightX = -this.fkFwdZ;
+    this.fkRightZ = this.fkFwdX;
+  }
+
+  /** Writes a surface-tinted dust colour (with per-chunk variation) into tintR/G/B. */
+  private groundTint(gt: number): void {
+    const v = this.rand();
+    if (gt === GroundType.Grass) {
+      if (v > 0.62) {
+        this.tintR = 0.5;
+        this.tintG = 0.38;
+        this.tintB = 0.2; // turf clod
+      } else {
+        this.tintR = v > 0.3 ? 0.36 : 0.52;
+        this.tintG = v > 0.3 ? 0.74 : 0.86;
+        this.tintB = v > 0.3 ? 0.22 : 0.3;
+      }
+    } else if (gt === GroundType.Sand) {
+      this.tintR = v > 0.5 ? 0.98 : 0.86;
+      this.tintG = v > 0.5 ? 0.84 : 0.68;
+      this.tintB = v > 0.5 ? 0.52 : 0.36;
+    } else if (gt === GroundType.Snow) {
+      this.tintR = v > 0.4 ? 1.0 : 0.8;
+      this.tintG = v > 0.4 ? 1.0 : 0.9;
+      this.tintB = 1.0;
+    } else if (gt === GroundType.Ice) {
+      this.tintR = 0.78;
+      this.tintG = 0.95;
+      this.tintB = 1.0;
+    } else if (gt === GroundType.Lava) {
+      this.tintR = 0.24;
+      this.tintG = 0.16;
+      this.tintB = 0.14;
+    } else {
+      // Road / generic dry dust
+      this.tintR = v > 0.5 ? 0.78 : 0.64;
+      this.tintG = v > 0.5 ? 0.74 : 0.6;
+      this.tintB = v > 0.5 ? 0.66 : 0.54;
+    }
+  }
+
+  /** Crisp ring of chunky dust blocks when a kart touches down after a hop / jump. */
+  private emitLandingPuff(k: KartState, airTime: number): void {
+    const gt = k.groundType;
+    if (gt === GroundType.Water || gt === GroundType.ShallowWater) {
+      this.emitWaterSplashRing(this.fkX, this.fkY, this.fkZ, 10 + Math.min(12, Math.round(airTime * 16)));
+      return;
+    }
+    const big = Math.min(1, airTime / 0.9);
+    const count = 6 + Math.round(big * 14);
+    const floorY = this.fkY + 0.02;
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2 + (this.rand() - 0.5) * 0.4;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const spd = 2.6 + big * 3.2 + this.rand() * 1.6;
+      this.groundTint(gt);
+      this.spawnDust(
+        this.fkX + ca * 0.75,
+        floorY + 0.1,
+        this.fkZ + sa * 0.75,
+        ca * spd,
+        0.8 + this.rand() * (1.2 + big * 1.8),
+        sa * spd,
+        0.32 + this.rand() * 0.2 + big * 0.18,
+        0.2 + this.rand() * 0.14 + big * 0.1,
+        this.tintR,
+        this.tintG,
+        this.tintB,
+        -7.5,
+        3.2,
+        floorY
+      );
+    }
+    if (airTime > 0.45) {
+      this.spawnShockwave(this.fkX, this.fkY + 0.08, this.fkZ, 1.6 + big * 1.6, 0.85, 0.82, 0.74, 0.22, 0, 0, 0, 0, 0, 0, 0.5);
+    }
+  }
+
+  private emitWaterSplashRing(x: number, y: number, z: number, count: number): void {
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2;
+      const spd = 2.5 + this.rand() * 3;
+      const foam = i % 2 === 0;
+      this.spawnParticle(
+        x + Math.cos(ang) * 0.6,
+        y + 0.15,
+        z + Math.sin(ang) * 0.6,
+        Math.cos(ang) * spd,
+        3.8 + this.rand() * 3.5,
+        Math.sin(ang) * spd,
+        0.34 + this.rand() * 0.16,
+        0.6,
+        foam ? 0.9 : 0.26,
+        foam ? 0.98 : 0.8,
+        1.0,
+        -16.5,
+        1.45
+      );
+    }
+  }
+
+  /**
+   * Electric pixel drift sparks from both rear-wheel contact patches.
+   * Escalates by tier: T1 cyan -> T2 emerald -> T3 red/gold, with more, longer,
+   * hotter streaks and pixel starbursts each tier.
+   */
+  private emitDriftSparks(k: KartState): void {
+    const tier = Math.max(0, Math.min(3, k.driftTier | 0));
+    if (tier === 0 && this.rand() < 0.5) return;
+    const count = tier === 0 ? 1 : tier + 1;
+    const outSign = k.driftState === 'left' ? 1 : -1; // spray to the outside of the turn
+    const speedScale = 1 + tier * 0.16;
+    const size = 0.05 + tier * 0.018;
+    const starChance = tier === 0 ? 0 : 0.1 + tier * 0.09;
+    for (let s = 0; s < count; s++) {
+      const side = s % 2 === 0 ? -1 : 1;
+      const wx = this.fkX + this.fkRightX * REAR_WHEEL_X * side + this.fkFwdX * REAR_WHEEL_Z;
+      const wy = this.fkY + REAR_WHEEL_Y;
+      const wz = this.fkZ + this.fkRightZ * REAR_WHEEL_X * side + this.fkFwdZ * REAR_WHEEL_Z;
+      let c = TIER_SPARK_RGB[tier];
+      if (tier === 3 && this.rand() > 0.5) c = TIER3_GOLD_RGB;
+      const back = (4.2 + this.rand() * 4.5) * speedScale;
+      const lat = (this.rand() - 0.5) * 3.2 + outSign * (1.1 + tier * 0.35);
+      this.spawnHot(
+        wx,
+        wy,
+        wz,
+        k.vx * 0.45 - this.fkFwdX * back + this.fkRightX * lat,
+        1.6 + this.rand() * (2.6 + tier * 0.9),
+        k.vz * 0.45 - this.fkFwdZ * back + this.fkRightZ * lat,
+        0.16 + this.rand() * 0.1 + tier * 0.04,
+        size,
+        c[0],
+        c[1],
+        c[2],
+        tier === 0 ? 0.55 : 1.0,
+        HOT_STREAK,
+        -15,
+        1.4,
+        0.04 + tier * 0.008,
+        0.45,
+        0,
+        k.vx,
+        k.vz
+      );
+      if (this.rand() < starChance) {
+        this.spawnHot(
+          wx + (this.rand() - 0.5) * 0.3,
+          wy + 0.12 + this.rand() * 0.25,
+          wz + (this.rand() - 0.5) * 0.3,
+          k.vx * 0.6 - this.fkFwdX * 1.5,
+          0.8 + this.rand() * 1.2,
+          k.vz * 0.6 - this.fkFwdZ * 1.5,
+          0.1 + this.rand() * 0.08,
+          0.14 + tier * 0.05,
+          c[0],
+          c[1],
+          c[2],
+          1.0,
+          HOT_STAR,
+          -3,
+          2,
+          0,
+          0.5,
+          (this.rand() - 0.5) * 14
+        );
+      }
+    }
+  }
+
+  /** Bright tier-up burst at both rear wheels: flash core, radial streak ring & starbursts. */
+  private emitDriftTierUpBurst(k: KartState, tier: 1 | 2 | 3): void {
+    const c0 = TIER_SPARK_RGB[tier];
+    const ringCount = 10 + tier * 5;
+    for (let side = -1; side <= 1; side += 2) {
+      const wx = this.fkX + this.fkRightX * REAR_WHEEL_X * side + this.fkFwdX * REAR_WHEEL_Z;
+      const wy = this.fkY + REAR_WHEEL_Y + 0.2;
+      const wz = this.fkZ + this.fkRightZ * REAR_WHEEL_X * side + this.fkFwdZ * REAR_WHEEL_Z;
+      // Flash core
+      this.spawnHot(wx, wy, wz, k.vx * 0.8, 0, k.vz * 0.8, 0.15 + tier * 0.02, 0.5 + tier * 0.16, c0[0], c0[1], c0[2], 1, HOT_FLASH, 0, 0, 0, 1.6);
+      // Radial streak ring
+      for (let s = 0; s < ringCount; s++) {
+        const ang = (s / ringCount) * Math.PI * 2 + (this.rand() - 0.5) * 0.3;
+        const spd = 5 + this.rand() * (4 + tier * 2);
+        const c = tier === 3 && s % 2 === 1 ? TIER3_GOLD_RGB : c0;
+        this.spawnHot(
+          wx,
+          wy,
+          wz,
+          k.vx * 0.6 + Math.cos(ang) * spd,
+          2.5 + this.rand() * (3 + tier),
+          k.vz * 0.6 + Math.sin(ang) * spd,
+          0.2 + this.rand() * 0.12 + tier * 0.03,
+          0.07 + tier * 0.02,
+          c[0],
+          c[1],
+          c[2],
+          1,
+          HOT_STREAK,
+          -13,
+          1.6,
+          0.05,
+          0.4,
+          0,
+          k.vx,
+          k.vz
+        );
+      }
+      // Starbursts
+      for (let s = 0; s < 1 + tier; s++) {
+        this.spawnHot(
+          wx + (this.rand() - 0.5) * 0.8,
+          wy + this.rand() * 0.6,
+          wz + (this.rand() - 0.5) * 0.8,
+          k.vx * 0.7,
+          1 + this.rand() * 2,
+          k.vz * 0.7,
+          0.18 + this.rand() * 0.1,
+          0.24 + tier * 0.08,
+          c0[0],
+          c0[1],
+          c0[2],
+          1,
+          HOT_STAR,
+          -2,
+          1.5,
+          0,
+          0.45,
+          (this.rand() - 0.5) * 10
+        );
+      }
+    }
+  }
+
+  /** Short backward burst of hot flame streaks + nozzle flashes from both exhausts. */
+  private emitExhaustBurst(k: KartState, count: number, r: number, g: number, b: number): void {
+    for (let side = -1; side <= 1; side += 2) {
+      const ex = this.fkX + this.fkRightX * EXHAUST_X * side + this.fkFwdX * EXHAUST_Z;
+      const ey = this.fkY + EXHAUST_Y;
+      const ez = this.fkZ + this.fkRightZ * EXHAUST_X * side + this.fkFwdZ * EXHAUST_Z;
+      this.spawnHot(ex, ey, ez, k.vx * 0.9, 0, k.vz * 0.9, 0.12, 0.42, 1.0, 0.62, 0.14, 1, HOT_FLASH, 0, 0, 0, 1.5);
+      for (let e = 0; e < count; e++) {
+        const back = 9 + this.rand() * 10;
+        const spread = (this.rand() - 0.5) * 2.6;
+        const hotCore = this.rand() > 0.55;
+        this.spawnHot(
+          ex,
+          ey + (this.rand() - 0.5) * 0.12,
+          ez,
+          k.vx * 0.5 - this.fkFwdX * back + this.fkRightX * spread,
+          0.4 + this.rand() * 1.6,
+          k.vz * 0.5 - this.fkFwdZ * back + this.fkRightZ * spread,
+          0.16 + this.rand() * 0.14,
+          0.09 + this.rand() * 0.05,
+          hotCore ? 1.0 : r,
+          hotCore ? 0.72 : g,
+          hotCore ? 0.2 : b,
+          1,
+          HOT_STREAK,
+          -2,
+          2.6,
+          0.05,
+          0.4,
+          0,
+          k.vx,
+          k.vz
+        );
+      }
+    }
+  }
+
+  /** Weapon explosion: flash cores, crisp shock rings, hot debris streaks, voxel debris & smoke. */
+  private emitExplosionBurst(x: number, y: number, z: number, radius: number): void {
+    const rad = Math.max(4.5, radius);
+    const cy = y + 0.8;
+    // Flash cores
+    this.spawnHot(x, cy, z, 0, 0, 0, 0.16, rad * 0.42, 1.0, 0.82, 0.3, 1, HOT_FLASH, 0, 0, 0, 1.7);
+    this.spawnHot(x, cy + 0.2, z, 0, 1.2, 0, 0.3, rad * 0.55, 1.0, 0.34, 0.06, 0.35, HOT_FLASH, 0, 0, 0, 1.35);
+    // Shock rings (crisp white leading ring + orange ground blast + tilted ring)
+    this.spawnShockwave(x, y + 0.3, z, rad * 1.05, 1.0, 0.95, 0.8, 0.24, 0, 0, 0, 0, 0, 0, 0.8);
+    this.spawnShockwave(x, y + 0.4, z, rad, 1.0, 0.52, 0.08, 0.46);
+    this.spawnShockwave(x, y + 1.0, z, rad * 0.8, 1.0, 0.3, 0.12, 0.36, 1, this.rand() * Math.PI, 0.55);
+    // Hot debris streaks
+    for (let p = 0; p < 30; p++) {
+      const ang = this.rand() * Math.PI * 2;
+      const spd = 7 + this.rand() * 14;
+      const pick = p % 3;
+      this.spawnHot(
+        x,
+        cy,
+        z,
+        Math.cos(ang) * spd,
+        4 + this.rand() * 9,
+        Math.sin(ang) * spd,
+        0.32 + this.rand() * 0.3,
+        0.1 + this.rand() * 0.07,
+        1.0,
+        pick === 0 ? 0.86 : pick === 1 ? 0.5 : 0.22,
+        pick === 0 ? 0.3 : 0.08,
+        1,
+        HOT_STREAK,
+        -16,
+        1.0,
+        0.04
+      );
+    }
+    for (let s = 0; s < 6; s++) {
+      this.spawnHot(
+        x + (this.rand() - 0.5) * rad * 0.6,
+        cy + this.rand() * 1.4,
+        z + (this.rand() - 0.5) * rad * 0.6,
+        0,
+        1.5,
+        0,
+        0.2 + this.rand() * 0.12,
+        0.4 + this.rand() * 0.25,
+        1.0,
+        0.78,
+        0.2,
+        1,
+        HOT_STAR,
+        -1,
+        0,
+        0,
+        0.4,
+        (this.rand() - 0.5) * 8
+      );
+    }
+    // Chunky voxel debris (charred + glowing chunks)
+    for (let c = 0; c < 12; c++) {
+      const ang = this.rand() * Math.PI * 2;
+      const spd = 4 + this.rand() * 7;
+      const glow = c % 3 === 0;
+      this.spawnDust(
+        x,
+        cy,
+        z,
+        Math.cos(ang) * spd,
+        5 + this.rand() * 6,
+        Math.sin(ang) * spd,
+        0.6 + this.rand() * 0.4,
+        0.2 + this.rand() * 0.18,
+        glow ? 1.0 : 0.26,
+        glow ? 0.46 : 0.2,
+        glow ? 0.1 : 0.18,
+        -20,
+        0.6,
+        y + 0.05
+      );
+    }
+    // Rising chunky smoke
+    for (let c = 0; c < 8; c++) {
+      const ang = this.rand() * Math.PI * 2;
+      const spd = 1.5 + this.rand() * 2.5;
+      const g = 0.3 + this.rand() * 0.16;
+      this.spawnDust(
+        x + Math.cos(ang) * 0.8,
+        y + 0.6 + this.rand() * 0.8,
+        z + Math.sin(ang) * 0.8,
+        Math.cos(ang) * spd,
+        1.5 + this.rand() * 1.5,
+        Math.sin(ang) * spd,
+        0.7 + this.rand() * 0.35,
+        0.5 + this.rand() * 0.35,
+        g,
+        g * 0.95,
+        g * 0.92,
+        1.2,
+        1.8,
+        y
+      );
+    }
+  }
+
+  /** Item impact burst tinted by weapon kind. */
+  private emitItemHitBurst(x: number, y: number, z: number, kind: string): void {
+    let r = 1.0;
+    let g = 0.3;
+    let b = 0.5;
+    switch (kind) {
+      case 'greenMelon':
+      case 'tripleMelon':
+        r = 0.3;
+        g = 1.0;
+        b = 0.4;
+        break;
+      case 'pineapple':
+      case 'pumpking':
+        r = 1.0;
+        g = 0.6;
+        b = 0.1;
+        break;
+      case 'tomato':
+        r = 1.0;
+        g = 0.16;
+        b = 0.14;
+        break;
+      case 'gelato':
+        r = 1.0;
+        g = 0.5;
+        b = 0.82;
+        break;
+      case 'loconut':
+        r = 1.0;
+        g = 0.72;
+        b = 0.36;
+        break;
+      case 'shockwave':
+        r = 0.3;
+        g = 0.92;
+        b = 1.0;
+        break;
+      default:
+        break;
+    }
+    const cy = y + 0.8;
+    this.spawnHot(x, cy, z, 0, 0, 0, 0.14, 1.5, r, g, b, 1, HOT_FLASH, 0, 0, 0, 1.6);
+    this.spawnShockwave(x, y + 0.6, z, 3.2, r, g, b, 0.3);
+    this.spawnShockwave(x, cy, z, 2.4, 1.0, 0.96, 0.9, 0.2, 2, 0, 0, 0, 2.5, 0, 0.5);
+    for (let s = 0; s < 18; s++) {
+      const ang = this.rand() * Math.PI * 2;
+      const spd = 5 + this.rand() * 8;
+      const white = s % 3 === 0;
+      this.spawnHot(
+        x,
+        cy,
+        z,
+        Math.cos(ang) * spd,
+        3 + this.rand() * 5,
+        Math.sin(ang) * spd,
+        0.24 + this.rand() * 0.18,
+        0.08 + this.rand() * 0.05,
+        white ? 1.0 : r,
+        white ? 0.95 : g,
+        white ? 0.8 : b,
+        1,
+        HOT_STREAK,
+        -15,
+        1.2,
+        0.045
+      );
+    }
+    for (let s = 0; s < 3; s++) {
+      this.spawnHot(
+        x + (this.rand() - 0.5) * 1.4,
+        cy + this.rand() * 0.8,
+        z + (this.rand() - 0.5) * 1.4,
+        0,
+        1,
+        0,
+        0.16 + this.rand() * 0.08,
+        0.36,
+        r,
+        g,
+        b,
+        1,
+        HOT_STAR,
+        0,
+        0,
+        0,
+        0.4,
+        (this.rand() - 0.5) * 10
+      );
+    }
+    for (let c = 0; c < 6; c++) {
+      const ang = this.rand() * Math.PI * 2;
+      const spd = 3 + this.rand() * 5;
+      this.spawnDust(
+        x,
+        cy,
+        z,
+        Math.cos(ang) * spd,
+        4 + this.rand() * 4,
+        Math.sin(ang) * spd,
+        0.5 + this.rand() * 0.3,
+        0.16 + this.rand() * 0.1,
+        r * 0.8,
+        g * 0.8,
+        b * 0.8,
+        -18,
+        0.5,
+        y + 0.05
+      );
+    }
+  }
+
+  /** Crisp shield-block spark ring: evenly spaced cyan streaks fanning out & stopping. */
+  private emitShieldBlockRing(x: number, y: number, z: number): void {
+    const cy = y + 0.95;
+    this.spawnHot(x, cy, z, 0, 0, 0, 0.12, 1.1, 0.35, 0.95, 1.0, 1, HOT_FLASH, 0, 0, 0, 1.8);
+    this.spawnShockwave(x, y + 0.8, z, 3.8, 0.25, 0.94, 1.0, 0.32);
+    this.spawnShockwave(x, cy, z, 2.6, 0.7, 1.0, 1.0, 0.24, 1, this.rand() * Math.PI, 0.0, 0, 0, 0, 0.9);
+    const n = 24;
+    for (let s = 0; s < n; s++) {
+      const ang = (s / n) * Math.PI * 2;
+      const spd = 9 + (s % 2) * 2.5;
+      this.spawnHot(
+        x + Math.cos(ang) * 0.9,
+        cy + (s % 2 === 0 ? 0.12 : -0.12),
+        z + Math.sin(ang) * 0.9,
+        Math.cos(ang) * spd,
+        0,
+        Math.sin(ang) * spd,
+        0.22,
+        0.075,
+        s % 4 === 0 ? 1.0 : 0.3,
+        s % 4 === 0 ? 1.0 : 0.94,
+        1.0,
+        1,
+        HOT_STREAK,
+        0,
+        7.5,
+        0.05,
+        0.5
+      );
+    }
+    for (let s = 0; s < 6; s++) {
+      const ang = (s / 6) * Math.PI * 2 + 0.26;
+      this.spawnHot(
+        x + Math.cos(ang) * 1.6,
+        cy,
+        z + Math.sin(ang) * 1.6,
+        Math.cos(ang) * 1.5,
+        0.5,
+        Math.sin(ang) * 1.5,
+        0.18,
+        0.3,
+        0.45,
+        0.96,
+        1.0,
+        1,
+        HOT_STAR,
+        0,
+        2,
+        0,
+        0.4,
+        6
+      );
+    }
+  }
+
   /**
    * Fires dramatic vertical/tilted forward-facing sonic boom ring(s) + twin
    * streaming afterburner ember ribbons from the kart's dual exhaust pipes!
@@ -515,8 +1446,6 @@ export class VfxAndEntityPool {
   ): void {
     const fwdX = Math.sin(k.yaw);
     const fwdZ = Math.cos(k.yaw);
-    const rightX = -Math.cos(k.yaw);
-    const rightZ = Math.sin(k.yaw);
 
     // Primary forward-facing tilted sonic boom ring (kart blasts right through it!)
     this.spawnShockwave(
@@ -557,31 +1486,9 @@ export class VfxAndEntityPool {
       );
     }
 
-    // Twin streaming afterburner ember ribbons from left/right tailpipes
-    const halfCount = Math.max(2, Math.floor(emberCount / 2));
-    for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
-      const pipe = sideIdx === 0 ? -0.38 : 0.38;
-      for (let e = 0; e < halfCount; e++) {
-        const speed = 10 + this.rand() * 11;
-        const spread = (this.rand() - 0.5) * 2.2;
-        const bright = this.rand() > 0.65;
-        this.spawnParticle(
-          k.x - fwdX * (1.1 + e * 0.14) + rightX * pipe,
-          k.y + 0.45 + (this.rand() - 0.5) * 0.25,
-          k.z - fwdZ * (1.1 + e * 0.14) + rightZ * pipe,
-          -fwdX * speed + rightX * spread,
-          0.6 + this.rand() * 1.6,
-          -fwdZ * speed + rightZ * spread,
-          0.22 + this.rand() * 0.16,
-          0.78 + this.rand() * 0.35,
-          bright ? 1.0 : r,
-          bright ? 0.96 : g,
-          bright ? 0.85 : b,
-          -1.8,
-          3.2
-        );
-      }
-    }
+    // Twin hot afterburner streak bursts + nozzle flashes from the exhaust pipes
+    this.setKartFrame(k, this.frameAlpha);
+    this.emitExhaustBurst(k, Math.max(2, Math.floor(emberCount / 2)), r, g, b);
   }
 
   /**
@@ -655,6 +1562,15 @@ export class VfxAndEntityPool {
     for (let i = 0; i < MAX_SHOCKWAVES; i++) this.shockwaves[i].active = false;
     this.particleMesh.count = 0;
     this.shockwaveMesh.count = 0;
+    for (let i = 0; i < MAX_HOT_PARTICLES; i++) this.hot[i * H_STRIDE + H_LIFE] = 0;
+    for (let i = 0; i < MAX_DUST; i++) this.dust[i * D_STRIDE + D_LIFE] = 0;
+    this.hotMesh.count = 0;
+    this.dustMesh.count = 0;
+    this.kartPrevGrounded.fill(1);
+    this.kartAirTime.fill(0);
+    this.kartSeen.fill(0);
+    this.flameKick.fill(0);
+    this.flameTrick.fill(0);
     this.skidMarks.reset();
     this.lastProcessedTick = -1;
     this.emitAccum = 0;
@@ -673,145 +1589,118 @@ export class VfxAndEntityPool {
   update(state: SimState, dt: number, interpAlpha: number, timeSec: number): void {
     const safeDt = Math.min(0.05, Math.max(0.001, dt));
     const alpha = Math.max(0, Math.min(1, interpAlpha));
+    this.frameAlpha = alpha;
 
     // Update road-hugging skidmarks & boost plasma ribbons
     this.skidMarks.update(state, safeDt, timeSec);
 
-    // Rate-normalize continuous VFX emission to 60Hz so high-refresh monitors stay balanced
+    // Rate-normalize continuous VFX emission to 60Hz so 30/60/90/120 FPS all emit equal density
     this.emitAccum += safeDt;
-    const emitSteps = Math.min(2, Math.floor(this.emitAccum * 60));
+    const emitSteps = Math.min(3, Math.floor(this.emitAccum * 60));
     if (emitSteps > 0) {
       this.emitAccum -= emitSteps / 60;
       if (this.emitAccum > 0.05) this.emitAccum = 0;
     }
 
-    // 1. Emit continuous kart VFX (drift sparks, turbo flames, golden sparkles,
+    // 0. Per-frame kart trackers: landing puffs & flame kick envelopes (frame-rate independent decay)
+    const kickDecay = Math.exp(-safeDt * 5.5);
+    const trickDecay = Math.exp(-safeDt * 3.2);
+    for (let i = 0; i < state.karts.length && i < MAX_FX_KARTS; i++) {
+      const k = state.karts[i];
+      this.flameKick[i] *= kickDecay;
+      this.flameTrick[i] *= trickDecay;
+      const live = k.alive && !k.battleEliminated && k.respawnTimer <= 0;
+      if (!live || this.kartSeen[i] === 0) {
+        this.kartSeen[i] = live ? 1 : 0;
+        this.kartPrevGrounded[i] = k.grounded ? 1 : 0;
+        this.kartAirTime[i] = 0;
+        continue;
+      }
+      if (!k.grounded) {
+        this.kartAirTime[i] = Math.min(3, this.kartAirTime[i] + safeDt);
+      } else {
+        if (this.kartPrevGrounded[i] === 0 && this.kartAirTime[i] > 0.1) {
+          this.setKartFrame(k, alpha);
+          this.emitLandingPuff(k, this.kartAirTime[i]);
+        }
+        this.kartAirTime[i] = 0;
+      }
+      this.kartPrevGrounded[i] = k.grounded ? 1 : 0;
+    }
+
+    // 1. Emit continuous kart VFX (drift sparks, turbo embers, golden sparkles,
     //    slipstream windcones, and terrain-aware dust/sand/snow/water splashes!)
-    if (emitSteps > 0) {
+    for (let step = 0; step < emitSteps; step++) {
       for (let i = 0; i < state.karts.length; i++) {
         const k = state.karts[i];
         if (!k.alive || k.battleEliminated || k.respawnTimer > 0) continue;
 
-        const fwdX = Math.sin(k.yaw);
-        const fwdZ = Math.cos(k.yaw);
-        const rightX = -Math.cos(k.yaw);
-        const rightZ = Math.sin(k.yaw);
+        this.setKartFrame(k, alpha);
+        const fwdX = this.fkFwdX;
+        const fwdZ = this.fkFwdZ;
+        const rightX = this.fkRightX;
+        const rightZ = this.fkRightZ;
         const absSpd = Math.abs(k.forwardSpeed);
 
-        // A) Drift sparks from rear tires (T0 warm, T1 cyan/yellow, T2 emerald, T3 orange-gold-magenta)
+        // A) Electric pixel drift sparks from the rear-wheel contact patches (T1 cyan, T2 emerald, T3 red-gold)
         if (k.driftState !== 'none' && k.grounded && absSpd > 6) {
-          let r = 1.0;
-          let g = 0.96;
-          let b = 0.55;
-          let count = 1;
-          let sz = 0.58;
-          if (k.driftTier === 1) {
-            const alt = this.rand() > 0.45;
-            r = alt ? 0.08 : 1.0;
-            g = alt ? 0.96 : 0.94;
-            b = alt ? 1.0 : 0.25;
-            count = 2;
-            sz = 0.78;
-          } else if (k.driftTier === 2) {
-            const alt = this.rand() > 0.72;
-            r = alt ? 0.68 : 0.2;
-            g = 1.0;
-            b = alt ? 0.58 : 0.36;
-            count = 3;
-            sz = 0.94;
-          } else if (k.driftTier === 3) {
-            const roll = this.rand();
-            if (roll > 0.68) {
-              r = 1.0;
-              g = 0.2;
-              b = 0.72;
-            } else if (roll > 0.34) {
-              r = 1.0;
-              g = 0.74;
-              b = 0.12;
-            } else {
-              r = 1.0;
-              g = 0.34;
-              b = 0.06;
-            }
-            count = 4;
-            sz = 1.12;
-          }
-
-          for (let s = 0; s < count; s++) {
-            const side = s % 2 === 0 ? -0.78 : 0.78;
-            const sx = k.x - fwdX * 0.95 + rightX * side;
-            const sy = k.y + 0.18;
-            const szPos = k.z - fwdZ * 0.95 + rightZ * side;
-            const spread = (this.rand() - 0.5) * 5.0;
-            this.spawnParticle(
-              sx,
-              sy,
-              szPos,
-              -fwdX * (6.5 + this.rand() * 5.5) + rightX * spread,
-              2.2 + this.rand() * 4.0,
-              -fwdZ * (6.5 + this.rand() * 5.5) + rightZ * spread,
-              0.22 + this.rand() * 0.14,
-              sz,
-              r,
-              g,
-              b,
-              -11.5,
-              1.9
-            );
-          }
+          this.emitDriftSparks(k);
         }
 
-        // B) Turbo boost & Golden twin-pipe exhaust flames
-        if (k.boostTimer > 0 || k.goldenTimer > 0) {
+        // B) Turbo embers spitting from the twin exhausts (the flame plumes themselves are
+        //    attached per-frame in writeFlamePlumes so they never lag the kart)
+        if ((k.boostTimer > 0 || k.goldenTimer > 0) && this.rand() < 0.7) {
           const isGold = k.goldenTimer > 0;
-          const r = isGold ? 1.0 : k.boostTier >= 3 ? 1.0 : k.boostTier === 2 ? 1.0 : 0.14;
-          const g = isGold ? 0.88 : k.boostTier >= 3 ? 0.28 : k.boostTier === 2 ? 0.62 : 0.92;
-          const b = isGold ? 0.22 : k.boostTier >= 3 ? 0.74 : k.boostTier === 2 ? 0.08 : 1.0;
-
-          for (let pIdx = 0; pIdx < 2; pIdx++) {
-            const pipe = pIdx === 0 ? -0.35 : 0.35;
-            this.spawnParticle(
-              k.x - fwdX * 1.15 + rightX * pipe,
-              k.y + 0.44,
-              k.z - fwdZ * 1.15 + rightZ * pipe,
-              -fwdX * (8 + this.rand() * 5) + (this.rand() - 0.5) * 1.1,
-              0.35 + this.rand() * 0.75,
-              -fwdZ * (8 + this.rand() * 5) + (this.rand() - 0.5) * 1.1,
-              0.13 + this.rand() * 0.07,
-              0.68 + this.rand() * 0.26,
-              r,
-              g,
-              b,
-              0.5,
-              2.6
-            );
-          }
+          const side = this.rand() > 0.5 ? 1 : -1;
+          const back = 7 + this.rand() * 6;
+          this.spawnHot(
+            this.fkX + rightX * EXHAUST_X * side + fwdX * (EXHAUST_Z - 0.3),
+            this.fkY + EXHAUST_Y + (this.rand() - 0.5) * 0.1,
+            this.fkZ + rightZ * EXHAUST_X * side + fwdZ * (EXHAUST_Z - 0.3),
+            k.vx * 0.55 - fwdX * back + (this.rand() - 0.5) * 1.6,
+            0.4 + this.rand() * 1.2,
+            k.vz * 0.55 - fwdZ * back + (this.rand() - 0.5) * 1.6,
+            0.14 + this.rand() * 0.1,
+            0.06 + this.rand() * 0.04,
+            1.0,
+            isGold ? 0.82 : 0.5 + this.rand() * 0.3,
+            isGold ? 0.2 : 0.08,
+            0.9,
+            HOT_STREAK,
+            1.5,
+            2.4,
+            0.04,
+            0.4,
+            0,
+            k.vx,
+            k.vz
+          );
         }
 
-        // C) Golden invincibility streaming star sparkles!
+        // C) Golden invincibility streaming pixel starbursts!
         if (k.goldenTimer > 0) {
-          for (let gIdx = 0; gIdx < 2; gIdx++) {
-            const isWhite = this.rand() > 0.55;
-            const side = (this.rand() - 0.5) * 2.0;
-            this.spawnParticle(
-              k.x - fwdX * (0.2 + this.rand() * 0.9) + rightX * side,
-              k.y + 0.45 + this.rand() * 1.35,
-              k.z - fwdZ * (0.2 + this.rand() * 0.9) + rightZ * side,
-              -fwdX * (2.5 + this.rand() * 3.5) + rightX * (this.rand() - 0.5) * 2.2,
-              1.4 + this.rand() * 2.4,
-              -fwdZ * (2.5 + this.rand() * 3.5) + rightZ * (this.rand() - 0.5) * 2.2,
-              0.32 + this.rand() * 0.22,
-              0.72 + this.rand() * 0.35,
-              1.0,
-              isWhite ? 0.99 : 0.86,
-              isWhite ? 0.9 : 0.16,
-              -1.6,
-              1.0,
-              1.0,
-              1.2
-            );
-          }
+          const isWhite = this.rand() > 0.55;
+          const side = (this.rand() - 0.5) * 2.0;
+          this.spawnHot(
+            this.fkX - fwdX * (0.2 + this.rand() * 0.9) + rightX * side,
+            this.fkY + 0.45 + this.rand() * 1.35,
+            this.fkZ - fwdZ * (0.2 + this.rand() * 0.9) + rightZ * side,
+            k.vx * 0.5 - fwdX * (2.5 + this.rand() * 3.5),
+            1.4 + this.rand() * 2.4,
+            k.vz * 0.5 - fwdZ * (2.5 + this.rand() * 3.5),
+            0.26 + this.rand() * 0.18,
+            0.18 + this.rand() * 0.1,
+            1.0,
+            isWhite ? 0.96 : 0.84,
+            isWhite ? 0.7 : 0.16,
+            1,
+            HOT_STAR,
+            -1.6,
+            1.2,
+            0,
+            0.4,
+            (this.rand() - 0.5) * 9
+          );
         }
 
         // D) Slipstream windcone streaks
@@ -864,44 +1753,29 @@ export class VfxAndEntityPool {
             gt === GroundType.Sand ||
             gt === GroundType.Snow
           ) {
-            if (isDrifting || this.rand() < 0.65) {
-              const side = this.rand() > 0.5 ? -0.76 : 0.76;
-              let pr = 0.88;
-              let pg = 0.78;
-              let pb = 0.52;
-              if (gt === GroundType.Grass) {
-                const leaf = this.rand() > 0.45;
-                pr = leaf ? 0.36 : 0.62;
-                pg = leaf ? 0.78 : 0.55;
-                pb = leaf ? 0.28 : 0.32;
-              } else if (gt === GroundType.Sand) {
-                const warm = this.rand() > 0.5;
-                pr = warm ? 0.96 : 0.86;
-                pg = warm ? 0.8 : 0.66;
-                pb = warm ? 0.46 : 0.34;
-              } else {
-                const crisp = this.rand() > 0.45;
-                pr = crisp ? 0.95 : 0.78;
-                pg = crisp ? 0.98 : 0.91;
-                pb = 1.0;
-              }
-              this.spawnParticle(
-                k.x - fwdX * 0.95 + rightX * side,
-                k.y + 0.22,
-                k.z - fwdZ * 0.95 + rightZ * side,
-                -fwdX * (2.2 + this.rand() * 2.8) + rightX * (side * (1.2 + this.rand() * 1.8)),
-                1.6 + this.rand() * 2.1,
-                -fwdZ * (2.2 + this.rand() * 2.8) + rightZ * (side * (1.2 + this.rand() * 1.8)),
-                0.38 + this.rand() * 0.24,
-                1.25 + this.rand() * 0.65,
-                pr,
-                pg,
-                pb,
-                -2.6,
-                1.0,
-                0.85,
-                2.8,
-                true
+            // Chunky voxel off-road kick-up from both rear wheels, tinted by surface
+            const chunks = isDrifting ? 2 : this.rand() < 0.75 ? 1 : 0;
+            const speedK = Math.min(1.4, absSpd / 22);
+            for (let c = 0; c < chunks; c++) {
+              const side = this.rand() > 0.5 ? -1 : 1;
+              const lat = side * (0.8 + this.rand() * 1.8) * (isDrifting ? 1.6 : 1);
+              const back = 1.8 + this.rand() * 2.6 * speedK;
+              this.groundTint(gt);
+              this.spawnDust(
+                this.fkX + rightX * REAR_WHEEL_X * side + fwdX * (REAR_WHEEL_Z - 0.15),
+                this.fkY + 0.14,
+                this.fkZ + rightZ * REAR_WHEEL_X * side + fwdZ * (REAR_WHEEL_Z - 0.15),
+                k.vx * 0.35 - fwdX * back + rightX * lat,
+                1.4 + this.rand() * 2.2,
+                k.vz * 0.35 - fwdZ * back + rightZ * lat,
+                0.3 + this.rand() * 0.22,
+                0.16 + this.rand() * 0.16 + (isDrifting ? 0.06 : 0),
+                this.tintR,
+                this.tintG,
+                this.tintB,
+                -9,
+                2.4,
+                this.fkY + 0.02
               );
             }
           } else if (gt === GroundType.Ice && (isDrifting || Math.abs(k.visualSteer) > 0.4)) {
@@ -924,21 +1798,28 @@ export class VfxAndEntityPool {
               );
             }
           } else if (gt === GroundType.Lava && this.rand() < 0.75) {
-            const side = this.rand() > 0.5 ? -0.74 : 0.74;
-            this.spawnParticle(
-              k.x - fwdX * 0.9 + rightX * side,
-              k.y + 0.22,
-              k.z - fwdZ * 0.9 + rightZ * side,
-              -fwdX * 3 + (this.rand() - 0.5) * 2.5,
+            const side = this.rand() > 0.5 ? -1 : 1;
+            this.spawnHot(
+              this.fkX + rightX * REAR_WHEEL_X * side + fwdX * REAR_WHEEL_Z,
+              this.fkY + 0.18,
+              this.fkZ + rightZ * REAR_WHEEL_X * side + fwdZ * REAR_WHEEL_Z,
+              k.vx * 0.3 - fwdX * 3 + (this.rand() - 0.5) * 2.5,
               3.0 + this.rand() * 3.4,
-              -fwdZ * 3 + (this.rand() - 0.5) * 2.5,
+              k.vz * 0.3 - fwdZ * 3 + (this.rand() - 0.5) * 2.5,
               0.3 + this.rand() * 0.18,
-              0.68,
-              1.0,
-              0.42 + this.rand() * 0.35,
               0.08,
-              -7.5,
-              1.6
+              1.0,
+              0.36 + this.rand() * 0.3,
+              0.06,
+              0.7,
+              HOT_STREAK,
+              -9,
+              0.8,
+              0.035,
+              0.4,
+              0,
+              k.vx,
+              k.vz
             );
           }
         }
@@ -954,82 +1835,28 @@ export class VfxAndEntityPool {
           case 'driftTierUp': {
             const k = this.findKartById(state, ev.kartId);
             if (!k) break;
-            const fwdX = Math.sin(k.yaw);
-            const fwdZ = Math.cos(k.yaw);
-            const rearX = k.x - fwdX * 0.92;
-            const rearY = k.y + 0.34;
-            const rearZ = k.z - fwdZ * 0.92;
-
-            let r = 0.08;
-            let g = 0.96;
-            let b = 1.0;
-            let sparkCount = 16;
-            if (ev.tier === 2) {
-              r = 0.18;
-              g = 1.0;
-              b = 0.42;
-              sparkCount = 20;
-            } else if (ev.tier === 3) {
-              r = 1.0;
-              g = 0.52;
-              b = 0.12;
-              sparkCount = 26;
-            }
+            this.setKartFrame(k, alpha);
+            const c = TIER_SPARK_RGB[ev.tier];
 
             // Compact shockwave ring around rear tires so each tier pops!
             this.spawnShockwave(
-              rearX,
-              k.y + 0.22,
-              rearZ,
+              this.fkX + this.fkFwdX * REAR_WHEEL_Z,
+              this.fkY + 0.22,
+              this.fkZ + this.fkFwdZ * REAR_WHEEL_Z,
               1.85 + ev.tier * 0.52,
-              r,
-              g,
-              b,
+              c[0],
+              c[1],
+              c[2],
               0.26,
               0,
               0,
               0,
+              k.vx * 0.8,
               0,
-              0,
-              0,
+              k.vz * 0.8,
               0.4
             );
-
-            for (let s = 0; s < sparkCount; s++) {
-              const ang = (s / sparkCount) * Math.PI * 2 + (this.rand() - 0.5) * 0.35;
-              const spd = 4.5 + this.rand() * (4.5 + ev.tier * 1.8);
-              let sr = r;
-              let sg = g;
-              let sb = b;
-              if (ev.tier === 1 && s % 3 === 0) {
-                sr = 1.0;
-                sg = 0.96;
-                sb = 0.35;
-              } else if (ev.tier === 3 && s % 3 === 0) {
-                sr = 1.0;
-                sg = 0.2;
-                sb = 0.74;
-              } else if (ev.tier === 3 && s % 3 === 1) {
-                sr = 1.0;
-                sg = 0.84;
-                sb = 0.16;
-              }
-              this.spawnParticle(
-                rearX,
-                rearY,
-                rearZ,
-                Math.cos(ang) * spd - fwdX * 2.0,
-                2.8 + this.rand() * 4.5,
-                Math.sin(ang) * spd - fwdZ * 2.0,
-                0.26 + this.rand() * 0.18,
-                0.85 + ev.tier * 0.14,
-                sr,
-                sg,
-                sb,
-                -12.5,
-                2.1
-              );
-            }
+            this.emitDriftTierUpBurst(k, ev.tier);
             break;
           }
 
@@ -1065,6 +1892,10 @@ export class VfxAndEntityPool {
           case 'driftRelease': {
             const k = this.findKartById(state, ev.kartId);
             if (!k) break;
+            const kIdx = this.findKartIndexById(state, ev.kartId);
+            if (kIdx >= 0 && kIdx < MAX_FX_KARTS) {
+              this.flameKick[kIdx] = Math.max(this.flameKick[kIdx], 0.6 + ev.tier * 0.22);
+            }
             if (ev.tier === 1) {
               this.emitBoostSonicAndAfterburners(k, 0.12, 0.95, 1.0, 2.7, false, 12);
             } else if (ev.tier === 2) {
@@ -1078,7 +1909,18 @@ export class VfxAndEntityPool {
           case 'boostTrigger': {
             const k = this.findKartById(state, ev.kartId);
             if (!k) break;
-            if (ev.source === 'ring') {
+            const kIdx = this.findKartIndexById(state, ev.kartId);
+            if (kIdx >= 0 && kIdx < MAX_FX_KARTS) {
+              const kick =
+                ev.source === 'trick' ? 1.35 : ev.source === 'ring' ? 0.35 : 0.6 + ev.tier * 0.22;
+              this.flameKick[kIdx] = Math.max(this.flameKick[kIdx], kick);
+              if (ev.source === 'trick') this.flameTrick[kIdx] = 1;
+            }
+            if (ev.source === 'trick') {
+              // Trick-landing turbo: big white-hot exhaust blast + golden-cyan sonic ring
+              this.emitBoostSonicAndAfterburners(k, 1.0, 0.86, 0.3, 3.6, true, 22);
+              this.emitExhaustBurst(k, 6, 1.0, 0.96, 0.7);
+            } else if (ev.source === 'ring') {
               // Sleek compact burst so rapid ring chains look super crisp
               this.emitBoostSonicAndAfterburners(k, 1.0, 0.88, 0.26, 2.1, false, 6);
             } else if (ev.source === 'golden') {
@@ -1449,112 +2291,46 @@ export class VfxAndEntityPool {
           case 'wallHit':
           case 'kartBump': {
             const sparkCount = ev.type === 'wallHit' ? Math.min(16, 8 + Math.round(ev.intensity * 8)) : 12;
+            // White-gold grinding sparks (hot streaks) + a small impact flash
+            this.spawnHot(ev.x, ev.y + 0.55, ev.z, 0, 0, 0, 0.1, 0.5 + sparkCount * 0.02, 1.0, 0.8, 0.3, 1, HOT_FLASH, 0, 0, 0, 1.4);
             for (let p = 0; p < sparkCount; p++) {
               const ang = this.rand() * Math.PI * 2;
-              const spd = 4 + this.rand() * 7.5;
-              this.spawnParticle(
+              const spd = 5 + this.rand() * 8;
+              const white = p % 3 === 0;
+              this.spawnHot(
                 ev.x,
                 ev.y + 0.55,
                 ev.z,
                 Math.cos(ang) * spd,
                 2.5 + this.rand() * 4.8,
                 Math.sin(ang) * spd,
-                0.28 + this.rand() * 0.16,
-                0.82,
+                0.2 + this.rand() * 0.14,
+                0.06 + this.rand() * 0.04,
                 1.0,
-                0.84,
-                0.24,
-                -14.5,
-                1.8
+                white ? 0.95 : 0.78,
+                white ? 0.7 : 0.22,
+                1,
+                HOT_STREAK,
+                -16,
+                1.2,
+                0.045
               );
             }
             break;
           }
 
           case 'explosion': {
-            const rad = Math.max(4.5, ev.radius);
-            this.spawnShockwave(ev.x, ev.y + 0.4, ev.z, rad, 1.0, 0.52, 0.08, 0.46);
-            this.spawnShockwave(ev.x, ev.y + 0.55, ev.z, rad * 0.72, 1.0, 0.94, 0.35, 0.34);
-            this.spawnShockwave(
-              ev.x,
-              ev.y + 1.0,
-              ev.z,
-              rad * 0.8,
-              1.0,
-              0.3,
-              0.12,
-              0.36,
-              1,
-              this.rand() * Math.PI,
-              0.55
-            );
-            for (let p = 0; p < 30; p++) {
-              const ang = this.rand() * Math.PI * 2;
-              const spd = 6 + this.rand() * 14.5;
-              this.spawnParticle(
-                ev.x,
-                ev.y + 0.7,
-                ev.z,
-                Math.cos(ang) * spd,
-                4.2 + this.rand() * 8.5,
-                Math.sin(ang) * spd,
-                0.38 + this.rand() * 0.3,
-                1.45,
-                1.0,
-                p % 2 === 0 ? 0.42 : 0.9,
-                0.12,
-                -12.5,
-                1.6
-              );
-            }
+            this.emitExplosionBurst(ev.x, ev.y, ev.z, ev.radius);
             break;
           }
 
           case 'shieldBlock': {
-            this.spawnShockwave(ev.x, ev.y + 0.8, ev.z, 3.8, 0.25, 0.94, 1.0, 0.32);
-            for (let s = 0; s < 14; s++) {
-              const ang = (s / 14) * Math.PI * 2;
-              const spd = 4.5 + this.rand() * 5.0;
-              this.spawnParticle(
-                ev.x,
-                ev.y + 0.95,
-                ev.z,
-                Math.cos(ang) * spd,
-                2.0 + this.rand() * 3.5,
-                Math.sin(ang) * spd,
-                0.28 + this.rand() * 0.16,
-                0.78,
-                0.45,
-                0.96,
-                1.0,
-                -8.0,
-                1.8
-              );
-            }
+            this.emitShieldBlockRing(ev.x, ev.y, ev.z);
             break;
           }
 
           case 'itemHit': {
-            this.spawnShockwave(ev.x, ev.y + 0.6, ev.z, 3.2, 1.0, 0.28, 0.48, 0.3);
-            for (let s = 0; s < 14; s++) {
-              const ang = this.rand() * Math.PI * 2;
-              const spd = 4.5 + this.rand() * 7.5;
-              this.spawnParticle(
-                ev.x,
-                ev.y + 0.8,
-                ev.z,
-                Math.cos(ang) * spd,
-                3.2 + this.rand() * 4.5,
-                Math.sin(ang) * spd,
-                0.3 + this.rand() * 0.2,
-                0.92,
-                1.0,
-                s % 2 === 0 ? 0.28 : 0.85,
-                s % 2 === 0 ? 0.52 : 0.25,
-                -13.0,
-                1.6
-              );
-            }
+            this.emitItemHitBurst(ev.x, ev.y, ev.z, ev.kind);
             break;
           }
 
@@ -1792,6 +2568,270 @@ export class VfxAndEntityPool {
     this.shockwaveMesh.count = activeShockCount;
     this.shockwaveMesh.instanceMatrix.needsUpdate = true;
     if (this.shockwaveMesh.instanceColor) this.shockwaveMesh.instanceColor.needsUpdate = true;
+
+    // 8. Hot additive FX (sparks / stars / flashes) + attached turbo flame plumes
+    let hotCount = this.integrateHot(safeDt);
+    hotCount = this.writeFlamePlumes(state, alpha, timeSec, hotCount);
+    this.hotMesh.count = hotCount;
+    if (hotCount > 0) {
+      this.hotPosAttr.needsUpdate = true;
+      this.hotDirAttr.needsUpdate = true;
+      this.hotTintAttr.needsUpdate = true;
+      this.hotParamsAttr.needsUpdate = true;
+    }
+
+    // 9. Chunky voxel dust / debris
+    this.integrateDust(safeDt);
+  }
+
+  /** Writes one hot instance into the GPU attribute arrays. */
+  private writeHotInstance(
+    n: number,
+    cx: number,
+    cy: number,
+    cz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    width: number,
+    r: number,
+    g: number,
+    b: number,
+    heat: number,
+    inten: number,
+    shape: number,
+    rot: number
+  ): void {
+    const p3 = n * 3;
+    const p4 = n * 4;
+    this.hotPos[p3] = cx;
+    this.hotPos[p3 + 1] = cy;
+    this.hotPos[p3 + 2] = cz;
+    this.hotDir[p4] = dx;
+    this.hotDir[p4 + 1] = dy;
+    this.hotDir[p4 + 2] = dz;
+    this.hotDir[p4 + 3] = width;
+    this.hotTint[p3] = r;
+    this.hotTint[p3 + 1] = g;
+    this.hotTint[p3 + 2] = b;
+    this.hotParams[p4] = heat;
+    this.hotParams[p4 + 1] = inten;
+    this.hotParams[p4 + 2] = shape;
+    this.hotParams[p4 + 3] = rot;
+  }
+
+  /** Integrates pooled hot particles and packs live ones into instances [0, n). */
+  private integrateHot(dt: number): number {
+    const d = this.hot;
+    let n = 0;
+    for (let i = 0; i < MAX_HOT_PARTICLES; i++) {
+      const o = i * H_STRIDE;
+      const life = d[o + H_LIFE];
+      if (life <= 0) continue;
+      const age = d[o + H_AGE] + dt;
+      if (age >= life) {
+        d[o + H_LIFE] = 0;
+        continue;
+      }
+      d[o + H_AGE] = age;
+
+      const drag = d[o + H_DRAG];
+      if (drag > 0) {
+        const damp = Math.exp(-drag * dt);
+        d[o + H_VX] *= damp;
+        d[o + H_VY] *= damp;
+        d[o + H_VZ] *= damp;
+      }
+      d[o + H_VY] += d[o + H_GRAV] * dt;
+      const vx = d[o + H_VX];
+      const vy = d[o + H_VY];
+      const vz = d[o + H_VZ];
+      const x = d[o + H_X] + vx * dt;
+      const y = d[o + H_Y] + vy * dt;
+      const z = d[o + H_Z] + vz * dt;
+      d[o + H_X] = x;
+      d[o + H_Y] = y;
+      d[o + H_Z] = z;
+
+      const t = age / life;
+      const shape = d[o + H_SHAPE];
+      const width = d[o + H_SIZE] * (1 + (d[o + H_GROW] - 1) * t);
+      // White-hot core cools quickly to the tint colour, then the whole thing fades
+      const heat = d[o + H_HEAT] * Math.max(0, 1 - t * 1.5);
+      let inten: number;
+      if (shape === HOT_FLASH) {
+        inten = (1 - t) * (1 - t);
+      } else if (shape === HOT_STAR) {
+        inten = (1 - t * t) * (0.72 + 0.28 * Math.sin(age * 42 + d[o + H_SEED] * 3));
+      } else {
+        inten = 1 - t * t;
+      }
+
+      if (shape === HOT_STREAK) {
+        const rvx = vx - d[o + H_RVX];
+        const rvz = vz - d[o + H_RVZ];
+        const spd = Math.sqrt(rvx * rvx + vy * vy + rvz * rvz);
+        const halfLen = 0.5 * Math.min(2.4, Math.max(width * 1.6, spd * d[o + H_STREAK]));
+        const inv = spd > 1e-4 ? halfLen / spd : 0;
+        const dx = rvx * inv;
+        const dy = vy * inv;
+        const dz = rvz * inv;
+        // Head sits at the particle position; the streak trails behind it
+        this.writeHotInstance(n, x - dx, y - dy, z - dz, dx, dy, dz, width, d[o + H_R], d[o + H_G], d[o + H_B], heat, inten, shape, 0);
+      } else {
+        const rot = d[o + H_SEED] + d[o + H_SPIN] * age;
+        this.writeHotInstance(n, x, y, z, 0, 0, 0, width, d[o + H_R], d[o + H_G], d[o + H_B], heat, inten, shape, rot);
+      }
+      n++;
+    }
+    return n;
+  }
+
+  /**
+   * Attached twin-pipe turbo flame plumes: stacked additive layers (outer red-tipped
+   * plume, orange mid, white-yellow core + nozzle glow) whose flickering length scales
+   * with boost tier, remaining boost and a punchy kick envelope on boost start / trick landing.
+   */
+  private writeFlamePlumes(state: SimState, alpha: number, timeSec: number, start: number): number {
+    let n = start;
+    for (let i = 0; i < state.karts.length && i < MAX_FX_KARTS; i++) {
+      const k = state.karts[i];
+      if (!k.alive || k.battleEliminated || k.respawnTimer > 0) continue;
+      const golden = k.goldenTimer > 0;
+      const kick = this.flameKick[i];
+      if (k.boostTimer <= 0 && !golden && kick < 0.05) continue;
+      if (n + 8 > MAX_HOT) break;
+
+      this.setKartFrame(k, alpha);
+      const tier = Math.max(1, Math.min(3, k.boostTier | 0));
+      const tierScale = golden ? 1.4 : tier === 3 ? 1.5 : tier === 2 ? 1.25 : 1.0;
+      const remain = golden ? 1 : Math.min(1, k.boostTimer / 0.9);
+      const trick = this.flameTrick[i];
+      const baseLen = 1.05 * tierScale * (0.3 + 0.7 * remain) + kick * 0.95;
+      const baseWidth = (0.17 + 0.03 * tier) * (1 + kick * 0.35);
+
+      // Tip colour: classic red; golden runs gold-tipped; trick landing burns whiter
+      let tipR = 1.0;
+      let tipG = golden ? 0.66 : 0.14;
+      let tipB = golden ? 0.08 : 0.05;
+      tipG += trick * (0.55 - tipG) * 0.8;
+      tipB += trick * 0.12;
+
+      for (let side = -1; side <= 1; side += 2) {
+        const seed = i * 1.37 + (side > 0 ? 0.71 : 0);
+        // Layered pseudo-noise flicker (stable at any frame rate: a pure function of time)
+        const f1 = Math.sin(timeSec * 47 + seed * 5.1);
+        const f2 = Math.sin(timeSec * 29.3 + seed * 2.7);
+        const f3 = Math.sin(timeSec * 71.9 + seed * 8.3);
+        const flicker = 0.8 + 0.12 * f1 + 0.06 * f2 + 0.05 * f3;
+        const len = baseLen * flicker;
+        const wob = 0.05 * f2;
+
+        const ex = this.fkX + this.fkRightX * EXHAUST_X * side + this.fkFwdX * EXHAUST_Z;
+        const ey = this.fkY + EXHAUST_Y;
+        const ez = this.fkZ + this.fkRightZ * EXHAUST_X * side + this.fkFwdZ * EXHAUST_Z;
+        // Plume axis: backwards, a touch upward, with a slight sideways wobble
+        const axX = -this.fkFwdX + this.fkRightX * wob;
+        const axY = 0.03; // near-horizontal so the plume reads from the high chase angle
+        const axZ = -this.fkFwdZ + this.fkRightZ * wob;
+        const axInv = 1 / Math.sqrt(axX * axX + axY * axY + axZ * axZ);
+        const ux = axX * axInv;
+        const uy = axY * axInv;
+        const uz = axZ * axInv;
+
+        // Outer plume (longest, red tips)
+        let h = len * 0.5;
+        this.writeHotInstance(n++, ex + ux * h, ey + uy * h, ez + uz * h, ux * h, uy * h, uz * h, baseWidth, tipR, tipG, tipB, 0.35, 0.85, HOT_FLAME, 0);
+        // Mid plume (orange)
+        h = len * 0.36;
+        this.writeHotInstance(n++, ex + ux * h, ey + uy * h, ez + uz * h, ux * h, uy * h, uz * h, baseWidth * 0.7, 1.0, 0.42 + trick * 0.3, 0.08, 0.7, 0.9, HOT_FLAME, 0);
+        // White-yellow core
+        h = len * 0.22;
+        this.writeHotInstance(n++, ex + ux * h, ey + uy * h, ez + uz * h, ux * h, uy * h, uz * h, baseWidth * 0.42, 1.0, 0.92, 0.5, 1.0, 1.0, HOT_FLAME, 0);
+        // Nozzle glow disc (reads well even when viewed straight down the pipe)
+        this.writeHotInstance(
+          n++,
+          ex,
+          ey,
+          ez,
+          0,
+          0,
+          0,
+          baseWidth * (1.05 + 0.2 * f3) * (1 + kick * 0.4),
+          1.0,
+          0.6 + trick * 0.3,
+          0.14 + trick * 0.3,
+          0.9,
+          0.85,
+          HOT_FLASH,
+          timeSec * 9 + seed
+        );
+      }
+    }
+    return n;
+  }
+
+  /** Integrates chunky voxel dust / debris and writes the InstancedMesh. */
+  private integrateDust(dt: number): void {
+    const d = this.dust;
+    const stepRot = Math.PI / 8;
+    let n = 0;
+    this.dummy.rotation.order = 'YXZ';
+    for (let i = 0; i < MAX_DUST; i++) {
+      const o = i * D_STRIDE;
+      const life = d[o + D_LIFE];
+      if (life <= 0) continue;
+      const age = d[o + D_AGE] + dt;
+      if (age >= life) {
+        d[o + D_LIFE] = 0;
+        continue;
+      }
+      d[o + D_AGE] = age;
+
+      const drag = d[o + D_DRAG];
+      if (drag > 0) {
+        const damp = Math.exp(-drag * dt);
+        d[o + D_VX] *= damp;
+        d[o + D_VY] *= damp;
+        d[o + D_VZ] *= damp;
+      }
+      d[o + D_VY] += d[o + D_GRAV] * dt;
+      d[o + D_X] += d[o + D_VX] * dt;
+      d[o + D_Y] += d[o + D_VY] * dt;
+      d[o + D_Z] += d[o + D_VZ] * dt;
+      if (d[o + D_Y] < d[o + D_FLOOR]) {
+        // Chunky little bounce, then skid along the ground
+        d[o + D_Y] = d[o + D_FLOOR];
+        d[o + D_VY] = Math.abs(d[o + D_VY]) * 0.28;
+        d[o + D_VX] *= 0.6;
+        d[o + D_VZ] *= 0.6;
+      }
+
+      const t = age / life;
+      // Quick pop-in, then shrink in 4 hard pixel steps (no soft blob fade)
+      const pop = t < 0.12 ? 0.6 + (0.4 * t) / 0.12 : 1;
+      const stepped = Math.ceil((1 - t) * 4) / 4;
+      const sc = d[o + D_SIZE] * pop * stepped;
+      // Snappy quantized tumble (22.5 degree increments)
+      const yaw = Math.round((d[o + D_ROT] + d[o + D_TUMBLE] * age) / stepRot) * stepRot;
+      const pitch = Math.round((d[o + D_TUMBLE] * age * 0.6) / stepRot) * stepRot;
+
+      this.dummy.position.set(d[o + D_X], d[o + D_Y] + sc * 0.5, d[o + D_Z]);
+      this.dummy.rotation.set(pitch, yaw, 0);
+      this.dummy.scale.set(sc, sc, sc);
+      this.dummy.updateMatrix();
+      this.dustMesh.setMatrixAt(n, this.dummy.matrix);
+      // Tints are authored in display space; convert so the sRGB output matches exactly
+      this.tmpCol.setRGB(d[o + D_R], d[o + D_G], d[o + D_B], THREE.SRGBColorSpace);
+      this.dustMesh.setColorAt(n, this.tmpCol);
+      n++;
+    }
+    this.dummy.rotation.order = 'XYZ';
+    this.dustMesh.count = n;
+    if (n > 0) {
+      this.dustMesh.instanceMatrix.needsUpdate = true;
+      if (this.dustMesh.instanceColor) this.dustMesh.instanceColor.needsUpdate = true;
+    }
   }
 
   private syncBoss(state: SimState, safeDt: number, timeSec: number): void {
@@ -2304,6 +3344,10 @@ export class VfxAndEntityPool {
     this.particleMat.dispose();
     this.shockwaveGeo.dispose();
     this.shockwaveMat.dispose();
+    this.hotGeo.dispose();
+    this.hotMat.dispose();
+    this.dustGeo.dispose();
+    this.dustMat.dispose();
     this.itemBoxTex.dispose();
     this.itemBoxGeo.dispose();
     this.itemBoxMat.dispose();

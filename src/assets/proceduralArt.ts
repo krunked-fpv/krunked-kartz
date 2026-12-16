@@ -76,727 +76,9 @@ function hash2d(x: number, y: number, seed = 1337): number {
   return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
 }
 
-// ============================================================================
-// 1. 64x64 SOFTWARE Z-BUFFERED PIXEL-ART KART RASTERIZER (25 ANGLES x 2 FRAMES)
-// ============================================================================
+// 1. Kart spritesheets live in ./kartArt.ts (multi-archetype chassis rasterizer).
+export { generateKartSpritesheet } from './kartArt.js';
 
-const CELL = SPRITESHEET_CONFIG.cellSize; // 64
-const CELL_PIXELS = CELL * CELL;
-
-// Reusable scratch buffers (zero GC churn when generating spritesheets!)
-const zBuf = new Float32Array(CELL_PIXELS);
-const colBuf = new Uint8ClampedArray(CELL_PIXELS * 4);
-const matBuf = new Uint8Array(CELL_PIXELS);
-
-const MAT_EMPTY = 0;
-const MAT_TIRE = 1;
-const MAT_HUB = 2;
-const MAT_CHASSIS = 3;
-const MAT_STRIPE = 4;
-const MAT_CHROME = 5;
-const MAT_SEAT = 6;
-const MAT_DRIVER = 7;
-const MAT_HELMET = 8;
-const MAT_VISOR = 9;
-const MAT_GLOVE = 10;
-const MAT_EXHAUST_HOLE = 11;
-
-interface KartStyleParams {
-  bodyWidth: number;
-  noseLength: number;
-  rearTireRadius: number;
-  rearTireWidth: number;
-  frontTireRadius: number;
-  spoilerHeight: number;
-  spoilerWidth: number;
-  accessory: number;
-}
-
-function styleForCharacter(char: CharacterDef): KartStyleParams {
-  const acc = char.slotIndex % 6;
-  switch (char.archetype) {
-    case 'Speedster':
-      return {
-        bodyWidth: 0.56,
-        noseLength: 1.05,
-        rearTireRadius: 0.34,
-        rearTireWidth: 0.25,
-        frontTireRadius: 0.27,
-        spoilerHeight: 0.56,
-        spoilerWidth: 0.66,
-        accessory: acc,
-      };
-    case 'Heavyweight':
-      return {
-        bodyWidth: 0.72,
-        noseLength: 0.88,
-        rearTireRadius: 0.40,
-        rearTireWidth: 0.31,
-        frontTireRadius: 0.32,
-        spoilerHeight: 0.52,
-        spoilerWidth: 0.78,
-        accessory: acc,
-      };
-    case 'Drifter':
-      return {
-        bodyWidth: 0.64,
-        noseLength: 0.96,
-        rearTireRadius: 0.36,
-        rearTireWidth: 0.28,
-        frontTireRadius: 0.28,
-        spoilerHeight: 0.64,
-        spoilerWidth: 0.74,
-        accessory: acc,
-      };
-    case 'Accel Ace':
-      return {
-        bodyWidth: 0.58,
-        noseLength: 0.86,
-        rearTireRadius: 0.35,
-        rearTireWidth: 0.26,
-        frontTireRadius: 0.27,
-        spoilerHeight: 0.48,
-        spoilerWidth: 0.62,
-        accessory: acc,
-      };
-    default:
-      // All-Rounder
-      return {
-        bodyWidth: 0.62,
-        noseLength: 0.94,
-        rearTireRadius: 0.36,
-        rearTireWidth: 0.27,
-        frontTireRadius: 0.28,
-        spoilerHeight: 0.58,
-        spoilerWidth: 0.70,
-        accessory: acc,
-      };
-  }
-}
-
-interface ViewBasis {
-  cosT: number;
-  sinT: number;
-  cosE: number;
-  sinE: number;
-  scale: number;
-  cx: number;
-  cy: number;
-}
-
-function projectPoint(
-  lx: number,
-  ly: number,
-  lz: number,
-  b: ViewBasis
-): { px: number; py: number; depth: number } {
-  // Exact match to kartSprites.ts theta = atan2(dot(toCam, right), dot(toCam, -fwd))
-  // At theta=0 (behind): +lx -> right, +lz -> away (+depth)
-  // At theta=+PI/2 (camera on kart's right): +lz -> right, +lx -> closer (-depth)
-  const vx = lx * b.cosT + lz * b.sinT;
-  const vz = -lx * b.sinT + lz * b.cosT;
-  const vy = ly * b.cosE + vz * b.sinE;
-  const depth = vz * b.cosE - ly * b.sinE;
-  return {
-    px: b.cx + vx * b.scale,
-    py: b.cy - vy * b.scale,
-    depth,
-  };
-}
-
-function celShadeColor(base: Rgb, nx: number, ny: number, nz: number, glossy = false): Rgb {
-  // Light coming from upper-left-front in screen space
-  const ndl = nx * -0.42 + ny * 0.82 - nz * 0.38;
-  if (glossy && ndl > 0.72) {
-    return mixRgb(base, { r: 255, g: 255, b: 255 }, 0.78);
-  }
-  if (ndl > 0.34) {
-    return scaleRgb(base, 1.18, 22);
-  }
-  if (ndl > -0.18) {
-    return base;
-  }
-  return scaleRgb(base, 0.62, -6);
-}
-
-function plotPixel(
-  ix: number,
-  iy: number,
-  depth: number,
-  rgb: Rgb,
-  matId: number
-): void {
-  if (ix < 1 || ix >= CELL - 1 || iy < 1 || iy >= CELL - 1) return;
-  const idx = iy * CELL + ix;
-  if (depth < zBuf[idx]) {
-    zBuf[idx] = depth;
-    matBuf[idx] = matId;
-    const o = idx * 4;
-    colBuf[o] = rgb.r;
-    colBuf[o + 1] = rgb.g;
-    colBuf[o + 2] = rgb.b;
-    colBuf[o + 3] = 255;
-  }
-}
-
-/**
- * Rasterizes a 3D ellipsoid in kart-local space into the 64x64 Z-buffer.
- */
-function drawEllipsoid(
-  cx: number,
-  cy: number,
-  cz: number,
-  rx: number,
-  ry: number,
-  rz: number,
-  color: Rgb,
-  matId: number,
-  b: ViewBasis,
-  glossy = false,
-  stripeColor?: Rgb,
-  stripeHalfW = 0
-): void {
-  const center = projectPoint(cx, cy, cz, b);
-  const maxR = Math.max(rx, ry, rz) * b.scale + 1.5;
-  const minX = Math.max(1, Math.floor(center.px - maxR));
-  const maxX = Math.min(CELL - 2, Math.ceil(center.px + maxR));
-  const minY = Math.max(1, Math.floor(center.py - maxR));
-  const maxY = Math.min(CELL - 2, Math.ceil(center.py + maxR));
-
-  // Approximate projected 2D ellipse radii along screen X and Y
-  const radX = Math.hypot(rx * b.cosT, rz * b.sinT) * b.scale;
-  const radZ = Math.hypot(rx * b.sinT, rz * b.cosT);
-  const radY = Math.hypot(ry * b.cosE, radZ * b.sinE) * b.scale;
-  const invRadX = radX > 0.25 ? 1 / radX : 4;
-  const invRadY = radY > 0.25 ? 1 / radY : 4;
-  const depthScale = Math.max(radZ, ry * 0.5);
-
-  for (let py = minY; py <= maxY; py++) {
-    const dy = (center.py - py) * invRadY; // +1 at top
-    const dy2 = dy * dy;
-    if (dy2 > 1) continue;
-    for (let px = minX; px <= maxX; px++) {
-      const dx = (px - center.px) * invRadX;
-      const d2 = dx * dx + dy2;
-      if (d2 > 1) continue;
-      const dz = Math.sqrt(1 - d2); // front hemisphere facing camera
-      const depth = center.depth - dz * depthScale;
-
-      let chosenColor = color;
-      if (stripeColor && stripeHalfW > 0) {
-        // Approximate kart-local X offset on surface for centered racing stripe
-        const localOffX = dx * radX / b.scale * b.cosT + dz * radZ * b.sinT;
-        if (Math.abs(localOffX) < stripeHalfW) {
-          chosenColor = stripeColor;
-        }
-      }
-
-      const shaded = celShadeColor(chosenColor, dx, dy, -dz, glossy);
-      plotPixel(px, py, depth, shaded, matId);
-    }
-  }
-}
-
-/**
- * Rasterizes a 3D box in kart-local space by sampling its 6 visible faces cleanly
- * at sub-pixel resolution for crisp, zero-hole retro 3D geometry.
- */
-function drawBox(
-  cx: number,
-  cy: number,
-  cz: number,
-  hx: number,
-  hy: number,
-  hz: number,
-  color: Rgb,
-  matId: number,
-  b: ViewBasis,
-  opts: {
-    glossy?: boolean;
-    topColor?: Rgb;
-    frontColor?: Rgb;
-    stripeColor?: Rgb;
-    stripeHalfW?: number;
-  } = {}
-): void {
-  const step = 0.72 / b.scale;
-  const nxSteps = Math.max(2, Math.ceil((hx * 2) / step));
-  const nySteps = Math.max(2, Math.ceil((hy * 2) / step));
-  const nzSteps = Math.max(2, Math.ceil((hz * 2) / step));
-
-  const shadeFace = (fnx: number, fny: number, fnz: number, faceBase: Rgb): Rgb => {
-    // Rotate normal into screen space
-    const vnx = fnx * b.cosT + fnz * b.sinT;
-    const vnz = -fnx * b.sinT + fnz * b.cosT;
-    const vny = fny * b.cosE + vnz * b.sinE;
-    const vdepthN = vnz * b.cosE - fny * b.sinE;
-    return celShadeColor(faceBase, vnx, vny, vdepthN, Boolean(opts.glossy));
-  };
-
-  // Top & Bottom (+Y / -Y)
-  for (const sy of [1, -1]) {
-    const ly = cy + sy * hy;
-    const base = sy > 0 && opts.topColor ? opts.topColor : color;
-    const shadedBase = shadeFace(0, sy, 0, base);
-    const shadedStripe = opts.stripeColor ? shadeFace(0, sy, 0, opts.stripeColor) : shadedBase;
-    for (let ix = 0; ix <= nxSteps; ix++) {
-      const lx = cx - hx + (2 * hx * ix) / nxSteps;
-      const isStripe = Boolean(opts.stripeColor && opts.stripeHalfW && Math.abs(lx) <= opts.stripeHalfW);
-      const col = isStripe ? shadedStripe : shadedBase;
-      for (let iz = 0; iz <= nzSteps; iz++) {
-        const lz = cz - hz + (2 * hz * iz) / nzSteps;
-        const p = projectPoint(lx, ly, lz, b);
-        plotPixel(Math.round(p.px), Math.round(p.py), p.depth, col, isStripe ? MAT_STRIPE : matId);
-      }
-    }
-  }
-
-  // Front & Back (+Z / -Z)
-  for (const sz of [1, -1]) {
-    const lz = cz + sz * hz;
-    const base = sz > 0 && opts.frontColor ? opts.frontColor : color;
-    const shadedBase = shadeFace(0, 0, sz, base);
-    const shadedStripe = opts.stripeColor ? shadeFace(0, 0, sz, opts.stripeColor) : shadedBase;
-    for (let ix = 0; ix <= nxSteps; ix++) {
-      const lx = cx - hx + (2 * hx * ix) / nxSteps;
-      const isStripe = Boolean(opts.stripeColor && opts.stripeHalfW && Math.abs(lx) <= opts.stripeHalfW);
-      const col = isStripe ? shadedStripe : shadedBase;
-      for (let iy = 0; iy <= nySteps; iy++) {
-        const ly = cy - hy + (2 * hy * iy) / nySteps;
-        const p = projectPoint(lx, ly, lz, b);
-        plotPixel(Math.round(p.px), Math.round(p.py), p.depth, col, isStripe ? MAT_STRIPE : matId);
-      }
-    }
-  }
-
-  // Left & Right (+X / -X)
-  for (const sx of [1, -1]) {
-    const lx = cx + sx * hx;
-    const shaded = shadeFace(sx, 0, 0, color);
-    for (let iy = 0; iy <= nySteps; iy++) {
-      const ly = cy - hy + (2 * hy * iy) / nySteps;
-      for (let iz = 0; iz <= nzSteps; iz++) {
-        const lz = cz - hz + (2 * hz * iz) / nzSteps;
-        const p = projectPoint(lx, ly, lz, b);
-        plotPixel(Math.round(p.px), Math.round(p.py), p.depth, shaded, matId);
-      }
-    }
-  }
-}
-
-/**
- * Rasterizes a chunky rubber tire cylinder aligned along the X axis (axle axis)
- * with animated tread grooves and recessed metallic hubcap!
- */
-function drawWheel(
-  cx: number,
-  cy: number,
-  cz: number,
-  radius: number,
-  halfWidth: number,
-  wheelRgb: Rgb,
-  hubRgb: Rgb,
-  frame: 0 | 1,
-  b: ViewBasis
-): void {
-  const treadDark = scaleRgb(wheelRgb, 0.58);
-  const treadLight = scaleRgb(wheelRgb, 1.32, 14);
-  const hubBright = scaleRgb(hubRgb, 1.22, 24);
-  const hubDark = scaleRgb(hubRgb, 0.65);
-
-  const angleSteps = 22;
-  const widthSteps = Math.max(4, Math.ceil((halfWidth * 2 * b.scale) / 0.72));
-
-  // Tread cylinder surface
-  for (let ai = 0; ai < angleSteps; ai++) {
-    const ang = (ai / angleSteps) * Math.PI * 2;
-    const ca = Math.cos(ang);
-    const sa = Math.sin(ang);
-    const ly = cy + sa * radius;
-    const lz = cz + ca * radius;
-    const treadBand = ((ai + frame) & 1) === 0;
-    const baseCol = treadBand ? wheelRgb : treadDark;
-
-    // Normal is (0, sa, ca)
-    const vnx = ca * b.sinT;
-    const vnz = ca * b.cosT;
-    const vny = sa * b.cosE + vnz * b.sinE;
-    const vdn = vnz * b.cosE - sa * b.sinE;
-    const shaded = celShadeColor(baseCol, vnx, vny, vdn, false);
-    const edgeRim = celShadeColor(treadLight, vnx, vny, vdn, false);
-
-    for (let wi = 0; wi <= widthSteps; wi++) {
-      const lx = cx - halfWidth + (2 * halfWidth * wi) / widthSteps;
-      const p = projectPoint(lx, ly, lz, b);
-      const col = (wi === 0 || wi === widthSteps) && sa > 0.2 ? edgeRim : shaded;
-      plotPixel(Math.round(p.px), Math.round(p.py), p.depth, col, MAT_TIRE);
-    }
-  }
-
-  // Left & Right wheel sidewalls + hubcap disc
-  const radialSteps = Math.max(4, Math.ceil((radius * b.scale) / 0.7));
-  for (const side of [-1, 1]) {
-    const lx = cx + side * halfWidth;
-    const isOuter = (cx > 0 && side > 0) || (cx < 0 && side < 0);
-    for (let ri = 0; ri <= radialSteps; ri++) {
-      const rFrac = ri / radialSteps;
-      const r = rFrac * radius;
-      const ringSteps = Math.max(8, Math.ceil(r * b.scale * 7));
-      for (let ai = 0; ai < ringSteps; ai++) {
-        const ang = (ai / ringSteps) * Math.PI * 2;
-        const ly = cy + Math.sin(ang) * r;
-        const lz = cz + Math.cos(ang) * r;
-        const p = projectPoint(lx, ly, lz, b);
-        let col = wheelRgb;
-        let mat = MAT_TIRE;
-        if (isOuter && rFrac <= 0.56) {
-          mat = MAT_HUB;
-          const spoke = ((Math.floor((ang / Math.PI) * 3) + frame) & 1) === 0;
-          col = rFrac < 0.22 ? hubDark : spoke ? hubBright : hubRgb;
-        } else if (rFrac > 0.56 && rFrac < 0.72) {
-          col = treadDark;
-        }
-        plotPixel(Math.round(p.px), Math.round(p.py), p.depth, col, mat);
-      }
-    }
-  }
-}
-
-/**
- * Rasterizes a chrome exhaust pipe pointing rearward (-Z) with a dark hollow tip.
- */
-function drawExhaustPipe(
-  cx: number,
-  cy: number,
-  czStart: number,
-  czEnd: number,
-  radius: number,
-  chromeRgb: Rgb,
-  b: ViewBasis
-): void {
-  const lenSteps = 9;
-  const ringSteps = 12;
-  for (let i = 0; i <= lenSteps; i++) {
-    const t = i / lenSteps;
-    const lz = czStart + (czEnd - czStart) * t;
-    const ly = cy + t * 0.14; // slight sporty upward angle
-    const r = radius * (1 + t * 0.18);
-    for (let ai = 0; ai < ringSteps; ai++) {
-      const ang = (ai / ringSteps) * Math.PI * 2;
-      const nx = Math.cos(ang);
-      const ny = Math.sin(ang);
-      const p = projectPoint(cx + nx * r, ly + ny * r, lz, b);
-      const vnx = nx * b.cosT;
-      const vny = ny * b.cosE;
-      const col = celShadeColor(chromeRgb, vnx, vny, -0.5, true);
-      plotPixel(Math.round(p.px), Math.round(p.py), p.depth, col, MAT_CHROME);
-    }
-  }
-  // Dark hollow exhaust bore at rear tip
-  const tipY = cy + 0.14;
-  const boreRgb: Rgb = { r: 22, g: 18, b: 28 };
-  for (let ri = 0; ri <= 2; ri++) {
-    const r = (ri / 2) * radius * 0.72;
-    for (let ai = 0; ai < 8; ai++) {
-      const ang = (ai / 8) * Math.PI * 2;
-      const p = projectPoint(cx + Math.cos(ang) * r, tipY + Math.sin(ang) * r, czEnd - 0.02, b);
-      plotPixel(Math.round(p.px), Math.round(p.py), p.depth - 0.02, boreRgb, MAT_EXHAUST_HOLE);
-    }
-  }
-}
-
-/**
- * Draws a connecting cylinder/limb between two 3D kart-local points.
- */
-function drawCapsule(
-  ax: number,
-  ay: number,
-  az: number,
-  bx: number,
-  by: number,
-  bz: number,
-  radius: number,
-  color: Rgb,
-  matId: number,
-  b: ViewBasis,
-  glossy = false
-): void {
-  const steps = 8;
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    drawEllipsoid(
-      ax + (bx - ax) * t,
-      ay + (by - ay) * t,
-      az + (bz - az) * t,
-      radius,
-      radius,
-      radius,
-      color,
-      matId,
-      b,
-      glossy
-    );
-  }
-}
-
-/**
- * Applies a crisp 1-pixel dark arcade silhouette outline and subtle interior crease lines.
- */
-function applyPixelOutline(outRgba: Uint8ClampedArray): void {
-  const outlineR = 14;
-  const outlineG = 14;
-  const outlineB = 24;
-
-  for (let y = 1; y < CELL - 1; y++) {
-    for (let x = 1; x < CELL - 1; x++) {
-      const idx = y * CELL + x;
-      const o = idx * 4;
-      if (matBuf[idx] === MAT_EMPTY) {
-        // Exterior silhouette outline if 4-connected neighbor is solid
-        if (
-          matBuf[idx - 1] !== MAT_EMPTY ||
-          matBuf[idx + 1] !== MAT_EMPTY ||
-          matBuf[idx - CELL] !== MAT_EMPTY ||
-          matBuf[idx + CELL] !== MAT_EMPTY
-        ) {
-          outRgba[o] = outlineR;
-          outRgba[o + 1] = outlineG;
-          outRgba[o + 2] = outlineB;
-          outRgba[o + 3] = 255;
-        } else {
-          outRgba[o] = 0;
-          outRgba[o + 1] = 0;
-          outRgba[o + 2] = 0;
-          outRgba[o + 3] = 0;
-        }
-      } else {
-        let r = colBuf[o];
-        let g = colBuf[o + 1];
-        let b = colBuf[o + 2];
-
-        // Crisp subtle dark crease between helmet/visor/tires and body for 16-bit clarity
-        const m = matBuf[idx];
-        const mDown = matBuf[idx + CELL];
-        if (
-          mDown !== MAT_EMPTY &&
-          mDown !== m &&
-          zBuf[idx] < zBuf[idx + CELL] - 0.14 &&
-          m !== MAT_STRIPE
-        ) {
-          r = Math.round(r * 0.58);
-          g = Math.round(g * 0.58);
-          b = Math.round(b * 0.62);
-        }
-
-        outRgba[o] = r;
-        outRgba[o + 1] = g;
-        outRgba[o + 2] = b;
-        outRgba[o + 3] = 255;
-      }
-    }
-  }
-}
-
-function renderKartCell(
-  char: CharacterDef,
-  angleIndex: number,
-  frame: 0 | 1,
-  outRgba: Uint8ClampedArray
-): void {
-  zBuf.fill(1e9);
-  colBuf.fill(0);
-  matBuf.fill(MAT_EMPTY);
-  outRgba.fill(0);
-
-  const pal = char.palette;
-  const primary = parseHexColor(pal.primary);
-  const secondary = parseHexColor(pal.secondary);
-  const trim = parseHexColor(pal.trim);
-  const helmet = parseHexColor(pal.helmet);
-  const visor = parseHexColor(pal.visor);
-  const skin = parseHexColor(pal.skin);
-  const wheel = parseHexColor(pal.wheel);
-  const seat = parseHexColor(pal.seat);
-  const chrome: Rgb = { r: 215, g: 224, b: 238 };
-  const axleMetal: Rgb = { r: 92, g: 100, b: 118 };
-
-  const style = styleForCharacter(char);
-  // Center index 12 = 0 rad (directly behind); wraps [-PI, +PI] across 0..24
-  const theta = ((angleIndex - SPRITESHEET_CONFIG.centerAngleIndex) / 12) * Math.PI;
-  const elev = 0.27; // Slight arcade top-down tilt (~15.5 deg)
-
-  const basis: ViewBasis = {
-    cosT: Math.cos(theta),
-    sinT: Math.sin(theta),
-    cosE: Math.cos(elev),
-    sinE: Math.sin(elev),
-    scale: 21.5,
-    cx: 32,
-    cy: 52.5 + (frame === 1 ? -0.35 : 0),
-  };
-
-  // Subtle vertical vibration on chassis/driver only (tires stay planted!)
-  const vibY = frame === 1 ? 0.025 : 0;
-
-  // --- 1. Axles & Floorpan ---
-  const wheelTrackRear = style.bodyWidth + 0.16;
-  const wheelTrackFront = style.bodyWidth + 0.08;
-  drawCapsule(-wheelTrackRear, style.rearTireRadius, -0.56, wheelTrackRear, style.rearTireRadius, -0.56, 0.09, axleMetal, MAT_CHROME, basis);
-  drawCapsule(-wheelTrackFront, style.frontTireRadius, 0.56, wheelTrackFront, style.frontTireRadius, 0.56, 0.08, axleMetal, MAT_CHROME, basis);
-
-  // --- 2. Four Chunky Tires with Hubcaps ---
-  drawWheel(-wheelTrackRear, style.rearTireRadius, -0.56, style.rearTireRadius, style.rearTireWidth * 0.5, wheel, trim, frame, basis);
-  drawWheel(wheelTrackRear, style.rearTireRadius, -0.56, style.rearTireRadius, style.rearTireWidth * 0.5, wheel, trim, frame, basis);
-  drawWheel(-wheelTrackFront, style.frontTireRadius, 0.56, style.frontTireRadius, 0.11, wheel, chrome, frame, basis);
-  drawWheel(wheelTrackFront, style.frontTireRadius, 0.56, style.frontTireRadius, 0.11, wheel, chrome, frame, basis);
-
-  // --- 3. Sculpted Racing Chassis, Side-Pods & Nose Cone ---
-  const chassisY = 0.34 + vibY;
-  // Main lower floor chassis
-  drawBox(0, chassisY, -0.02, style.bodyWidth * 0.72, 0.16, 0.72, primary, MAT_CHASSIS, basis, {
-    glossy: true,
-    topColor: scaleRgb(primary, 1.08, 10),
-    stripeColor: trim,
-    stripeHalfW: 0.14,
-  });
-
-  // Left & Right aerodynamic side-pods
-  drawBox(-style.bodyWidth * 0.76, chassisY + 0.04, -0.04, 0.18, 0.15, 0.44, secondary, MAT_CHASSIS, basis, {
-    glossy: true,
-    topColor: trim,
-  });
-  drawBox(style.bodyWidth * 0.76, chassisY + 0.04, -0.04, 0.18, 0.15, 0.44, secondary, MAT_CHASSIS, basis, {
-    glossy: true,
-    topColor: trim,
-  });
-
-  // Tapered front nose fairing + front bumper
-  drawBox(0, chassisY + 0.06, 0.68, style.bodyWidth * 0.48, 0.14, style.noseLength * 0.34, primary, MAT_CHASSIS, basis, {
-    glossy: true,
-    frontColor: trim,
-    stripeColor: trim,
-    stripeHalfW: 0.14,
-  });
-  drawEllipsoid(0, chassisY + 0.02, 0.58 + style.noseLength * 0.38, style.bodyWidth * 0.46, 0.13, 0.24, primary, MAT_CHASSIS, basis, true, trim, 0.12);
-  // Front bumper bar
-  drawBox(0, chassisY - 0.06, 0.64 + style.noseLength * 0.38, style.bodyWidth * 0.64, 0.07, 0.10, trim, MAT_STRIPE, basis, { glossy: true });
-
-  // --- 4. Rear Engine Block, Twin Chrome Exhausts & Rear Spoiler ---
-  drawBox(0, chassisY + 0.14, -0.64, style.bodyWidth * 0.46, 0.19, 0.24, axleMetal, MAT_CHROME, basis, {
-    topColor: secondary,
-  });
-  // Twin chrome rear exhaust pipes
-  drawExhaustPipe(-0.24, chassisY + 0.18, -0.72, -1.06, 0.09, chrome, basis);
-  drawExhaustPipe(0.24, chassisY + 0.18, -0.72, -1.06, 0.09, chrome, basis);
-
-  // Rear Spoiler Struts + Wing
-  const wingY = chassisY + style.spoilerHeight;
-  drawBox(-style.spoilerWidth * 0.45, chassisY + style.spoilerHeight * 0.55, -0.74, 0.05, style.spoilerHeight * 0.45, 0.07, axleMetal, MAT_CHROME, basis);
-  drawBox(style.spoilerWidth * 0.45, chassisY + style.spoilerHeight * 0.55, -0.74, 0.05, style.spoilerHeight * 0.45, 0.07, axleMetal, MAT_CHROME, basis);
-  drawBox(0, wingY, -0.76, style.spoilerWidth, 0.06, 0.16, secondary, MAT_CHASSIS, basis, {
-    glossy: true,
-    topColor: trim,
-    stripeColor: primary,
-    stripeHalfW: 0.22,
-  });
-  // Wing endplates
-  drawBox(-style.spoilerWidth, wingY, -0.76, 0.04, 0.12, 0.18, primary, MAT_CHASSIS, basis);
-  drawBox(style.spoilerWidth, wingY, -0.76, 0.04, 0.12, 0.18, primary, MAT_CHASSIS, basis);
-
-  // --- 5. Bucket Seat & Steering Wheel ---
-  drawBox(0, chassisY + 0.30, -0.34, 0.34, 0.26, 0.12, seat, MAT_SEAT, basis);
-  // Steering column + wheel
-  drawCapsule(0, chassisY + 0.16, 0.48, 0, chassisY + 0.54, 0.24, 0.055, axleMetal, MAT_CHROME, basis);
-  drawEllipsoid(0, chassisY + 0.56, 0.24, 0.20, 0.18, 0.07, wheel, MAT_TIRE, basis);
-
-  // --- 6. Driver Torso, Shoulders, Arms & Racing Gloves ---
-  const torsoY = chassisY + 0.48;
-  drawEllipsoid(0, torsoY, -0.10, 0.32, 0.30, 0.24, secondary, MAT_DRIVER, basis, false, primary, 0.11);
-  // Shoulders
-  drawEllipsoid(-0.28, torsoY + 0.14, -0.06, 0.14, 0.14, 0.14, primary, MAT_DRIVER, basis);
-  drawEllipsoid(0.28, torsoY + 0.14, -0.06, 0.14, 0.14, 0.14, primary, MAT_DRIVER, basis);
-  // Arms gripping steering wheel
-  drawCapsule(-0.28, torsoY + 0.10, -0.04, -0.18, chassisY + 0.56, 0.22, 0.085, secondary, MAT_DRIVER, basis);
-  drawCapsule(0.28, torsoY + 0.10, -0.04, 0.18, chassisY + 0.56, 0.22, 0.085, secondary, MAT_DRIVER, basis);
-  // Racing gloves on wheel
-  drawEllipsoid(-0.18, chassisY + 0.56, 0.24, 0.10, 0.10, 0.10, trim, MAT_GLOVE, basis, true);
-  drawEllipsoid(0.18, chassisY + 0.56, 0.24, 0.10, 0.10, 0.10, trim, MAT_GLOVE, basis, true);
-
-  // --- 7. Expressive Oversized Arcade Helmet, Chin/Face & Glossy Visor ---
-  const headY = torsoY + 0.50;
-  // Main helmet dome with centered racing stripe
-  drawEllipsoid(0, headY, -0.04, 0.39, 0.37, 0.39, helmet, MAT_HELMET, basis, true, trim, 0.09);
-  // Subtle lower face/chin accent visible from front/side angles
-  drawEllipsoid(0, headY - 0.13, 0.21, 0.22, 0.14, 0.18, skin, MAT_DRIVER, basis);
-  // Bold wrap-around glossy racing visor
-  drawEllipsoid(0, headY + 0.02, 0.17, 0.33, 0.16, 0.26, visor, MAT_VISOR, basis, true);
-  // Visor bright pixel specular glint
-  drawEllipsoid(-0.12, headY + 0.08, 0.39, 0.07, 0.05, 0.06, { r: 255, g: 255, b: 255 }, MAT_VISOR, basis, false);
-
-  // --- 8. Distinct Slot-Based Helmet Accessories (gives 30 racers unmistakable personality!) ---
-  switch (style.accessory) {
-    case 0:
-      // Aero top fin
-      drawBox(0, headY + 0.36, -0.10, 0.05, 0.14, 0.24, trim, MAT_STRIPE, basis, { glossy: true });
-      break;
-    case 1:
-      // Twin ear-pods / headphones
-      drawEllipsoid(-0.39, headY, -0.04, 0.09, 0.14, 0.14, trim, MAT_STRIPE, basis, true);
-      drawEllipsoid(0.39, headY, -0.04, 0.09, 0.14, 0.14, trim, MAT_STRIPE, basis, true);
-      break;
-    case 2:
-      // Twin cyber antennae
-      drawCapsule(-0.18, headY + 0.30, -0.08, -0.26, headY + 0.52, -0.18, 0.045, trim, MAT_STRIPE, basis, true);
-      drawCapsule(0.18, headY + 0.30, -0.08, 0.26, headY + 0.52, -0.18, 0.045, trim, MAT_STRIPE, basis, true);
-      break;
-    case 3:
-      // Trailing scarf / bandana fluttering behind helmet!
-      drawBox(-0.08, headY - 0.18, -0.44 - (frame ? 0.04 : 0), 0.12, 0.06, 0.22, trim, MAT_STRIPE, basis);
-      drawBox(0.10, headY - 0.22, -0.50 + (frame ? 0.04 : 0), 0.10, 0.05, 0.18, secondary, MAT_STRIPE, basis);
-      break;
-    case 4:
-      // Crown / crest visor peak
-      drawBox(0, headY + 0.26, 0.20, 0.26, 0.06, 0.18, trim, MAT_STRIPE, basis, { glossy: true });
-      break;
-    default:
-      // Twin turbo horn crests
-      drawEllipsoid(-0.22, headY + 0.32, 0.06, 0.10, 0.12, 0.10, primary, MAT_STRIPE, basis, true);
-      drawEllipsoid(0.22, headY + 0.32, 0.06, 0.10, 0.12, 0.10, primary, MAT_STRIPE, basis, true);
-      break;
-  }
-
-  applyPixelOutline(outRgba);
-}
-
-/**
- * Generates a 512x512 (8x8 grid of 64x64 cells) 25-angle + 2-frame tire flicker
- * retro pixel-art kart spritesheet for any CharacterDef.
- * Cells 0..24: Tire frame 0 (center 12 = rear view).
- * Cells 32..56: Tire frame 1 (alternating treads & engine vibration).
- */
-export function generateKartSpritesheet(char: CharacterDef): HTMLCanvasElement {
-  const canvas = document.createElement('canvas');
-  canvas.width = SPRITESHEET_CONFIG.sheetWidth;
-  canvas.height = SPRITESHEET_CONFIG.sheetHeight;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
-
-  ctx.imageSmoothingEnabled = false;
-  const cellImg = ctx.createImageData(CELL, CELL);
-
-  for (let frame = 0 as 0 | 1; frame <= 1; frame = (frame + 1) as 0 | 1) {
-    const baseCell = frame === 0 ? 0 : 32;
-    for (let slice = 0; slice < SPRITESHEET_CONFIG.angleSlices; slice++) {
-      renderKartCell(char, slice, frame, cellImg.data);
-      const cellIdx = baseCell + slice;
-      const col = cellIdx % SPRITESHEET_CONFIG.gridCols;
-      const row = Math.floor(cellIdx / SPRITESHEET_CONFIG.gridCols);
-      ctx.putImageData(cellImg, col * CELL, row * CELL);
-    }
-  }
-
-  return canvas;
-}
 
 // ============================================================================
 // 2. 8x8 (64-COLOR) PALETTE LUT GENERATORS (RACER + GOLDEN INVINCIBILITY)
@@ -1201,12 +483,55 @@ function toPixelTexture(
   return tex;
 }
 
+const BAYER_4X4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5] as const;
+
+/** Ordered 4x4 Bayer threshold in (0, 1) for crisp low-contrast retro dithering. */
+function bayer4(x: number, y: number): number {
+  return (BAYER_4X4[((y & 3) << 2) | (x & 3)] + 0.5) / 16;
+}
+
+/**
+ * Seamlessly tiling smooth value noise in [0, 1] (cell size in px, period in cells) so large
+ * tonal mottling breaks up visible texture repetition without any seams.
+ */
+function tileNoise(
+  x: number,
+  y: number,
+  cell: number,
+  periodX: number,
+  periodY: number,
+  seed: number
+): number {
+  const gx = x / cell;
+  const gy = y / cell;
+  const x0 = Math.floor(gx);
+  const y0 = Math.floor(gy);
+  const fx = gx - x0;
+  const fy = gy - y0;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const h = (i: number, j: number): number =>
+    hash2d(((i % periodX) + periodX) % periodX, ((j % periodY) + periodY) % periodY, seed);
+  const a = h(x0, y0) + (h(x0 + 1, y0) - h(x0, y0)) * sx;
+  const b = h(x0, y0 + 1) + (h(x0 + 1, y0 + 1) - h(x0, y0 + 1)) * sx;
+  return a + (b - a) * sy;
+}
+
+/**
+ * Era road surfaces (128 px across the road x 256 px along ~20 m of track):
+ *  - vr: dark glowing cyber grid with node sparks & neon edge/lane lines
+ *  - super16: banded flat tarmac (speed bands) with fine ordered-dither grain
+ *  - advance: sharp painted circuit — clean grain, rubbered racing line, outlined paint
+ *  - ultra64: sun-bleached asphalt with aggregate, tyre-wear lanes, patch seams & cracks
+ * All low-contrast + dithered so NearestFilter stays crisp without shimmering stripes.
+ */
 export function createRoadTexture(theme: TrackTheme, era: EraId): THREE.CanvasTexture {
-  const size = 128;
+  const W = 128;
+  const H = 256;
   const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return toPixelTexture(canvas);
 
   ctx.imageSmoothingEnabled = false;
@@ -1214,60 +539,141 @@ export function createRoadTexture(theme: TrackTheme, era: EraId): THREE.CanvasTe
   const alt = parseHexColor(theme.roadAltColor);
   const line = parseHexColor(theme.roadLineColor);
   const glow = parseHexColor(theme.accentGlow);
+  const white: Rgb = { r: 250, g: 250, b: 246 };
+  const isGrid = era === 'vr' || Boolean(theme.gridOverlay);
 
-  const img = ctx.createImageData(size, size);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      let c = base;
-      const n = hash2d(x >> 1, y >> 1, 71);
+  // Ultra 64 asphalt repair patches [x, y, w, h] & hairline crack pixels (deterministic)
+  const patches: Array<[number, number, number, number]> = [
+    [18, 22, 30, 44],
+    [74, 120, 34, 26],
+    [30, 178, 22, 52],
+  ];
+  const crackSet = new Set<number>();
+  if (era === 'ultra64') {
+    for (let k = 0; k < 4; k++) {
+      let cx = 14 + Math.floor(hash2d(k, 3, 909) * 100);
+      let cy = Math.floor(hash2d(k, 7, 909) * H);
+      for (let step = 0; step < 34; step++) {
+        crackSet.add(((cy + H) % H) * W + cx);
+        cy += 1;
+        const r = hash2d(k * 97 + step, 11, 919);
+        cx += r < 0.33 ? -1 : r > 0.66 ? 1 : 0;
+        cx = Math.max(12, Math.min(W - 13, cx));
+      }
+    }
+  }
+  const bleach: Rgb = { r: 156, g: 154, b: 148 };
+  const sunBase = mixRgb(base, bleach, 0.24);
+  const sunAlt = mixRgb(alt, bleach, 0.24);
 
-      if (era === 'vr' || theme.gridOverlay) {
-        // Cyber VR glowing grid tarmac
-        const isGrid = x % 16 === 0 || y % 16 === 0;
-        const isSub = x % 8 === 0 || y % 8 === 0;
-        if (isGrid) {
-          c = mixRgb(base, glow, 0.72);
-        } else if (isSub) {
-          c = mixRgb(base, alt, 0.45);
-        } else {
-          c = n > 0.65 ? alt : base;
+  const img = ctx.createImageData(W, H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const grain = hash2d(x, y, 71);
+      const mottle = tileNoise(x, y, 32, W / 32, H / 32, 19);
+      const d = bayer4(x, y);
+      let c: Rgb;
+      // True on lane / edge paint pixels (receives subtle scuffing below)
+      let painted = false;
+
+      if (isGrid) {
+        // Neon cyber grid: dithered deep tarmac + glowing grid lines & bright nodes
+        c = mottle * 0.55 + (grain - 0.5) * 0.2 > d ? alt : base;
+        const gx = x % 16 === 0;
+        const gy = y % 16 === 0;
+        if (gx || gy) c = mixRgb(base, glow, x % 64 === 0 || y % 64 === 0 ? 0.62 : 0.34);
+        else if (x % 16 === 1 || y % 16 === 1) c = mixRgb(c, glow, 0.1);
+        if (gx && gy) c = mixRgb(glow, white, 0.45);
+        if (x < 5 || x >= W - 5) {
+          c = x === 2 || x === W - 3 ? mixRgb(glow, white, 0.5) : glow;
+          painted = true;
+        } else if (x === 5 || x === W - 6) {
+          c = scaleRgb(base, 0.5);
+        }
+        if (x >= 62 && x <= 65 && y % 128 < 60) {
+          c = x === 62 || x === 65 ? glow : mixRgb(glow, white, 0.55);
+          painted = true;
         }
       } else if (era === 'super16') {
-        // Classic 16-bit Mode-7 dithered pixel tarmac
-        const checker = ((x >> 2) + (y >> 2)) & 1;
-        c = checker && n > 0.4 ? alt : base;
+        // Flat-plane banded tarmac: 16px speed bands with dithered band edges
+        const band = (y >> 4) & 1;
+        const by = y & 15;
+        const bandEdge = by < 2 ? 0.5 : 1;
+        const bandTone = band === 1 && bayer4(x, y) <= bandEdge ? scaleRgb(base, 1.07, 3) : base;
+        c = grain * 0.55 + mottle * 0.25 > 0.62 + d * 0.2 ? mixRgb(bandTone, alt, 0.6) : bandTone;
+        if (x < 6 || x >= W - 6) {
+          c = ((y >> 4) & 1) === 0 ? line : white;
+          painted = true;
+        } else if (x === 6 || x === W - 7) {
+          c = scaleRgb(base, 0.55);
+        }
+        if (x >= 62 && x <= 65 && y % 128 < 64) {
+          c = line;
+          painted = true;
+        }
       } else if (era === 'advance') {
-        // Chunky tiled speedway blocks with crisp pixel mortar
-        const tileX = x % 32;
-        const tileY = y % 32;
-        const seam = tileX === 0 || tileY === 0;
-        if (seam) {
-          c = scaleRgb(base, 0.72);
-        } else {
-          c = n > 0.55 ? alt : base;
+        // Sharp painted circuit: clean grain, rubbered racing line, outlined paint
+        c = 0.12 + (grain - 0.5) * 0.35 + mottle * 0.18 > d ? alt : base;
+        const rl = Math.abs(x - 46) / 9;
+        if (rl < 1 && 1 - rl + mottle * 0.2 > d * 0.9) c = scaleRgb(c, 0.9);
+        const edgeOuter = x >= 3 && x <= 6;
+        const edgeOuterR = x >= W - 7 && x <= W - 4;
+        const edgeInner = x === 8 || x === 9 || x === W - 10 || x === W - 9;
+        if (edgeOuter || edgeOuterR) {
+          c = white;
+          painted = true;
+        } else if (edgeInner) {
+          c = line;
+          painted = true;
+        } else if (x <= 2 || x >= W - 3 || x === 7 || x === 10 || x === W - 8 || x === W - 11) {
+          c = { r: 30, g: 26, b: 30 }; // crisp paint outline / gutter
+        }
+        const dashY = y % 128;
+        if (x >= 62 && x <= 65 && dashY < 72) {
+          c = line;
+          painted = true;
+        } else if ((x === 61 || x === 66) && dashY < 72) {
+          c = scaleRgb(base, 0.62);
+        } else if (x >= 61 && x <= 66 && (dashY === 72 || dashY === 127)) {
+          c = scaleRgb(base, 0.62);
         }
       } else {
-        // Ultra 64 crisp racing asphalt with subtle tire-track racing wear
-        const wear = Math.abs(x - 36) < 10 || Math.abs(x - 92) < 10;
-        c = n > 0.62 ? alt : base;
-        if (wear && n > 0.35) {
-          c = scaleRgb(c, 0.88);
+        // Sun-bleached asphalt: dithered mottle + light aggregate + tyre wear lanes
+        c = mottle * 0.6 + (grain - 0.5) * 0.28 > d ? sunAlt : sunBase;
+        if (grain > 0.955) c = scaleRgb(c, 1.16, 8);
+        else if (grain < 0.03) c = scaleRgb(c, 0.84);
+        const wearA = 1 - Math.abs(x - 38) / 10;
+        const wearB = 1 - Math.abs(x - 90) / 10;
+        const wear = Math.max(wearA, wearB);
+        if (wear > 0 && wear * 0.75 + (mottle - 0.5) * 0.3 > d) c = scaleRgb(c, 0.86);
+        for (const [px, py, pw, ph] of patches) {
+          if (x >= px && x < px + pw && y >= py && y < py + ph) {
+            const onSeam = x === px || x === px + pw - 1 || y === py || y === py + ph - 1;
+            // Low-contrast fresher patch tarmac so seams read without drawing a tiling grid
+            c = onSeam
+              ? scaleRgb(sunBase, x === px || y === py ? 0.8 : 1.05, 2)
+              : grain > 0.5 + d * 0.3
+                ? mixRgb(sunAlt, base, 0.35)
+                : mixRgb(sunBase, base, 0.45);
+          }
+        }
+        if (crackSet.has(y * W + x)) c = scaleRgb(c, 0.66);
+        const worn = hash2d(x >> 1, y >> 1, 515) < 0.12;
+        if (x < 5 || x >= W - 5) {
+          c = worn ? mixRgb(white, sunBase, 0.45) : white;
+          painted = true;
+        } else if (x === 5 || x === W - 6) {
+          c = scaleRgb(sunBase, 0.62);
+        }
+        if (x >= 62 && x <= 65 && y % 128 < 64) {
+          c = worn ? mixRgb(white, sunBase, 0.4) : white;
+          painted = true;
         }
       }
 
-      // Outer road edge strips
-      if (x < 6 || x >= size - 6) {
-        c = line;
-      } else if ((x >= 6 && x < 8) || (x >= size - 8 && x < size - 6)) {
-        c = scaleRgb(base, 0.55);
-      }
+      if (painted && !isGrid && grain < 0.04) c = scaleRgb(c, 0.92);
 
-      // Dashed center lane line
-      if (x >= 61 && x <= 66 && y % 32 < 18) {
-        c = era === 'vr' ? glow : line;
-      }
-
-      const o = (y * size + x) * 4;
+      const o = (y * W + x) * 4;
       img.data[o] = c.r;
       img.data[o + 1] = c.g;
       img.data[o + 2] = c.b;
@@ -1294,21 +700,33 @@ export function createOffroadTexture(theme: TrackTheme, era: EraId): THREE.Canva
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       let c = a;
+      const d = bayer4(x, y);
+      const mottle = tileNoise(x, y, 16, size / 16, size / 16, 37);
+      const n = hash2d(x, y, 419);
       if (era === 'vr') {
-        const grid = x % 16 === 0 || y % 16 === 0;
-        c = grid ? mixRgb(a, glow, 0.65) : ((x >> 3) + (y >> 3)) & 1 ? b : a;
+        // Deep cyber void: dithered haze, faint grid, sparse star glints
+        c = mottle * 0.7 > d ? b : a;
+        if (x % 16 === 0 || y % 16 === 0) c = mixRgb(a, glow, x % 32 === 0 && y % 32 === 0 ? 0.8 : 0.42);
+        else if (n > 0.985) c = mixRgb(b, glow, 0.6);
       } else if (era === 'super16' || theme.flatMode7) {
-        // Bold Mode-7 checkered grass / sand squares
+        // Flat-plane mowed grass squares with dithered seams + bright tufts
         const sq = ((x >> 4) + (y >> 4)) & 1;
-        const n = hash2d(x >> 1, y >> 1, 303);
+        const edge = (x & 15) === 0 || (y & 15) === 0;
         c = sq ? b : a;
-        if (n > 0.86) c = scaleRgb(c, 1.12, 8);
+        if (edge && d > 0.5) c = mixRgb(a, b, 0.5);
+        if (n > 0.93) c = scaleRgb(c, 1.14, 10);
+        else if (n < 0.05) c = scaleRgb(c, 0.86);
+      } else if (era === 'advance') {
+        // Handheld-era crisp speckled ground with dithered ridges
+        c = mottle * 0.8 + (n - 0.5) * 0.3 > d ? b : a;
+        if ((y + (x >> 3)) % 12 === 0 && mottle > 0.45) c = scaleRgb(c, 0.82);
+        if (n > 0.96) c = scaleRgb(c, 1.15, 10);
       } else {
-        const stripe = ((y >> 3) & 1) === 0;
-        const n = hash2d(x >> 1, y >> 1, 419);
-        c = stripe ? a : b;
-        if (n > 0.72) c = mixRgb(a, b, 0.5);
-        else if (n < 0.14) c = scaleRgb(c, 0.85);
+        // Sunny grass: smooth dithered mottle + 3px blade tufts (no stripes)
+        c = mottle * 0.85 + (n - 0.5) * 0.2 > d ? b : a;
+        const tuft = hash2d(x >> 2, y >> 2, 431);
+        if (tuft > 0.82 && (x & 3) === 1 && (y & 3) <= 2) c = scaleRgb(b, 1.12, 8);
+        else if (tuft < 0.1 && (x & 3) === 2 && (y & 3) >= 1) c = scaleRgb(a, 0.84);
       }
       const o = (y * size + x) * 4;
       img.data[o] = c.r;
@@ -1336,12 +754,21 @@ export function createCurbTexture(theme: TrackTheme): THREE.CanvasTexture {
   for (let y = 0; y < h; y++) {
     const useA = y < 32;
     const base = useA ? ca : cb;
+    const by = y & 31;
     for (let x = 0; x < w; x++) {
-      let c = base;
-      if (x === 0 || x === w - 1 || y === 0 || y === 32) {
-        c = scaleRgb(base, 0.62);
-      } else if (x >= 3 && x <= 7) {
-        c = scaleRgb(base, 1.14, 12);
+      // Rounded rumble profile across the curb (bright crown, darker shoulders)
+      const crown = 1 - Math.abs(x - 7.5) / 8;
+      let c = scaleRgb(base, 0.9 + crown * 0.16, crown * 6);
+      // Bevel: light top edge bands / dark bottom edge bands on every block
+      if (by <= 1) {
+        c = scaleRgb(base, 1.18, by === 0 ? 34 : 20);
+      } else if (by >= 29) {
+        c = scaleRgb(base, by === 31 ? 0.42 : 0.62);
+      } else if (by === 2) {
+        c = scaleRgb(base, 1.06, 8);
+      }
+      if (x === 0 || x === w - 1) {
+        c = scaleRgb(c, 0.6);
       }
       const o = (y * w + x) * 4;
       img.data[o] = c.r;
@@ -1388,35 +815,41 @@ export function createBoostPadTexture(era: EraId): THREE.CanvasTexture {
   if (!ctx) return toPixelTexture(canvas);
 
   ctx.imageSmoothingEnabled = false;
-  ctx.fillStyle = era === 'vr' ? '#090f28' : '#16142e';
-  ctx.fillRect(0, 0, size, size);
+  // Per-era glow ramps: [background, outer glow, mid glow, hot core, side rail]
+  const ramps: Record<EraId, [string, string, string, string, string]> = {
+    vr: ['#070b24', '#3b1d8f', '#00f5ff', '#ffffff', '#ff2bd6'],
+    super16: ['#2a1206', '#b3240e', '#ff9f1c', '#fff3a0', '#ffdd33'],
+    advance: ['#1a0a06', '#8a1a08', '#ff5a1f', '#ffe08a', '#f6c445'],
+    ultra64: ['#121a30', '#1d5fb8', '#ffcf24', '#ffffff', '#18a0fb'],
+  };
+  const ramp = (ramps[era] ?? ramps.vr).map((hex) => parseHexColor(hex));
+  const [bg, outer, mid, core, rail] = ramp;
 
-  const bands = ['#00f5ff', '#39ff14', '#ffe600', '#ff3d7f'];
-  // Stacked crisp forward-pointing pixel chevrons
-  for (let i = 0; i < 4; i++) {
-    const baseY = i * 16;
-    ctx.fillStyle = bands[i % bands.length];
-    for (let x = 6; x < size - 6; x++) {
-      const dist = Math.abs(x - size / 2);
-      const y = (baseY + Math.floor(dist * 0.52)) % size;
-      ctx.fillRect(x, y, 1, 7);
-    }
-    ctx.fillStyle = '#ffffff';
-    for (let x = 14; x < size - 14; x++) {
-      const dist = Math.abs(x - size / 2);
-      const y = (baseY + Math.floor(dist * 0.52)) % size;
-      ctx.fillRect(x, y + 1, 1, 2);
+  const img = ctx.createImageData(size, size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      let c = (y & 3) === 0 ? scaleRgb(bg, 1.35, 6) : bg;
+      if (x >= 6 && x < size - 6) {
+        // Two forward-pointing chevrons per tile with stepped outer/mid/core glow
+        const rel = (((y - Math.abs(x - size / 2 + 0.5) * 0.6) % 32) + 32) % 32;
+        if (rel < 2 || (rel >= 11 && rel < 13)) c = outer;
+        else if (rel < 4 || (rel >= 9 && rel < 11)) c = mid;
+        else if (rel < 9) c = core;
+        else if (rel < 16) c = mixRgb(bg, outer, 0.35); // trailing glow wake
+      }
+      if (x < 4 || x >= size - 4) {
+        c = x === 1 || x === size - 2 ? core : (y & 7) < 4 ? rail : scaleRgb(rail, 0.55);
+      } else if (x === 4 || x === size - 5) {
+        c = scaleRgb(bg, 0.6);
+      }
+      const o = (y * size + x) * 4;
+      img.data[o] = c.r;
+      img.data[o + 1] = c.g;
+      img.data[o + 2] = c.b;
+      img.data[o + 3] = 255;
     }
   }
-
-  // Luminous neon rails on sides
-  ctx.fillStyle = '#00f5ff';
-  ctx.fillRect(0, 0, 4, size);
-  ctx.fillRect(size - 4, 0, 4, size);
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(1, 0, 1, size);
-  ctx.fillRect(size - 2, 0, 1, size);
-
+  ctx.putImageData(img, 0, 0);
   return toPixelTexture(canvas, 1, 1);
 }
 

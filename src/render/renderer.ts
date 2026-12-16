@@ -41,6 +41,9 @@ interface ViewportRect {
   h: number;
 }
 
+/** Rear-view mirror FOV relative to the base chase FOV (negative = mild telephoto). */
+const MIRROR_FOV_OFFSET_DEG = -4;
+
 const DEFAULT_THEME: TrackTheme = {
   skyTop: '#1c4ed8',
   skyHorizon: '#8fd3ff',
@@ -154,7 +157,14 @@ export class GameRenderer {
 
     this.cameraRig = new CameraRig();
     this.trophyRoom = new TrophyRoomScene(packManager);
-    this.rearMirrorCam = new THREE.PerspectiveCamera(54, 2.6, 0.3, 950);
+    // Near plane 0.5 (own kart is hidden in the mirror anyway) keeps depth precision
+    // high for distant rival billboards against the 950-unit far plane.
+    this.rearMirrorCam = new THREE.PerspectiveCamera(
+      CAMERA_CONFIG.baseFovDeg + MIRROR_FOV_OFFSET_DEG,
+      2.6,
+      0.5,
+      950
+    );
 
     // Subscribe to PackManager mode changes so Built-In <-> Custom Pack hot-swaps automatically!
     this.unsubscribePack = this.packManager.subscribe(() => {
@@ -562,15 +572,18 @@ export class GameRenderer {
         const ky = kart.prevY + (kart.y - kart.prevY) * alpha;
         const kz = kart.prevZ + (kart.z - kart.prevZ) * alpha;
 
+        // Slightly telephoto (the wide inset still covers ~90 deg horizontally) and a
+        // lower eye height so chasing rivals read larger and silhouette against sky.
         this.rearMirrorCam.aspect = mw / mh;
-        this.rearMirrorCam.fov = CAMERA_CONFIG.baseFovDeg + 8;
+        this.rearMirrorCam.fov = CAMERA_CONFIG.baseFovDeg + MIRROR_FOV_OFFSET_DEG;
         this.rearMirrorCam.updateProjectionMatrix();
-        this.rearMirrorCam.position.set(kx - fwdX * 1.1, ky + 2.05, kz - fwdZ * 1.1);
-        this.mirrorLookTarget.set(kx - fwdX * 24, ky + 1.05, kz - fwdZ * 24);
+        this.rearMirrorCam.position.set(kx - fwdX * 1.1, ky + 1.8, kz - fwdZ * 1.1);
+        this.mirrorLookTarget.set(kx - fwdX * 24, ky + 1.0, kz - fwdZ * 24);
         this.rearMirrorCam.lookAt(this.mirrorLookTarget);
 
         this.skybox.update(this.elapsedSec, this.rearMirrorCam.position);
-        this.kartSprites.orientForCamera(this.rearMirrorCam.position, kart.slot);
+        // Full readability boost: dark 1px rim + lift on every rival in the tiny inset
+        this.kartSprites.orientForCamera(this.rearMirrorCam.position, kart.slot, 1);
 
         this.renderer.setViewport(mx, my, mw, mh);
         this.renderer.setScissor(mx, my, mw, mh);

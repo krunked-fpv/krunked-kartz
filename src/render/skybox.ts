@@ -1,14 +1,22 @@
 // ============================================================================
-// KRUNKED KARTZ — PROCEDURAL MULTI-ERA SKY DOME
-// Renders vibrant living era-specific skies on a camera-centered dome:
-//  - vr:      Synthwave horizon sun + breathing glow rings, shooting neon
-//             meteors, shimmering aurora ribbon, pulsing wireframe mountains
-//  - super16: Crisp 16-bit stepped bands, multi-layer sunlit pixel clouds,
-//             twinkling sky sparkles, rich Mode-7 parallax hills
-//  - advance: Golden-amber crepuscular sunbeams, pulsing fortress skyline
-//             windows & beacons, rising sunset ember glints
-//  - ultra64: Two-layer sunlit alpine clouds, radiant sun-flare corona rays,
-//             crisp snow-capped peaks with atmospheric ridge glow
+// KRUNKED KARTZ — PROCEDURAL MULTI-ERA PIXEL SKY DOME
+// Every sky direction is snapped to a virtual angular pixel grid (1280 columns
+// around the horizon, square rows) so the backdrop reads as chunky 1x pixel art
+// matching the kart sprites. Gradients are quantized into flat colour bands
+// with 4x4 ordered (Bayer) dithering only at band boundaries; silhouettes are
+// hard-edged with 2-3 flat shade bands, a lit 1px rim, and atmospheric depth
+// (far layers hazier toward skyHorizon, near layers more saturated).
+//  - vr:      neon sunset bands, sliced horizon sun with stepped halo rings,
+//             pixel starfield, dithered aurora ribbon, 1px meteors, two-layer
+//             wireframe mountains and a 1px scrolling cyber floor grid
+//  - super16: banded 16-bit sky, plus-shaped sparkles, two-layer texel-stepped
+//             pixel clouds, banded far/near parallax hills
+//  - advance: sharp tiered sunset bands, hard sunset orb, wedge sunbeams,
+//             stratus cloud bars, rising ember pixels, hazy far city tier and
+//             near fortress skyline with blinking 2x2 windows & beacons
+//  - ultra64: sunny banded sky, hard sun disc + stepped corona, two-layer
+//             pixel cumulus, hazy far range, snow-capped alpine ridge, sea
+//             strip with glints, and saturated near coastal headlands
 // ============================================================================
 
 import * as THREE from 'three';
@@ -41,6 +49,9 @@ uniform float uEraMode;
 
 varying vec3 vWorldDir;
 
+// Virtual sky pixel size in radians (1280 columns around the full horizon)
+const float PIX = 6.2831853 / 1280.0;
+
 float hash12(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
   p3 += dot(p3, p3.yzx + 33.33);
@@ -62,69 +73,125 @@ float wrapAzDelta(float a, float b) {
   return mod(a - b + 3.14159265, 6.2831853) - 3.14159265;
 }
 
+// 4x4 ordered dither threshold in [0, 15/16]
+float bayer2(vec2 a) {
+  a = floor(a);
+  return fract(a.x * 0.5 + a.y * a.y * 0.75);
+}
+float bayer4(vec2 a) {
+  return bayer2(0.5 * a) * 0.25 + bayer2(a);
+}
+
+// Quantize t (0..1) into n flat bands; ordered dither only inside the top
+// 'width' fraction of each band so boundaries step instead of blending.
+float bandDither(float t, float n, float width, float bay) {
+  float f = clamp(t, 0.0, 1.0) * n;
+  float b = floor(f);
+  float edge = clamp((f - b - (1.0 - width)) / max(width, 0.001), 0.0, 1.0);
+  return min(n, b + step(bay + 0.03125, edge)) / n;
+}
+
+// Pixel-texel cloud field. tex = cloud texel id, ts = texel size in sky pixels,
+// drift = whole-texel scroll offset (keeps motion pixel-stepped).
+float cloudField(vec2 tex, vec2 ts, float drift, vec2 freq, float seed, float lo, float hi) {
+  float tAz = (tex.x + drift + 0.5) * ts.x * PIX;
+  float tY = (tex.y + 0.5) * ts.y * PIX;
+  vec2 p = vec2(tAz * freq.x, tY * freq.y) + seed;
+  float n = valueNoise(p) * 0.65 + valueNoise(p * 2.2 + 4.2) * 0.35;
+  float env = smoothstep(lo, lo + 0.09, tY) * (1.0 - smoothstep(hi - 0.17, hi, tY));
+  return n * env;
+}
+
+// --- Silhouette height functions (angular azimuth -> elevation) -------------
+float vrFarRange(float az) {
+  return 0.05 + 0.085 * abs(sin(az * 2.0 + 1.3)) + 0.03 * abs(sin(az * 7.0 + 0.2));
+}
+float vrNearRange(float az) {
+  return 0.03 + 0.075 * abs(sin(az * 4.0 + 0.4)) + 0.045 * abs(sin(az * 9.0 - 1.1))
+    + 0.025 * abs(sin(az * 19.0));
+}
+float u64FarRange(float az) {
+  return 0.07 + 0.065 * abs(sin(az * 4.0 - 0.5)) + 0.034 * abs(sin(az * 10.0 + 1.4));
+}
+float u64Alpine(float az) {
+  return 0.045 + 0.085 * abs(sin(az * 3.0 + 0.8)) + 0.042 * abs(sin(az * 8.0 - 0.4))
+    + 0.022 * abs(sin(az * 17.0 + 1.3));
+}
+float u64Coast(float az) {
+  return 0.006 + 0.03 * sin(az * 5.0 + 2.1) + 0.012 * sin(az * 13.0 + 0.4);
+}
+
 void main() {
-  vec3 dir = normalize(vWorldDir);
-  float y = dir.y;
-  float az = atan(dir.x, dir.z); // -PI..PI
+  // --- Snap the view direction to the virtual pixel grid --------------------
+  vec3 rawDir = normalize(vWorldDir);
+  float rawAz = atan(rawDir.x, rawDir.z);
+  float rawEl = asin(clamp(rawDir.y, -1.0, 1.0));
+  vec2 pixId = floor(vec2(rawAz, rawEl) / PIX);
+  float az = (pixId.x + 0.5) * PIX;
+  float el = (pixId.y + 0.5) * PIX;
+  float y = sin(el);
+  float cosEl = cos(el);
+  vec3 dir = vec3(sin(az) * cosEl, y, cos(az) * cosEl);
+  float bay = bayer4(pixId);
 
-  // Base vertical sky gradient
-  float upT = clamp(y, 0.0, 1.0);
-  float downT = clamp(-y, 0.0, 1.0);
-  float bandedUp = uEraMode > 0.5 && uEraMode < 1.5
-    ? floor(pow(upT, 0.72) * 14.0) / 14.0
-    : pow(upT, 0.65);
+  // --- Banded vertical gradient (era-specific band count / power / dither) --
+  float nBands = 12.0;
+  float gPow = 0.62;
+  float dWidth = 0.4;
+  if (uEraMode < 0.5) { nBands = 10.0; gPow = 0.6; dWidth = 0.45; }
+  else if (uEraMode < 1.5) { nBands = 8.0; gPow = 0.72; dWidth = 0.4; }
+  else if (uEraMode < 2.5) { nBands = 7.0; gPow = 0.7; dWidth = 0.22; }
 
-  vec3 col = y >= 0.0
-    ? mix(uSkyHorizon, uSkyTop, bandedUp)
-    : mix(uSkyHorizon, uSkyBottom, pow(downT, 0.55));
+  vec3 col;
+  if (y >= 0.0) {
+    col = mix(uSkyHorizon, uSkyTop, bandDither(pow(clamp(y, 0.0, 1.0), gPow), nBands, dWidth, bay));
+  } else {
+    col = mix(uSkyHorizon, uSkyBottom, bandDither(pow(clamp(-y, 0.0, 1.0), 0.55), 6.0, 0.4, bay));
+  }
 
-  // Direction toward decorative sun
   vec3 sunDir = normalize(vec3(0.28, uEraMode < 0.5 ? 0.14 : 0.24, 0.92));
-  float sunDot = dot(dir, sunDir);
+  float sunAng = acos(clamp(dot(dir, sunDir), -1.0, 1.0));
+  float sunAz = atan(sunDir.x, sunDir.z);
+  float dAzSun = wrapAzDelta(az, sunAz);
 
   if (uEraMode < 0.5) {
     // ------------------------------------------------------------------------
-    // ERA 0: VR SYNTHWAVE (Outrun sun, breathing glow rings, aurora, meteors,
-    //        pulsing neon wireframe mountains & scrolling cyber horizon grid)
+    // ERA 0: VR NEON GRID
     // ------------------------------------------------------------------------
-    if (y > 0.08) {
-      // Primary crisp twinkling starfield
-      vec2 starCell = floor(vec2(az * 42.0, y * 75.0));
-      float h = hash12(starCell);
-      if (h > 0.984) {
-        float twinkle = 0.60 + 0.40 * sin(uTime * (3.2 + fract(h * 19.0) * 3.0) + h * 120.0);
+    // Neon sunset bands hugging the horizon
+    if (y > -0.01 && y < 0.24) {
+      float hz = 1.0 - clamp(y / 0.24, 0.0, 1.0);
+      float sb = bandDither(hz * hz, 4.0, 0.5, bay);
+      vec3 sunsetCol = mix(vec3(1.0, 0.22, 0.62), uAccentGlow, 0.25);
+      col = mix(col, sunsetCol, sb * 0.6);
+    }
+
+    // 1px twinkling starfield (hard on/off, dithered thinning near the lower limit)
+    if (y > 0.1) {
+      float h = hash12(pixId);
+      if (h > 0.9968) {
+        float on = step(0.22, fract(uTime * (0.35 + fract(h * 19.0) * 0.5) + h * 7.0));
         vec3 starTint = mix(vec3(0.78, 0.94, 1.0), vec3(1.0, 0.72, 0.95), fract(h * 37.0));
-        col += starTint * twinkle * smoothstep(0.08, 0.30, y);
-      }
-
-      // Secondary deeper diamond star dust
-      vec2 dustCell = floor(vec2(az * 84.0 + 7.0, y * 130.0));
-      float hd = hash12(dustCell + 13.7);
-      if (hd > 0.991) {
-        float tw2 = 0.5 + 0.5 * sin(uTime * 5.0 + hd * 200.0);
-        col += vec3(0.65, 0.85, 1.0) * tw2 * 0.55 * smoothstep(0.14, 0.42, y);
+        float thin = y > 0.2 ? 1.0 : step(0.5, bay);
+        col = mix(col, starTint, on * thin);
       }
     }
 
-    // Gentle shimmering synthwave aurora ribbon above the jagged mountains
-    if (y > 0.11 && y < 0.56) {
-      float auroraCenter = 0.26
-        + 0.055 * sin(az * 3.0 + uTime * 0.42)
-        + 0.028 * sin(az * 7.0 - uTime * 0.68)
-        + 0.015 * cos(az * 11.0 + uTime * 0.95);
-      float ribbonDist = abs(y - auroraCenter);
-      float ribbonEnv = exp(-ribbonDist * 20.0) * smoothstep(0.11, 0.20, y) * smoothstep(0.56, 0.36, y);
-      float curtains = 0.55 + 0.45 * sin(az * 16.0 + uTime * 1.45 + sin(az * 5.0 - uTime * 0.5) * 1.8);
-      float colorWave = 0.5 + 0.5 * sin(az * 2.5 - uTime * 0.55 + y * 5.0);
-      vec3 auroraCol = mix(
-        mix(vec3(0.06, 0.95, 1.0), uAccentGlow, 0.35),
-        vec3(1.0, 0.18, 0.82),
-        colorWave
-      );
-      col += auroraCol * ribbonEnv * curtains * 0.40;
+    // Dithered aurora ribbon: solid core + 50% ordered-dither fringe
+    if (y > 0.12 && y < 0.5) {
+      float auroraCenter = 0.27
+        + 0.05 * sin(az * 3.0 + uTime * 0.42)
+        + 0.025 * sin(az * 7.0 - uTime * 0.68);
+      float d = abs(y - auroraCenter);
+      float curtain = step(0.35, 0.5 + 0.5 * sin(az * 16.0 + uTime * 1.45 + sin(az * 5.0 - uTime * 0.5) * 1.8));
+      float colorWave = step(0.5, 0.5 + 0.5 * sin(az * 2.5 - uTime * 0.55));
+      vec3 auroraCol = mix(mix(vec3(0.06, 0.95, 1.0), uAccentGlow, 0.35), vec3(1.0, 0.18, 0.82), colorWave);
+      float core = step(d, 0.009);
+      float fringe = step(d, 0.026) * step(0.5, bay) * (1.0 - core);
+      col = mix(col, auroraCol, (core * 0.5 + fringe * 0.32) * curtain);
     }
 
-    // Animated shooting neon meteors / light-streaks zipping across starry zenith
+    // 1px shooting meteors with a dither-faded tail
     if (y > 0.14) {
       float cosY = max(0.32, cos(y * 1.5707963));
       for (int m = 0; m < 3; m++) {
@@ -138,326 +205,343 @@ void main() {
           float rAz = hash12(vec2(cycle, fm * 9.3 + 1.7));
           float rY = hash12(vec2(cycle, fm * 13.1 + 4.2));
           float dirSign = mod(fm + cycle, 2.0) < 1.0 ? 1.0 : -1.0;
-          float startAz = (rAz * 2.0 - 1.0) * 3.14159265;
-          float startY = 0.36 + rY * 0.40;
           float azSpeed = dirSign * 1.15;
           float ySpeed = -0.34;
-          float headAz = startAz + azSpeed * prog;
-          float headY = startY + ySpeed * prog;
-
-          float dAz = wrapAzDelta(az, headAz);
-          vec2 delta = vec2(dAz * cosY, y - headY);
+          float headAz = (rAz * 2.0 - 1.0) * 3.14159265 + azSpeed * prog;
+          float headY = 0.36 + rY * 0.40 + ySpeed * prog;
+          vec2 delta = vec2(wrapAzDelta(az, headAz) * cosY, y - headY);
           vec2 sDir = normalize(vec2(azSpeed * 0.82, ySpeed));
           float along = dot(delta, sDir);
           float perp = abs(dot(delta, vec2(-sDir.y, sDir.x)));
-
-          float fade = smoothstep(0.0, 0.14, prog) * smoothstep(1.0, 0.68, prog);
-          float tailLen = 0.24;
-          float tailMask = smoothstep(-tailLen, 0.0, along) * smoothstep(0.016, -0.002, along);
-          float core = exp(-perp * 270.0) * tailMask;
-          float bloom = exp(-perp * 72.0) * tailMask * 0.42;
-          float headSpark = exp(-length(delta) * 95.0) * 1.35;
+          float tailLen = 0.22;
+          float line = step(perp, PIX * 0.85) * step(-tailLen, along) * step(along, PIX);
+          float tailBand = 1.0 - floor(clamp(-along / tailLen, 0.0, 1.0) * 3.0) / 3.0;
+          float vis = step(0.06, prog) * step(prog, 0.85);
           vec3 meteorCol = fm < 0.5
             ? vec3(0.32, 0.98, 1.0)
             : (fm < 1.5 ? vec3(1.0, 0.32, 0.88) : vec3(1.0, 0.88, 0.38));
-          col += (meteorCol * (bloom + core) + vec3(1.0) * (core * 0.85 + headSpark)) * fade;
+          vec3 c = along > -PIX * 3.0 ? vec3(1.0) : meteorCol;
+          col = mix(col, c, line * step(bay, tailBand) * vis);
         }
       }
     }
 
-    // Giant sliced retro horizon sun + subtle breathing glow rings
-    float sunRadius = 0.982;
-    float sunBreath = 0.86 + 0.14 * sin(uTime * 2.2);
-    if (sunDot > sunRadius) {
-      float sunGrad = clamp((dir.y - 0.02) / 0.28, 0.0, 1.0);
-      vec3 sunCol = mix(vec3(1.0, 0.16, 0.58), vec3(1.0, 0.94, 0.34), sunGrad);
-      float stripe = fract(dir.y * 42.0 - uTime * 0.18);
-      float cut = smoothstep(0.06, 0.22, sunGrad);
-      float sliceMask = step(0.18 * (1.0 - cut * 0.7), stripe);
-      float rimGlow = smoothstep(sunRadius + 0.006, sunRadius, sunDot);
-      col = mix(col, sunCol + vec3(0.28, 0.10, 0.22) * rimGlow * sunBreath, sliceMask);
-    } else if (sunDot > 0.905) {
-      float radial = clamp((sunRadius - sunDot) / 0.077, 0.0, 1.0);
-      float halo = pow(1.0 - radial, 2.2) * sunBreath;
-      // Subtle concentric breathing neon glow rings expanding gently from the sun
-      float ringWave = fract(radial * 2.8 - uTime * 0.28);
-      float ringPulse = exp(-abs(ringWave - 0.45) * 26.0) * pow(1.0 - radial, 1.5);
-      float innerRing = exp(-abs(radial - (0.14 + 0.03 * sin(uTime * 2.2))) * 42.0);
-      vec3 haloTint = mix(vec3(1.0, 0.24, 0.72), uAccentGlow, 0.45);
-      col += uAccentGlow * halo * 0.42 + haloTint * (ringPulse * 0.34 + innerRing * 0.36);
+    // Sliced retro horizon sun: banded disc, pixel-row slices, stepped halo rings
+    float sunR = 0.19;
+    float breath = 0.86 + 0.14 * step(0.0, sin(uTime * 2.2));
+    vec3 haloTint = mix(vec3(1.0, 0.24, 0.72), uAccentGlow, 0.45);
+    if (sunAng < sunR) {
+      float sunGrad = clamp((y - 0.02) / 0.28, 0.0, 1.0);
+      vec3 sunCol = mix(vec3(1.0, 0.16, 0.58), vec3(1.0, 0.94, 0.34), bandDither(sunGrad, 5.0, 0.5, bay));
+      float sliceRow = mod(pixId.y - floor(uTime * 4.0), 8.0);
+      float gapRows = floor(clamp(1.0 - sunGrad * 1.6, 0.0, 1.0) * 3.0 + 0.5);
+      float slice = step(gapRows, sliceRow);
+      float rim = step(sunR - PIX * 1.5, sunAng);
+      col = mix(col, mix(sunCol, vec3(1.0, 0.9, 0.95), rim * 0.5 * breath), slice);
+    } else if (sunAng < sunR + 0.22) {
+      float radial = (sunAng - sunR) / 0.22;
+      float halo = bandDither(1.0 - radial, 3.0, 0.5, bay);
+      col = mix(col, haloTint, halo * 0.32 * breath);
+      float ringR = fract(uTime * 0.28) * 0.22;
+      float ring = step(abs(sunAng - sunR - ringR), PIX * 0.7) * step(bay, 1.0 - ringR / 0.22);
+      col = mix(col, haloTint, ring * 0.7);
     }
 
-    // Jagged glowing wireframe horizon mountains with pulsing neon scan-lines
-    float mtnH = 0.03
-      + 0.075 * abs(sin(az * 4.0 + 0.4))
-      + 0.045 * abs(sin(az * 9.0 - 1.1))
-      + 0.025 * abs(sin(az * 19.0));
-    if (y < mtnH && y > -0.02) {
-      float edgeDist = mtnH - y;
-      vec3 mtnFill = mix(uSkyBottom * 0.65, vec3(0.08, 0.04, 0.18), 0.72);
-      // Pulsing neon wireframe grid lines across mountain flank
-      float wire = step(0.90, fract(az * 16.0)) + step(0.90, fract(y * 48.0));
-      float wireBreath = 0.76 + 0.24 * sin(uTime * 2.8 + az * 3.5);
-      // Rising glowing neon horizontal scan-line sweeping up the mountain range
-      float scanY = fract(uTime * 0.24) * 0.19 - 0.015;
-      float scanLine = exp(-abs(y - scanY) * 85.0);
-      float scanLine2 = exp(-abs(y - fract(uTime * 0.24 + 0.5) * 0.19 + 0.015) * 110.0) * 0.55;
-      mtnFill += uAccentGlow * clamp(wire, 0.0, 1.0) * 0.36 * wireBreath;
-      mtnFill += mix(uAccentGlow, vec3(1.0, 0.35, 0.92), 0.35) * (scanLine + scanLine2) * 0.52;
-      float rim = smoothstep(0.013, 0.0, edgeDist);
-      col = mix(mtnFill, uAccentGlow * (1.28 + 0.22 * sin(uTime * 3.2)), rim);
+    // Far wireframe range: hazy, lighter toward skyHorizon, accent rim
+    float farH = vrFarRange(az);
+    if (y < farH && y > -0.02) {
+      vec3 farCol = mix(mix(uSkyBottom * 0.6, uAccentGlow, 0.18), uSkyHorizon, 0.5);
+      float farDepth = (farH - y) / PIX;
+      farCol = mix(farCol, farCol * 0.82, step(9.0 + bay * 4.0, farDepth));
+      col = mix(farCol, mix(uAccentGlow, uSkyHorizon, 0.4), step(farDepth, 1.0));
     }
-    // Lower cyber horizon grid
+
+    // Near neon wireframe mountains: 2 flat bands, 1px wires, 1px scan line, bright rim
+    float mtnH = vrNearRange(az);
+    if (y < mtnH && y > -0.02) {
+      float depthPx = (mtnH - y) / PIX;
+      vec3 upper = mix(uSkyBottom * 0.65, vec3(0.12, 0.05, 0.24), 0.72);
+      vec3 lower = upper * 0.62;
+      vec3 mtnFill = mix(upper, lower, step(10.0 + bay * 5.0, depthPx));
+      float wire = max(step(fract(az * 16.0), PIX * 16.0), step(fract(y * 48.0), PIX * 48.0));
+      float wireOn = 0.76 + 0.24 * step(0.0, sin(uTime * 2.8 + az * 3.5));
+      mtnFill = mix(mtnFill, uAccentGlow * 0.8, wire * 0.45 * wireOn);
+      float scanY = fract(uTime * 0.24) * 0.19 - 0.015;
+      float scan = step(abs(y - scanY), PIX * 0.6);
+      mtnFill = mix(mtnFill, mix(uAccentGlow, vec3(1.0, 0.35, 0.92), 0.35), scan * 0.7);
+      float rim = step(depthPx, 1.5);
+      col = mix(mtnFill, uAccentGlow * (1.2 + 0.15 * step(0.0, sin(uTime * 3.2))), rim);
+    }
+
+    // Cyber floor grid: exactly-1px lines in perspective
     if (y <= -0.02) {
+      float gx = step(fract(az * 10.0), PIX * 10.0);
       float proj = 0.12 / max(0.02, -y);
-      float gx = abs(fract(az * 10.0) - 0.5);
-      float gz = abs(fract(proj - uTime * 0.25) - 0.5);
-      float gridLine = smoothstep(0.45, 0.49, max(gx, gz));
-      col += uAccentGlow * gridLine * 0.35 * smoothstep(-0.45, -0.02, y);
+      float dProj = min(0.5, 0.12 * PIX / max(0.0004, y * y));
+      float gz = step(fract(proj - uTime * 0.25), dProj);
+      float fade = 1.0 - bandDither(clamp((-y - 0.02) / 0.43, 0.0, 1.0), 3.0, 0.5, bay);
+      col = mix(col, uAccentGlow, max(gx, gz) * fade * 0.55);
     }
   } else if (uEraMode < 1.5) {
     // ------------------------------------------------------------------------
-    // ERA 1: SUPER 16-BIT (Two-layer sunlit pixel clouds, twinkling sparkles,
-    //        and crisp vibrant Mode-7 rolling parallax hills)
+    // ERA 1: SUPER16 (16-bit banded sky, pixel clouds, parallax hills)
     // ------------------------------------------------------------------------
-    // Subtle twinkling 16-bit pixel sky sparkles in upper sky
-    if (y > 0.22) {
-      vec2 spUv = vec2(az * 28.0, y * 46.0);
-      vec2 spCell = floor(spUv);
-      vec2 spF = fract(spUv) - 0.5;
-      float sh = hash12(spCell + 19.3);
-      if (sh > 0.984) {
-        float diamond = abs(spF.x) + abs(spF.y);
-        float tw = pow(0.5 + 0.5 * sin(uTime * (3.8 + fract(sh * 23.0) * 2.5) + sh * 95.0), 2.0);
-        float sparkMask = step(diamond, 0.16 + tw * 0.22);
+    // Plus-shaped sparkles in 6x6 pixel cells
+    if (y > 0.2) {
+      vec2 cell = floor(pixId / 6.0);
+      vec2 lp = pixId - cell * 6.0 - 2.0;
+      float sh = hash12(cell + 19.3);
+      if (sh > 0.965) {
+        float tw = fract(uTime * (0.5 + fract(sh * 23.0) * 0.6) + sh * 9.0);
+        float m = abs(lp.x) + abs(lp.y);
+        float sparkMask = (step(m, 0.5) + step(abs(m - 1.0), 0.1) * step(tw, 0.3)) * step(tw, 0.7);
         vec3 sparkCol = mix(vec3(1.0, 0.98, 0.85), uSunColor, 0.45);
-        col = mix(col, sparkCol, sparkMask * tw * 0.85 * smoothstep(0.22, 0.36, y));
+        col = mix(col, sparkCol, clamp(sparkMask, 0.0, 1.0) * 0.9);
       }
     }
 
-    // Background slower-drifting fluffy pixel clouds
-    if (y > 0.15 && y < 0.58) {
-      vec2 bgUv = vec2(az * 4.2 + uTime * 0.013, (y - 0.15) * 11.5);
-      vec2 pixBg = floor(bgUv * 11.0) / 11.0;
-      float nb = valueNoise(pixBg * 1.45 + 3.1) * 0.65 + valueNoise(pixBg * 3.2 + 7.4) * 0.35;
-      float bandB = smoothstep(0.15, 0.25, y) * smoothstep(0.58, 0.40, y);
-      float valB = nb * bandB;
-      if (valB > 0.47) {
-        float nbUp = valueNoise((pixBg + vec2(0.0, 0.24)) * 1.45 + 3.1) * 0.65
-          + valueNoise((pixBg + vec2(0.0, 0.24)) * 3.2 + 7.4) * 0.35;
-        float sunRimB = step(nbUp * bandB, 0.49);
-        vec3 bgBase = mix(uSkyHorizon, vec3(0.88, 0.94, 1.0), 0.72);
+    // Back cloud layer (hazy, 2x2 texels, slow drift)
+    if (y > 0.15 && y < 0.6) {
+      vec2 tex = floor(pixId / 2.0);
+      float drift = floor(uTime * 0.4);
+      vec2 freq = vec2(6.1, 16.7);
+      float d = cloudField(tex, vec2(2.0), drift, freq, 3.1, 0.15, 0.58);
+      if (d > 0.47) {
+        float dUp = cloudField(tex + vec2(0.0, 1.0), vec2(2.0), drift, freq, 3.1, 0.15, 0.58);
+        vec3 bgBase = mix(uSkyHorizon, vec3(0.88, 0.94, 1.0), 0.6);
         vec3 bgRim = mix(vec3(1.0, 0.99, 0.92), uSunColor, 0.38);
-        col = mix(bgBase, bgRim, sunRimB * 0.75);
+        col = mix(bgBase, bgRim, step(dUp, 0.47) * 0.75);
       }
     }
 
-    // Foreground faster-drifting fluffy pixel cumulus clouds with warm sunlit rims
-    if (y > 0.08 && y < 0.50) {
-      vec2 fgUv = vec2(az * 3.0 + uTime * 0.030, (y - 0.08) * 10.2);
-      vec2 pixFg = floor(fgUv * 9.0) / 9.0;
-      float n = valueNoise(pixFg * 1.38) * 0.65 + valueNoise(pixFg * 3.05 + 4.2) * 0.35;
-      float band = smoothstep(0.08, 0.18, y) * smoothstep(0.50, 0.31, y);
-      float density = n * band;
-      if (density > 0.45) {
-        float nTop = valueNoise((pixFg + vec2(0.0, 0.26)) * 1.38) * 0.65
-          + valueNoise((pixFg + vec2(0.0, 0.26)) * 3.05 + 4.2) * 0.35;
-        float topRim = step(nTop * band, 0.47);
-        float shade = smoothstep(0.45, 0.57, density);
-        vec3 underCol = mix(uSkyHorizon, vec3(0.75, 0.85, 0.99), 0.72);
-        vec3 bodyCol = mix(underCol, vec3(0.99, 0.99, 1.0), step(0.32, shade));
-        vec3 warmRimCol = mix(vec3(1.0, 0.98, 0.88), uSunColor, 0.52);
-        col = mix(bodyCol, warmRimCol, topRim);
+    // Front cloud layer: shaded underside, two body tones, warm sunlit top rim
+    if (y > 0.08 && y < 0.52) {
+      vec2 tex = floor(pixId / 2.0);
+      float drift = floor(uTime * 1.0);
+      vec2 freq = vec2(4.2, 14.0);
+      float d = cloudField(tex, vec2(2.0), drift, freq, 0.0, 0.08, 0.5);
+      if (d > 0.45) {
+        float dUp = cloudField(tex + vec2(0.0, 1.0), vec2(2.0), drift, freq, 0.0, 0.08, 0.5);
+        float dDn = cloudField(tex - vec2(0.0, 1.0), vec2(2.0), drift, freq, 0.0, 0.08, 0.5);
+        vec3 underCol = mix(uSkyHorizon, vec3(0.70, 0.80, 0.98), 0.7);
+        vec3 midCol = mix(underCol, vec3(0.99, 0.99, 1.0), 0.6);
+        vec3 bodyCol = mix(midCol, vec3(0.99, 0.99, 1.0), step(0.55 + (bay - 0.5) * 0.03, d));
+        bodyCol = mix(bodyCol, underCol, step(dDn, 0.45));
+        vec3 warmRim = mix(vec3(1.0, 0.98, 0.88), uSunColor, 0.52);
+        col = mix(bodyCol, warmRim, step(dUp, 0.45));
       }
     }
 
-    // Two vibrant layers of crisp 16-bit rolling pixel hills along horizon
-    float azQ = floor(az * 72.0) / 72.0;
-    float farHill = 0.058 + 0.044 * sin(azQ * 5.0 + 0.7) + 0.022 * sin(azQ * 11.0);
-    float nearHill = 0.024 + 0.034 * sin(azQ * 7.0 - 1.2) + 0.015 * sin(azQ * 15.0 + 0.5);
+    // Far hills: hazy, 2 bands + light rim
+    float farHill = 0.062 + 0.044 * sin(az * 5.0 + 0.7) + 0.022 * sin(az * 11.0);
     if (y < farHill && y > -0.04) {
-      vec3 farBase = mix(uSkyHorizon, uSkyBottom * 0.85 + vec3(0.08, 0.34, 0.28), 0.62);
-      float farCrest = smoothstep(0.012, 0.0, farHill - y);
-      col = mix(farBase, farBase * 1.22 + vec3(0.06, 0.14, 0.10), farCrest);
+      float depthPx = (farHill - y) / PIX;
+      vec3 farBase = mix(uSkyHorizon, uSkyBottom * 0.85 + vec3(0.08, 0.34, 0.28), 0.5);
+      vec3 farCol = mix(farBase, farBase * 0.86, step(10.0 + bay * 4.0, depthPx));
+      col = mix(farCol, farBase * 1.16 + vec3(0.05, 0.1, 0.08), step(depthPx, 1.5));
     }
+
+    // Near hills: saturated, 3 bands with dithered boundaries + bright crest
+    float nearHill = 0.028 + 0.034 * sin(az * 7.0 - 1.2) + 0.015 * sin(az * 15.0 + 0.5);
     if (y < nearHill && y > -0.04) {
-      float hillDepth = clamp((nearHill - y) / 0.085, 0.0, 1.0);
-      float hillBand = floor(hillDepth * 3.0) / 3.0;
-      vec3 nearBright = mix(uSkyBottom, vec3(0.20, 0.66, 0.28), 0.56);
-      vec3 nearDeep = nearBright * 0.76 + vec3(0.0, 0.04, 0.04);
-      vec3 nearCol = mix(nearBright, nearDeep, hillBand);
-      float topHighlight = smoothstep(0.009, 0.0, nearHill - y);
-      col = mix(nearCol, nearBright * 1.32 + vec3(0.14, 0.18, 0.04), topHighlight);
+      float depthPx = (nearHill - y) / PIX;
+      vec3 nearBright = mix(uSkyBottom, vec3(0.20, 0.70, 0.28), 0.62);
+      vec3 nearMid = nearBright * 0.82 + vec3(0.0, 0.02, 0.02);
+      vec3 nearDeep = nearBright * 0.64 + vec3(0.0, 0.03, 0.04);
+      vec3 nearCol = mix(nearBright, nearMid, step(6.0 + bay * 4.0, depthPx));
+      nearCol = mix(nearCol, nearDeep, step(16.0 + bay * 4.0, depthPx));
+      col = mix(nearCol, nearBright * 1.3 + vec3(0.14, 0.18, 0.04), step(depthPx, 1.5));
     }
   } else if (uEraMode < 2.5) {
     // ------------------------------------------------------------------------
-    // ERA 2: ADVANCE (Golden-amber crepuscular sunbeams, pulsing fortress
-    //        skyline windows & beacons, rising sunset ember glints)
+    // ERA 2: ADVANCE (sharp tiered arcade sunset backdrop)
     // ------------------------------------------------------------------------
-    float sunAz = atan(sunDir.x, sunDir.z);
-    float dAzSun = wrapAzDelta(az, sunAz);
+    // Banded warm horizon glow
+    float hg = bandDither(1.0 - clamp(abs(y) / 0.2, 0.0, 1.0), 3.0, 0.3, bay);
+    col = mix(col, uSunColor, hg * 0.3);
 
-    // Warm horizon atmospheric glow + low sunset orb glow
-    float horizonGlow = exp(-abs(y) * 8.5);
-    col += uSunColor * horizonGlow * 0.32;
-    float sunsetOrb = exp(-length(vec2(dAzSun * 1.35, (y - 0.10) * 2.3)) * 4.2);
-    col += mix(uSunColor, vec3(1.0, 0.76, 0.32), 0.5) * sunsetOrb * 0.38;
+    // Hard sunset orb with two stepped halo rings
+    float orbD = length(vec2(dAzSun, y - 0.1));
+    vec3 orbCol = mix(uSunColor, vec3(1.0, 0.95, 0.7), 0.5);
+    if (orbD < 0.055) {
+      col = mix(orbCol, vec3(1.0, 0.98, 0.88), step(orbD, 0.035));
+    } else if (orbD < 0.11) {
+      float ringMask = orbD < 0.08 ? step(0.5, bay) : step(0.75, bay);
+      col = mix(col, orbCol, ringMask * 0.55);
+    }
 
-    // Warm golden-amber crepuscular sunbeams fanning up from the horizon
-    if (y > -0.02 && y < 0.68) {
+    // Hard-edged wedge sunbeams with ordered-dither vertical fade
+    if (y > 0.0 && y < 0.55) {
       float fanAng = atan(dAzSun, max(0.03, y + 0.04));
-      float beam1 = pow(0.5 + 0.5 * sin(fanAng * 12.0 + uTime * 0.24), 3.0);
-      float beam2 = pow(0.5 + 0.5 * sin(fanAng * 20.0 - uTime * 0.17 + 1.1), 4.0);
-      float beamSpread = smoothstep(1.45, 0.0, abs(dAzSun));
-      float beamVert = smoothstep(-0.02, 0.07, y) * exp(-max(0.0, y) * 3.1);
+      float beam = step(0.66, 0.5 + 0.5 * sin(fanAng * 12.0 + uTime * 0.24));
+      float spread = step(abs(dAzSun), 1.3);
+      float vf = step(bay, 1.0 - y / 0.55);
       vec3 beamCol = mix(uSunColor, vec3(1.0, 0.68, 0.22), 0.48);
-      col += beamCol * (beam1 * 0.65 + beam2 * 0.35) * beamSpread * beamVert * 0.52;
+      col = mix(col, beamCol, beam * spread * vf * 0.22);
     }
 
-    // Stepped warm horizon clouds with sunlit amber lower edge
+    // Stratus cloud bars: wide 3x2 texels, amber lit underside
     if (y > 0.12 && y < 0.48) {
-      vec2 cuv = floor(vec2(az * 5.0 + uTime * 0.016, y * 14.0) * 6.0) / 6.0;
-      float cn = valueNoise(cuv * 1.6);
-      if (cn > 0.61) {
-        float cnLow = valueNoise((cuv - vec2(0.0, 0.25)) * 1.6);
-        float warmEdge = step(cnLow, 0.61);
-        vec3 cloudFill = mix(uSunColor, vec3(1.0, 0.90, 0.78), 0.50);
-        vec3 cloudRim = vec3(1.0, 0.80, 0.38);
-        col = mix(col, mix(cloudFill, cloudRim, warmEdge * 0.7), 0.70);
+      vec2 tex = floor(pixId / vec2(3.0, 2.0));
+      float drift = floor(uTime * 0.5);
+      vec2 freq = vec2(8.0, 22.0);
+      float d = cloudField(tex, vec2(3.0, 2.0), drift, freq, 1.7, 0.12, 0.48);
+      if (d > 0.5) {
+        float dDn = cloudField(tex - vec2(0.0, 1.0), vec2(3.0, 2.0), drift, freq, 1.7, 0.12, 0.48);
+        vec3 cloudFill = mix(uSunColor, vec3(1.0, 0.9, 0.78), 0.5);
+        vec3 cloudRim = vec3(1.0, 0.8, 0.38);
+        col = mix(col, mix(cloudFill, cloudRim, step(dDn, 0.5)), 0.8);
       }
     }
 
-    // Subtle rising ember / dust glints drifting upward in the sunset sky
-    if (y > 0.02 && y < 0.55) {
-      float sway = sin(y * 18.0 + uTime * 0.95) * 0.014;
-      vec2 emUv = vec2((az + sway) * 36.0, (y - uTime * 0.036) * 58.0);
-      vec2 emCell = floor(emUv);
-      vec2 emF = fract(emUv) - 0.5;
-      float eh = hash12(emCell + 41.2);
-      if (eh > 0.978) {
-        float pulse = 0.45 + 0.55 * sin(uTime * (4.5 + fract(eh * 31.0) * 3.0) + eh * 80.0);
-        float dist = length(emF);
-        float glint = smoothstep(0.28, 0.04, dist) * pulse;
-        float vertFade = smoothstep(0.02, 0.12, y) * smoothstep(0.55, 0.26, y);
-        col += vec3(1.0, 0.76, 0.32) * glint * vertFade * 0.85;
+    // Rising ember pixels (1px per 4x4 cell, scrolling one row at a time)
+    if (y > 0.02 && y < 0.5) {
+      vec2 ep = vec2(pixId.x, pixId.y - floor(uTime * 8.0));
+      vec2 eCell = floor(ep / 4.0);
+      vec2 eLp = ep - eCell * 4.0;
+      float eh = hash12(eCell + 41.2);
+      if (eh > 0.975 && eLp.x == 1.0 && eLp.y == 1.0) {
+        float on = step(0.3, fract(uTime * (1.5 + fract(eh * 31.0)) + eh * 5.0));
+        col = mix(col, vec3(1.0, 0.76, 0.32), on * (y > 0.08 ? 0.9 : 0.9 * step(0.5, bay)));
       }
     }
 
-    // Blocky fortress / skyline towers circling horizon with pulsing beacon windows
+    vec3 fortCol = mix(uSkyBottom * 0.5, vec3(0.14, 0.10, 0.18), 0.68);
+
+    // Far city tier: hazy, lighter toward skyHorizon, sun-tinted roof rim
+    float farSlot = floor((az + 3.14159) * 22.0);
+    float farRand = hash12(vec2(farSlot, 3.0));
+    float farTowerH = floor((0.045 + farRand * 0.06) / (2.0 * PIX)) * 2.0 * PIX;
+    if (y < farTowerH && y > -0.03) {
+      vec3 farCol = mix(fortCol, uSkyHorizon, 0.55);
+      float depthPx = (farTowerH - y) / PIX;
+      col = mix(farCol, mix(farCol, uSunColor, 0.45), step(depthPx, 1.0));
+    }
+
+    // Near fortress skyline: flat lit/shadow faces, 1px sunlit roof rim, 2x2 windows
     float towerSlot = floor((az + 3.14159) * 14.0);
     float towerRand = hash12(vec2(towerSlot, 7.0));
     float towerH = 0.025 + step(0.42, towerRand) * (0.04 + towerRand * 0.08);
     float notch = step(0.5, fract((az + 3.14159) * 42.0)) * 0.008;
     float fullH = towerH + notch;
+    float slotFrac = fract((az + 3.14159) * 14.0);
     if (y < fullH && y > -0.03) {
-      vec3 fortCol = mix(uSkyBottom * 0.5, vec3(0.14, 0.10, 0.18), 0.68);
-      // Warm backlit sunset rim along tower roofline
-      float roofRim = smoothstep(0.008, 0.0, fullH - y);
-      fortCol += uSunColor * roofRim * 0.38;
-
-      // Softly pulsing / blinking warm beacon windows on towers
-      float wx = fract((az + 3.14159) * 42.0);
-      float wy = fract(y * 72.0);
-      float winMask = step(0.32, wx) * step(wx, 0.68) * step(0.35, wy) * step(wy, 0.72);
-      vec2 winId = vec2(floor((az + 3.14159) * 42.0), floor(y * 72.0));
-      float winHash = hash12(winId);
+      float depthPx = (fullH - y) / PIX;
+      vec3 face = mix(fortCol * 1.25 + vec3(0.03, 0.02, 0.0), fortCol, step(0.3, slotFrac));
+      face = mix(face, face * 0.78, step(18.0 + bay * 4.0, depthPx));
+      face = mix(face, mix(face, uSunColor, 0.55), step(depthPx, 1.0));
+      vec2 wp = mod(pixId, 4.0);
+      float winMask = step(1.0, wp.x) * step(wp.x, 2.0) * step(1.0, wp.y) * step(wp.y, 2.0);
+      float winHash = hash12(floor(pixId / 4.0));
       float winOn = step(0.53, winHash);
-      float winSpeed = 1.6 + fract(winHash * 17.0) * 3.4;
-      float winPulse = 0.42 + 0.58 * (0.5 + 0.5 * sin(uTime * winSpeed + winHash * 65.0));
-      // Occasional top-floor warm amber beacon blink
-      float isBlinkBeacon = step(0.84, winHash);
-      float blink = mix(winPulse, step(0.35, fract(uTime * 0.85 + winHash * 11.0)), isBlinkBeacon * 0.65);
+      float blink = step(0.3, fract(uTime * (0.3 + fract(winHash * 17.0) * 0.6) + winHash * 6.0));
       vec3 winCol = mix(uAccentGlow * 1.2 + vec3(0.32, 0.20, 0.02), vec3(1.0, 0.88, 0.42), 0.45);
-      col = mix(fortCol, winCol * (0.65 + 0.55 * blink), winMask * winOn * step(0.01, y));
-    } else if (towerRand > 0.74 && y >= fullH && y < fullH + 0.016) {
-      // Softly blinking warm beacon spire atop the tallest fortress towers
-      float centerDist = abs(fract((az + 3.14159) * 14.0) - 0.5);
-      if (centerDist < 0.08) {
-        float beaconPulse = 0.35 + 0.65 * (0.5 + 0.5 * sin(uTime * 3.8 + towerSlot * 2.7));
-        float bGlow = exp(-length(vec2(centerDist * 16.0, (y - (fullH + 0.007)) * 140.0)) * 2.2);
-        col += vec3(1.0, 0.55, 0.18) * bGlow * beaconPulse * 1.15;
-      }
+      float winVis = winMask * winOn * step(0.01, y) * step(2.0, depthPx);
+      col = mix(face, winCol * (0.7 + 0.3 * blink), winVis);
+    } else if (towerRand > 0.74 && y >= fullH && y < fullH + 2.0 * PIX) {
+      // 2x2 blinking beacon atop the tallest towers
+      float centerPx = abs(slotFrac - 0.5) / (14.0 * PIX);
+      float beaconOn = step(0.0, sin(uTime * 3.8 + towerSlot * 2.7));
+      col = mix(col, vec3(1.0, 0.55, 0.18), step(centerPx, 1.0) * beaconOn);
     }
   } else {
     // ------------------------------------------------------------------------
-    // ERA 3: ULTRA 64 (Radiant sun-flare corona shimmer rays, two-layer sunlit
-    //        alpine clouds, bright snow-capped peaks with atmospheric crispness)
+    // ERA 3: ULTRA64 (sunny sky, layered mountains & coast)
     // ------------------------------------------------------------------------
-    // Sun disc + radiant rotating sun-flare corona shimmer rays
-    if (sunDot > 0.992) {
-      col = mix(uSunColor, vec3(1.0), 0.88);
-    } else if (sunDot > 0.80) {
+    // Hard sun disc + 1px ring + stepped corona + dithered rotating rays
+    float sunR = 0.072;
+    vec3 flareTint = mix(uSunColor, vec3(1.0, 0.98, 0.90), 0.55);
+    if (sunAng < sunR) {
+      col = mix(mix(uSunColor, vec3(1.0), 0.88), uSunColor, step(sunR - PIX * 1.5, sunAng));
+    } else if (sunAng < sunR + 0.3) {
+      float radial = (sunAng - sunR) / 0.3;
+      float corona = bandDither(1.0 - radial, 3.0, 0.5, bay);
+      col = mix(col, flareTint, corona * 0.38);
       vec3 sunRight = normalize(cross(vec3(0.0, 1.0, 0.0), sunDir));
       vec3 sunUp = cross(sunDir, sunRight);
       float sunPhi = atan(dot(dir, sunUp), dot(dir, sunRight));
-
-      float coreFlare = pow(clamp((sunDot - 0.90) / 0.092, 0.0, 1.0), 2.8);
-      float rayEnv = pow(clamp((sunDot - 0.80) / 0.192, 0.0, 1.0), 2.2);
-      float raysA = pow(0.5 + 0.5 * sin(sunPhi * 8.0 + uTime * 0.48), 4.0);
-      float raysB = pow(0.5 + 0.5 * sin(sunPhi * 14.0 - uTime * 0.32 + 0.7), 5.0);
-      float coronaRing = exp(-abs(sunDot - 0.968) * 145.0) * (0.72 + 0.28 * sin(uTime * 3.0 + sunPhi * 4.0));
-      vec3 flareTint = mix(uSunColor, vec3(1.0, 0.98, 0.90), 0.55);
-      col += uSunColor * coreFlare * 0.58 + flareTint * ((raysA * 0.55 + raysB * 0.45) * rayEnv * 0.42 + coronaRing * 0.28);
+      float rays = step(0.82, 0.5 + 0.5 * sin(sunPhi * 8.0 + uTime * 0.48));
+      col = mix(col, flareTint, rays * step(0.5, bay) * (1.0 - radial) * 0.45);
     }
 
-    // Layer 1 (far high-altitude alpine cirrus clouds)
+    // Far high cloud layer: hazy and flat
     if (y > 0.18 && y < 0.68) {
-      vec2 cuvFar = vec2(az * 3.6 - uTime * 0.009, y * 9.0);
-      float cnFar = valueNoise(cuvFar * 1.9 + 5.2) * 0.62 + valueNoise(cuvFar * 4.5 + 1.3) * 0.38;
-      float bandFar = smoothstep(0.18, 0.30, y) * smoothstep(0.68, 0.44, y);
-      float maskFar = smoothstep(0.50, 0.61, cnFar * bandFar);
-      vec3 farCloudCol = mix(vec3(0.92, 0.96, 1.0), vec3(1.0, 0.99, 0.94), 0.45);
-      col = mix(col, farCloudCol, maskFar * 0.58);
-    }
-
-    // Layer 2 (near crisp alpine cumulus clouds with sunlit silver-gold tops)
-    if (y > 0.10 && y < 0.52) {
-      vec2 cuvNear = vec2(az * 2.5 - uTime * 0.022, y * 7.2);
-      float cn = valueNoise(cuvNear * 1.75) * 0.65 + valueNoise(cuvNear * 4.1 + 2.1) * 0.35;
-      float cnUp = valueNoise((cuvNear + vec2(0.0, 0.26)) * 1.75) * 0.65
-        + valueNoise((cuvNear + vec2(0.0, 0.26)) * 4.1 + 2.1) * 0.35;
-      float band = smoothstep(0.10, 0.20, y) * smoothstep(0.52, 0.32, y);
-      float mask = smoothstep(0.46, 0.56, cn * band);
-      if (mask > 0.01) {
-        float topCrest = clamp((cn - cnUp) * 3.8 + 0.35, 0.0, 1.0);
-        vec3 cloudShadow = mix(uSkyHorizon, vec3(0.74, 0.84, 0.96), 0.65);
-        vec3 cloudTop = mix(vec3(1.0, 0.995, 0.96), uSunColor, 0.36);
-        vec3 cloudCol = mix(cloudShadow, cloudTop, smoothstep(0.22, 0.78, topCrest));
-        col = mix(col, cloudCol, mask * 0.88);
+      vec2 tex = floor(pixId / 2.0);
+      float drift = -floor(uTime * 0.35);
+      vec2 freq = vec2(6.8, 17.0);
+      float d = cloudField(tex, vec2(2.0), drift, freq, 5.2, 0.2, 0.66);
+      if (d > 0.52) {
+        float dUp = cloudField(tex + vec2(0.0, 1.0), vec2(2.0), drift, freq, 5.2, 0.2, 0.66);
+        vec3 farCloud = mix(uSkyHorizon, vec3(0.97, 0.98, 1.0), 0.6);
+        col = mix(farCloud, vec3(1.0, 0.99, 0.95), step(dUp, 0.52) * 0.7);
       }
     }
 
-    // Distant faint atmospheric alpine peaks peeking behind foreground ridge
-    float farRidge = 0.068
-      + 0.062 * abs(sin(az * 4.0 - 0.5))
-      + 0.032 * abs(sin(az * 10.0 + 1.4));
-    if (y < farRidge && y > -0.04) {
-      vec3 farPeakCol = mix(uSkyHorizon, vec3(0.56, 0.72, 0.92), 0.55);
-      float farSnow = smoothstep(farRidge - 0.024, farRidge - 0.004, y);
-      col = mix(farPeakCol, mix(uSkyHorizon, vec3(0.95, 0.98, 1.0), 0.78), farSnow * 0.75);
+    // Near cumulus: shadowed underside, white body, warm sunlit crest
+    if (y > 0.1 && y < 0.52) {
+      vec2 tex = floor(pixId / 2.0);
+      float drift = -floor(uTime * 0.9);
+      vec2 freq = vec2(4.4, 13.0);
+      float d = cloudField(tex, vec2(2.0), drift, freq, 0.0, 0.1, 0.5);
+      if (d > 0.48) {
+        float dUp = cloudField(tex + vec2(0.0, 1.0), vec2(2.0), drift, freq, 0.0, 0.1, 0.5);
+        float dDn = cloudField(tex - vec2(0.0, 1.0), vec2(2.0), drift, freq, 0.0, 0.1, 0.5);
+        vec3 shadowCol = mix(uSkyHorizon, vec3(0.72, 0.82, 0.96), 0.65);
+        vec3 bodyCol = mix(shadowCol, vec3(1.0), step(0.53 + (bay - 0.5) * 0.03, d) * 0.85 + 0.15);
+        bodyCol = mix(bodyCol, shadowCol, step(dDn, 0.48));
+        vec3 topCol = mix(vec3(1.0, 0.995, 0.96), uSunColor, 0.36);
+        col = mix(bodyCol, topCol, step(dUp, 0.48));
+      }
     }
 
-    // Snow-capped jagged alpine mountain ring with bright atmospheric crispness
-    float ridge1 = 0.045
-      + 0.085 * abs(sin(az * 3.0 + 0.8))
-      + 0.042 * abs(sin(az * 8.0 - 0.4))
-      + 0.022 * abs(sin(az * 17.0 + 1.3));
-    if (y < ridge1 && y > -0.04) {
-      float slopeDir = cos(az * 3.0 + 0.8) + 0.5 * cos(az * 8.0 - 0.4);
-      vec3 rockLit = mix(uSkyBottom, vec3(0.40, 0.50, 0.68), 0.58);
-      vec3 rockShadow = rockLit * 0.62;
-      vec3 rockCol = slopeDir > 0.0 ? rockLit : rockShadow;
-      // Snow cap near peaks
-      float snowLine = ridge1 - 0.034 - 0.012 * sin(az * 13.0);
-      float isSnow = smoothstep(snowLine - 0.008, snowLine + 0.008, y);
-      vec3 snowCol = slopeDir > 0.0 ? vec3(0.99, 0.995, 1.0) : vec3(0.78, 0.88, 0.98);
-      vec3 mtnCol = mix(rockCol, snowCol, isSnow * step(0.062, ridge1));
-      // Crisp sunlit ice-gold rim highlight along alpine crest
-      float crestRim = smoothstep(0.009, 0.0, ridge1 - y) * step(0.0, slopeDir);
-      mtnCol += mix(vec3(0.92, 0.98, 1.0), uSunColor, 0.4) * crestRim * 0.35;
-      // Bright crisp alpine valley mist hugging base of peaks
-      float baseMist = smoothstep(0.055, -0.02, y);
-      col = mix(mtnCol, mix(uSkyHorizon, vec3(0.90, 0.96, 1.0), 0.48), baseMist * 0.32);
+    // Far range: hazy blue, lit/shadow faces, pale dithered snow caps
+    float farRidge = u64FarRange(az);
+    if (y < farRidge && y >= 0.0) {
+      float slope = u64FarRange(az + PIX) - u64FarRange(az - PIX);
+      vec3 farLit = mix(uSkyHorizon, vec3(0.52, 0.66, 0.9), 0.42);
+      vec3 farCol = slope > 0.0 ? farLit : mix(farLit * 0.86, uSkyHorizon, 0.15);
+      float snow = step(farRidge - 0.022 + (bay - 0.5) * 2.0 * PIX, y);
+      col = mix(farCol, mix(uSkyHorizon, vec3(0.96, 0.98, 1.0), 0.7), snow * 0.8);
+    }
+
+    // Mid alpine ridge: 3 flat rock bands, dithered snowline, sunlit 1px crest
+    float ridge = u64Alpine(az);
+    if (y < ridge && y >= 0.0) {
+      float slope = u64Alpine(az + PIX) - u64Alpine(az - PIX);
+      bool lit = slope > 0.0;
+      float depthPx = (ridge - y) / PIX;
+      vec3 rockLit = mix(uSkyBottom, vec3(0.42, 0.52, 0.74), 0.6);
+      vec3 rockCol = lit ? rockLit : rockLit * 0.64 + vec3(0.0, 0.01, 0.04);
+      rockCol = mix(rockCol, rockCol * 0.84, step(16.0 + bay * 4.0, depthPx));
+      float snowLine = ridge - 0.034 - 0.012 * sin(az * 13.0);
+      float isSnow = step(snowLine + (bay - 0.5) * 2.0 * PIX, y) * step(0.062, ridge);
+      vec3 snowCol = lit ? vec3(0.99, 0.995, 1.0) : vec3(0.76, 0.86, 0.98);
+      vec3 mtnCol = mix(rockCol, snowCol, isSnow);
+      float crest = step(depthPx, 1.0) * (lit ? 1.0 : 0.0);
+      mtnCol = mix(mtnCol, mix(vec3(1.0), uSunColor, 0.4), crest * 0.8);
+      // Banded valley haze at the base (solid lower band + 50% dither band)
+      float haze = y < 0.012 ? 0.32 : (y < 0.024 ? 0.32 * step(0.5, bay) : 0.0);
+      col = mix(mtnCol, mix(uSkyHorizon, vec3(0.9, 0.96, 1.0), 0.5), haze);
+    }
+
+    // Sea strip below the horizon: banded, bright 1px horizon line, glint pixels
+    if (y < 0.0 && y > -0.08) {
+      vec3 seaFar = mix(uSkyHorizon, vec3(0.12, 0.42, 0.74), 0.55);
+      vec3 seaNear = mix(uSkyTop, vec3(0.04, 0.24, 0.52), 0.5);
+      vec3 sea = mix(seaFar, seaNear, bandDither(-y / 0.08, 3.0, 0.5, bay));
+      sea = mix(sea, mix(uSkyHorizon, vec3(1.0), 0.5), step(-PIX, y));
+      float glint = step(0.988, hash12(pixId + floor(uTime * 3.0) * 7.31));
+      col = mix(sea, vec3(1.0, 0.99, 0.94), glint * step(abs(dAzSun), 0.6));
+    }
+
+    // Near coastal headlands: saturated, 2 bands + bright grass rim
+    float coast = u64Coast(az);
+    if (y < coast && y > -0.08) {
+      float depthPx = (coast - y) / PIX;
+      vec3 grass = mix(uSkyBottom, vec3(0.26, 0.70, 0.30), 0.62);
+      vec3 cliff = grass * 0.7 + vec3(0.04, 0.02, 0.0);
+      vec3 coastCol = mix(grass, cliff, step(5.0 + bay * 3.0, depthPx));
+      col = mix(coastCol, grass * 1.25 + vec3(0.1, 0.12, 0.02), step(depthPx, 1.0));
     }
   }
 
@@ -504,6 +588,7 @@ export class ProceduralSkybox {
     this.material.uniforms.uEraMode.value = ERA_MODE_MAP[era] ?? 3;
   }
 
+  /** Allocation-free per-viewport update (time uniform + camera-centred dome). */
   update(timeSec: number, cameraPos: THREE.Vector3): void {
     this.material.uniforms.uTime.value = timeSec;
     this.mesh.position.copy(cameraPos);

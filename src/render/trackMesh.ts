@@ -38,6 +38,17 @@ import {
   createRoadTexture,
   createStartLineTexture,
 } from '../assets/proceduralArt.js';
+import {
+  createAwningTexture,
+  createBarrierTexture,
+  createBuildingFacadeTexture,
+  createGrandstandFacadeTexture,
+  createPropSpriteTexture,
+  createPylonTexture,
+  createTurnArrowSignTexture,
+  getPropSpriteAspect,
+  type PropSpriteKind,
+} from '../assets/eraTrackArt.js';
 
 export interface SceneGeometryHandle {
   root: THREE.Group;
@@ -302,6 +313,8 @@ function buildClosedRibbonGeometry(
 
 /**
  * Extrudes crisp rectangular guardrail walls along segments where `enabledFn(sm)` is true.
+ * UVs: u runs ALONG the track (`uvPeriod` meters per texture repeat), v runs from the wall
+ * base (0) to its top (1) on both vertical faces; the top cap samples the top trim row.
  */
 function buildWallExtrusionGeometry(
   samples: readonly SplineSample[],
@@ -309,25 +322,44 @@ function buildWallExtrusionGeometry(
   offsetFromCenter: (sm: SplineSample) => number,
   height: number,
   thickness: number,
-  enabledFn: (sm: SplineSample) => boolean
+  enabledFn: (sm: SplineSample) => boolean,
+  uvPeriod = 6
 ): THREE.BufferGeometry {
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
   const n = samples.length;
+  const closingDist =
+    n > 1
+      ? samples[n - 1].dist +
+        Math.hypot(
+          samples[0].x - samples[n - 1].x,
+          samples[0].y - samples[n - 1].y,
+          samples[0].z - samples[n - 1].z
+        )
+      : 1;
 
+  // Per-corner v coordinates for the current quad (a, b, c, d) — set before each pushQuad
+  const quadV = [0, 0, 0, 0];
   const pushQuad = (
     a: THREE.Vector3,
     b: THREE.Vector3,
     c: THREE.Vector3,
     d: THREE.Vector3,
-    v0: number,
-    v1: number
+    u0: number,
+    u1: number
   ): void => {
     const base = positions.length / 3;
     positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, d.x, d.y, d.z);
-    uvs.push(0, v0, 1, v0, 1, v1, 0, v1);
+    // a & b sit on the s0 ring, c & d on the s1 ring
+    uvs.push(u0, quadV[0], u0, quadV[1], u1, quadV[2], u1, quadV[3]);
     indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  };
+  const setQuadV = (va: number, vb: number, vc: number, vd: number): void => {
+    quadV[0] = va;
+    quadV[1] = vb;
+    quadV[2] = vc;
+    quadV[3] = vd;
   };
 
   const pIn0 = new THREE.Vector3();
@@ -363,17 +395,25 @@ function buildWallExtrusionGeometry(
     fillRing(s0, pIn0, pOut0, pInTop0, pOutTop0);
     fillRing(s1, pIn1, pOut1, pInTop1, pOutTop1);
 
-    const v0 = s0.dist / 6;
-    const v1 = (i === n - 1 ? s0.dist + 2 : s1.dist) / 6;
+    const period = Math.max(0.5, uvPeriod);
+    const u0 = s0.dist / period;
+    const u1 = (i === n - 1 ? closingDist : s1.dist) / period;
+    const capV = 0.985;
 
     if (side === 1) {
-      pushQuad(pIn0, pInTop0, pInTop1, pIn1, v0, v1);
-      pushQuad(pOutTop0, pOut0, pOut1, pOutTop1, v0, v1);
-      pushQuad(pInTop0, pOutTop0, pOutTop1, pInTop1, v0, v1);
+      setQuadV(0, 1, 1, 0);
+      pushQuad(pIn0, pInTop0, pInTop1, pIn1, u0, u1);
+      setQuadV(1, 0, 0, 1);
+      pushQuad(pOutTop0, pOut0, pOut1, pOutTop1, u0, u1);
+      setQuadV(capV, capV, capV, capV);
+      pushQuad(pInTop0, pOutTop0, pOutTop1, pInTop1, u0, u1);
     } else {
-      pushQuad(pInTop0, pIn0, pIn1, pInTop1, v0, v1);
-      pushQuad(pOut0, pOutTop0, pOutTop1, pOut1, v0, v1);
-      pushQuad(pOutTop0, pInTop0, pInTop1, pOutTop1, v0, v1);
+      setQuadV(1, 0, 0, 1);
+      pushQuad(pInTop0, pIn0, pIn1, pInTop1, u0, u1);
+      setQuadV(0, 1, 1, 0);
+      pushQuad(pOut0, pOutTop0, pOutTop1, pOut1, u0, u1);
+      setQuadV(capV, capV, capV, capV);
+      pushQuad(pOutTop0, pInTop0, pInTop1, pOutTop1, u0, u1);
     }
   }
 
@@ -428,6 +468,29 @@ function createWedgeRampGeometry(width: number, height: number, length: number):
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Two intersecting upright quads (pivot at the base, y = 0..height) for alpha-tested
+ * pixel-art billboards that read from every chase-camera angle.
+ */
+function createCrossQuadGeometry(width: number, height: number): THREE.BufferGeometry {
+  const hw = width * 0.5;
+  const positions = new Float32Array([
+    -hw, 0, 0,   hw, 0, 0,   hw, height, 0,   -hw, height, 0,
+    0, 0, -hw,   0, 0, hw,   0, height, hw,   0, height, -hw,
+  ]);
+  const normals = new Float32Array([
+    0, 0, 1,  0, 0, 1,  0, 0, 1,  0, 0, 1,
+    1, 0, 0,  1, 0, 0,  1, 0, 0,  1, 0, 0,
+  ]);
+  const uvs = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1]);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
   return geo;
 }
 
@@ -737,8 +800,16 @@ function buildStartGantry(
   };
 }
 
+interface SceneryFootprint {
+  x: number;
+  z: number;
+  r: number;
+}
+
 interface SceneryController {
   group: THREE.Group;
+  /** Horizontal footprints of every placed prop (used to keep corner signs from clipping props). */
+  footprints: SceneryFootprint[];
   update: (timeSec: number) => void;
 }
 
@@ -804,6 +875,46 @@ export interface SafeSceneryPlacement {
   yaw: number;
   lateralMeters: number;
   sample: SplineSample;
+  /** Signed horizontal curvature (rad/m) at the anchor; + = left-hand bend, - = right-hand. */
+  curvature: number;
+  /** True when a TALL structure could only be placed on the inside of a tight bend. */
+  insideApex: boolean;
+}
+
+/** Tall roadside structures that can wall off the chase-camera sightline through an apex. */
+const TALL_SCENERY_KINDS: ReadonlySet<SceneryKind> = new Set<SceneryKind>([
+  'building',
+  'pillar',
+  'grandstand',
+  'volcano',
+]);
+/** |curvature| (rad/m) above which a bend counts as tight for tall-prop biasing (~60 m radius). */
+const TIGHT_BEND_CURVATURE = 0.016;
+/** Extra back-row offset (m) when a tall prop is flipped to the outside, so it never stacks on its pair. */
+const OUTSIDE_FLIP_BACK_ROW = 6.0;
+
+/**
+ * Signed horizontal curvature (rad / m) of the compiled spline around sample `index`, smoothed
+ * across ±`halfWindowMeters`. Positive = LEFT-hand bend (yaw increasing), negative = RIGHT-hand.
+ * The OUTSIDE of a bend is therefore the +R side for positive curvature and -R for negative.
+ */
+export function getTrackCurvatureAtIndex(
+  compiled: CompiledTrack,
+  index: number,
+  halfWindowMeters = 12
+): number {
+  const samples = compiled.samples;
+  const n = samples.length;
+  if (n < 3) return 0;
+  const spacing = Math.max(0.25, compiled.totalLength / n);
+  const w = Math.max(1, Math.min(Math.floor(n / 3), Math.round(halfWindowMeters / spacing)));
+  const i = ((index % n) + n) % n;
+  const a = samples[(i - w + n) % n];
+  const b = samples[(i + w) % n];
+  let dy = b.yaw - a.yaw;
+  while (dy > Math.PI) dy -= Math.PI * 2;
+  while (dy < -Math.PI) dy += Math.PI * 2;
+  return dy / (2 * w * spacing);
 }
 
 function getDrivableCorridorHalfWidth(sm: SplineSample, side: -1 | 1): number {
@@ -851,6 +962,7 @@ export function resolveSafeSceneryPlacement(
 ): SafeSceneryPlacement | null {
   const sm = sampleSplineAtS(compiled, sc.s);
   const scale = sc.scale ?? 1.0;
+  const curvature = getTrackCurvatureAtIndex(compiled, sm.index);
 
   // Overhead spanning structures (arch & ringGate) are centered on the track spline
   if (sc.kind === 'arch' || sc.kind === 'ringGate') {
@@ -861,6 +973,8 @@ export function resolveSafeSceneryPlacement(
       yaw: sm.yaw,
       lateralMeters: 0,
       sample: sm,
+      curvature,
+      insideApex: false,
     };
   }
 
@@ -883,11 +997,21 @@ export function resolveSafeSceneryPlacement(
   const ux = sm.rx / hLen;
   const uz = sm.rz / hLen;
 
+  // Tall structures requested on the INSIDE of a tight bend are biased to the OUTER radius so
+  // the chase cam keeps an airy sightline through the apex at speed.
+  const tightBend = Math.abs(curvature) >= TIGHT_BEND_CURVATURE;
+  const outsideSide: -1 | 1 = curvature > 0 ? 1 : -1;
+  const isTall = TALL_SCENERY_KINDS.has(sc.kind);
+  const preferOutside = isTall && tightBend && rawSignedSide !== outsideSide;
+  const firstSide: -1 | 1 = preferOutside ? outsideSide : rawSignedSide;
+
   // Try preferred side first, then opposite side if inside-curve encroaches on adjacent track
-  for (const side of [rawSignedSide, (-rawSignedSide as -1 | 1)] as const) {
+  for (const side of [firstSide, (-firstSide as -1 | 1)] as const) {
     const corridor = getDrivableCorridorHalfWidth(sm, side);
     const minAbsMeters = corridor + extraBuffer + propRadius;
-    const finalAbsMeters = Math.max(requestedAbsMeters, minAbsMeters);
+    // Flipped tall props sit one row further back so they never stack onto their paired prop
+    const backRow = preferOutside && side === outsideSide ? OUTSIDE_FLIP_BACK_ROW + propRadius : 0;
+    const finalAbsMeters = Math.max(requestedAbsMeters, minAbsMeters) + backRow;
     const signedMeters = side * finalAbsMeters;
     const wx = sm.x + ux * signedMeters;
     const wy = sm.y + sm.ry * signedMeters;
@@ -901,6 +1025,8 @@ export function resolveSafeSceneryPlacement(
         yaw: sm.yaw,
         lateralMeters: signedMeters,
         sample: sm,
+        curvature,
+        insideApex: isTall && tightBend && side !== outsideSide,
       };
     }
   }
@@ -912,28 +1038,45 @@ export function resolveSafeSceneryPlacement(
  * Populates instanced & grouped animated scenery props for all 16 SceneryKind types!
  * Zero per-frame allocations in update(), clean ResourceTracker disposal.
  */
+interface SceneryItem {
+  anchor: SceneryAnchor;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  scale: number;
+  /** Vertical profile multiplier (< 1 for tall structures stranded on a tight inside apex). */
+  heightMul: number;
+  sm: SplineSample;
+}
+
+/** Brightness gain applied to instance tints of grey-painted pixel sprite crowns. */
+const SPRITE_TINT_GAIN = 1.35;
+
 function buildSceneryProps(
   track: TrackDef,
   compiled: CompiledTrack,
   tracker: ResourceTracker
 ): SceneryController {
   const group = new THREE.Group();
-  const byKind = new Map<
-    SceneryKind,
-    Array<{
-      anchor: SceneryAnchor;
-      x: number;
-      y: number;
-      z: number;
-      yaw: number;
-      scale: number;
-      sm: SplineSample;
-    }>
-  >();
+  const byKind = new Map<SceneryKind, SceneryItem[]>();
+  const footprints: SceneryFootprint[] = [];
+  const era = track.era;
+  const isVr = era === 'vr';
+  // 16-bit flat-plane & handheld eras dress foliage as crisp pixel-art cross-quad sprites
+  const spriteFoliage = era === 'super16' || era === 'advance';
 
   for (const sc of track.scenery) {
     const placed = resolveSafeSceneryPlacement(compiled, sc);
     if (!placed) continue;
+    let scale = sc.scale ?? 1.0;
+    let heightMul = 1.0;
+    if (placed.insideApex) {
+      // Tall structure stuck on a tight inside apex: render it low-profile (never larger than
+      // its placement footprint) so the chase cam stays airy at 220+ km/h.
+      if (sc.kind === 'building' || sc.kind === 'pillar') heightMul = 0.5;
+      else scale *= sc.kind === 'volcano' ? 0.6 : 0.72;
+    }
     const list = byKind.get(sc.kind) ?? [];
     list.push({
       anchor: sc,
@@ -941,26 +1084,54 @@ function buildSceneryProps(
       y: placed.y,
       z: placed.z,
       yaw: placed.yaw,
-      scale: sc.scale ?? 1.0,
+      scale,
+      heightMul,
       sm: placed.sample,
     });
     byKind.set(sc.kind, list);
+    if (sc.kind !== 'arch' && sc.kind !== 'ringGate') {
+      footprints.push({ x: placed.x, z: placed.z, r: getSceneryHorizontalRadius(sc.kind) * scale });
+    }
   }
 
   const dummy = new THREE.Object3D();
   const tmpColor = new THREE.Color();
+  const whiteColor = new THREE.Color('#ffffff');
+  const tintScratch = new THREE.Color();
   const updaters: Array<(timeSec: number) => void> = [];
+
+  // VR-era additive neon wireframe shells mirroring solid instanced props (matrices copied
+  // in-place every frame for animated sources — zero allocations).
+  const neonShells: Array<{ src: THREE.InstancedMesh; dst: THREE.InstancedMesh; live: boolean }> = [];
+  let neonShellMat: THREE.MeshBasicMaterial | null = null;
+  const addNeonShell = (src: THREE.InstancedMesh, geo: THREE.BufferGeometry, live: boolean): void => {
+    if (!isVr) return;
+    if (!neonShellMat) {
+      neonShellMat = tracker.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: track.theme.accentGlow,
+          wireframe: true,
+          transparent: true,
+          opacity: 0.7,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+    }
+    const shellGeo = tracker.trackGeo(geo.clone().scale(1.05, 1.05, 1.05));
+    const dst = new THREE.InstancedMesh(shellGeo, neonShellMat, src.count);
+    (dst.instanceMatrix.array as Float32Array).set(src.instanceMatrix.array as Float32Array);
+    dst.instanceMatrix.needsUpdate = true;
+    group.add(dst);
+    neonShells.push({ src, dst, live });
+  };
 
   const makeInstanced = (
     geo: THREE.BufferGeometry,
     mat: THREE.Material,
-    items: Array<{ x: number; y: number; z: number; yaw: number; scale: number; anchor: SceneryAnchor }>,
-    setup: (
-      item: { x: number; y: number; z: number; yaw: number; scale: number; anchor: SceneryAnchor },
-      idx: number,
-      obj: THREE.Object3D
-    ) => void,
-    colorFn?: (item: { anchor: SceneryAnchor }, idx: number, out: THREE.Color) => void
+    items: SceneryItem[],
+    setup: (item: SceneryItem, idx: number, obj: THREE.Object3D) => void,
+    colorFn?: (item: SceneryItem, idx: number, out: THREE.Color) => void
   ): THREE.InstancedMesh => {
     const mesh = new THREE.InstancedMesh(geo, mat, items.length);
     for (let i = 0; i < items.length; i++) {
@@ -978,13 +1149,94 @@ function buildSceneryProps(
     return mesh;
   };
 
+  /**
+   * Pixel-art cross-quad foliage (untinted bark trunk + grey crown tinted per instance) with a
+   * base-pivoted wind sway on the crown. Dimensions are meters at scale 1.0 and stay inside
+   * getSceneryHorizontalRadius() for the kind.
+   */
+  const buildSpriteFoliage = (
+    items: SceneryItem[],
+    trunkKind: PropSpriteKind,
+    crownKind: PropSpriteKind,
+    trunkH: number,
+    crownH: number,
+    crownBaseY: number,
+    defaultColors: readonly [string, string],
+    swayAmp: number,
+    swayFreq: number
+  ): void => {
+    const trunkTex = tracker.trackTex(createPropSpriteTexture(trunkKind, era));
+    const crownTex = tracker.trackTex(createPropSpriteTexture(crownKind, era));
+    const trunkGeo = tracker.trackGeo(
+      createCrossQuadGeometry(trunkH * getPropSpriteAspect(trunkKind), trunkH)
+    );
+    const crownGeo = tracker.trackGeo(
+      createCrossQuadGeometry(crownH * getPropSpriteAspect(crownKind), crownH)
+    );
+    const trunkMat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({ map: trunkTex, alphaTest: 0.5, side: THREE.DoubleSide })
+    );
+    const crownMat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({ map: crownTex, alphaTest: 0.5, side: THREE.DoubleSide })
+    );
+    makeInstanced(trunkGeo, trunkMat, items, (it, i, o) => {
+      o.position.set(it.x, it.y - 0.05, it.z);
+      o.rotation.set(0, it.yaw + i * 0.9, 0);
+      o.scale.setScalar(it.scale);
+    });
+    const crownMesh = makeInstanced(
+      crownGeo,
+      crownMat,
+      items,
+      (it, i, o) => {
+        o.position.set(it.x, it.y + crownBaseY * it.scale, it.z);
+        o.rotation.set(0, it.yaw + i * 0.9, 0);
+        o.scale.setScalar(it.scale);
+      },
+      (it, i, c) => {
+        c.set(it.anchor.color ?? defaultColors[i % 2]).multiplyScalar(SPRITE_TINT_GAIN);
+      }
+    );
+    // Stride 5: x, crownY, z, scale, yaw
+    const sData = new Float32Array(items.length * 5);
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const o = i * 5;
+      sData[o] = it.x;
+      sData[o + 1] = it.y + crownBaseY * it.scale;
+      sData[o + 2] = it.z;
+      sData[o + 3] = it.scale;
+      sData[o + 4] = it.yaw + i * 0.9;
+    }
+    updaters.push((timeSec: number) => {
+      for (let i = 0; i < items.length; i++) {
+        const o = i * 5;
+        const sway = Math.sin(timeSec * swayFreq + i * 1.3) * swayAmp;
+        const sway2 = Math.cos(timeSec * swayFreq * 0.8 + i * 0.7) * swayAmp * 0.8;
+        dummy.position.set(sData[o], sData[o + 1], sData[o + 2]);
+        dummy.rotation.set(sway, sData[o + 4], sway2);
+        dummy.scale.setScalar(sData[o + 3]);
+        dummy.updateMatrix();
+        crownMesh.setMatrixAt(i, dummy.matrix);
+      }
+      crownMesh.instanceMatrix.needsUpdate = true;
+    });
+  };
+
   // --- TREE (gentle rhythmic wind sway on canopies!) ---
   const trees = byKind.get('tree');
-  if (trees && trees.length > 0) {
+  if (trees && trees.length > 0 && spriteFoliage) {
+    buildSpriteFoliage(trees, 'treeTrunk', 'treeCrown', 3.4, 5.0, 2.4, ['#2fa84f', '#248f3e'], 0.07, 1.9);
+  } else if (trees && trees.length > 0) {
+    // Faceted flat-shaded low-poly canopies (VR adds a neon wireframe shell)
     const trunkGeo = tracker.trackGeo(new THREE.CylinderGeometry(0.45, 0.65, 3.8, 6));
-    const trunkMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#6b4226' }));
-    const crownGeo = tracker.trackGeo(new THREE.DodecahedronGeometry(2.3, 0));
-    const crownMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#ffffff' }));
+    const trunkMat = tracker.trackMat(
+      new THREE.MeshLambertMaterial({ color: isVr ? '#2a1557' : '#6b4226', flatShading: true })
+    );
+    const crownGeo = tracker.trackGeo(new THREE.IcosahedronGeometry(2.3, 0));
+    const crownMat = tracker.trackMat(
+      new THREE.MeshLambertMaterial({ color: '#ffffff', flatShading: true })
+    );
     makeInstanced(trunkGeo, trunkMat, trees, (it, _, o) => {
       o.position.set(it.x, it.y + 1.9 * it.scale, it.z);
       o.rotation.set(0, it.yaw, 0);
@@ -999,8 +1251,12 @@ function buildSceneryProps(
         o.rotation.set(0, i * 1.1, 0);
         o.scale.set(it.scale, it.scale * 1.12, it.scale);
       },
-      (it, i, c) => c.set(it.anchor.color ?? (i % 2 === 0 ? '#2fa84f' : '#248f3e'))
+      (it, i, c) => {
+        c.set(it.anchor.color ?? (i % 2 === 0 ? '#2fa84f' : '#248f3e'));
+        if (isVr) c.multiplyScalar(0.45);
+      }
     );
+    addNeonShell(crownMesh, crownGeo, true);
     const tData = new Float32Array(trees.length * 5);
     for (let i = 0; i < trees.length; i++) {
       const it = trees[i];
@@ -1033,12 +1289,18 @@ function buildSceneryProps(
 
   // --- PINE (gentle alpine breeze sway on pine tiers!) ---
   const pines = byKind.get('pine');
-  if (pines && pines.length > 0) {
+  if (pines && pines.length > 0 && spriteFoliage) {
+    buildSpriteFoliage(pines, 'treeTrunk', 'pineCrown', 2.2, 8.0, 1.2, ['#1e6e3f', '#2c8a52'], 0.05, 1.7);
+  } else if (pines && pines.length > 0) {
     const trunkGeo = tracker.trackGeo(new THREE.CylinderGeometry(0.35, 0.55, 2.8, 6));
-    const trunkMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#5c3820' }));
+    const trunkMat = tracker.trackMat(
+      new THREE.MeshLambertMaterial({ color: isVr ? '#2a1557' : '#5c3820', flatShading: true })
+    );
     const cone1Geo = tracker.trackGeo(new THREE.ConeGeometry(2.5, 4.6, 6));
     const cone2Geo = tracker.trackGeo(new THREE.ConeGeometry(1.75, 3.8, 6));
-    const pineMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#ffffff' }));
+    const pineMat = tracker.trackMat(
+      new THREE.MeshLambertMaterial({ color: '#ffffff', flatShading: true })
+    );
     makeInstanced(trunkGeo, trunkMat, pines, (it, _, o) => {
       o.position.set(it.x, it.y + 1.4 * it.scale, it.z);
       o.rotation.set(0, 0, 0);
@@ -1053,7 +1315,10 @@ function buildSceneryProps(
         o.rotation.set(0, it.yaw, 0);
         o.scale.setScalar(it.scale);
       },
-      (it, _, c) => c.set(it.anchor.color ?? '#1e6e3f')
+      (it, _, c) => {
+        c.set(it.anchor.color ?? '#1e6e3f');
+        if (isVr) c.multiplyScalar(0.45);
+      }
     );
     const cone2Mesh = makeInstanced(
       cone2Geo,
@@ -1064,8 +1329,13 @@ function buildSceneryProps(
         o.rotation.set(0, it.yaw + 0.5, 0);
         o.scale.setScalar(it.scale);
       },
-      (it, _, c) => c.set(it.anchor.color ?? '#2c8a52')
+      (it, _, c) => {
+        c.set(it.anchor.color ?? '#2c8a52');
+        if (isVr) c.multiplyScalar(0.45);
+      }
     );
+    addNeonShell(cone1Mesh, cone1Geo, true);
+    addNeonShell(cone2Mesh, cone2Geo, true);
     const pData = new Float32Array(pines.length * 5);
     for (let i = 0; i < pines.length; i++) {
       const it = pines[i];
@@ -1105,18 +1375,33 @@ function buildSceneryProps(
 
   // --- PALM (rhythmic tropical breeze sway on all palm fronds!) ---
   const palms = byKind.get('palm');
-  if (palms && palms.length > 0) {
+  if (palms && palms.length > 0 && spriteFoliage) {
+    buildSpriteFoliage(palms, 'palmTrunk', 'palmCrown', 6.4, 3.7, 4.1, ['#38c754', '#2fb04a'], 0.09, 2.4);
+  } else if (palms && palms.length > 0) {
     const trunkGeo = tracker.trackGeo(new THREE.CylinderGeometry(0.28, 0.52, 6.2, 6));
-    const trunkMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#a87b4b' }));
-    const frondGeo = tracker.trackGeo(new THREE.BoxGeometry(0.85, 0.16, 4.8));
-    const frondMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#38c754' }));
+    const trunkMat = tracker.trackMat(
+      new THREE.MeshLambertMaterial({ color: isVr ? '#3a2a6e' : '#a87b4b', flatShading: true })
+    );
+    // Tapering faceted frond blade from the crown (z = 0) out to its tip (z = +2.7), kept
+    // inside the palm's 2.8 m footprint radius.
+    const frondGeo = tracker.trackGeo(new THREE.ConeGeometry(0.7, 2.7, 3));
+    frondGeo.rotateX(Math.PI / 2);
+    frondGeo.translate(0, 0, 1.35);
+    frondGeo.scale(1, 0.3, 1);
+    const frondMat = tracker.trackMat(
+      new THREE.MeshLambertMaterial({ color: isVr ? '#1d6b52' : '#38c754', flatShading: true })
+    );
     makeInstanced(trunkGeo, trunkMat, palms, (it, i, o) => {
       o.position.set(it.x, it.y + 3.0 * it.scale, it.z);
       o.rotation.set(0.14 * Math.sin(i), it.yaw, 0.14 * Math.cos(i));
       o.scale.setScalar(it.scale);
     });
-    const frondTotal = palms.length * 4;
+    const frondsPerPalm = 6;
+    const frondTotal = palms.length * frondsPerPalm;
     const frondMesh = new THREE.InstancedMesh(frondGeo, frondMat, frondTotal);
+    // Yaw-first Euler so every frond droops outward along its own blade direction
+    const frondDummy = new THREE.Object3D();
+    frondDummy.rotation.order = 'YXZ';
     const palmData = new Float32Array(palms.length * 4);
     for (let i = 0; i < palms.length; i++) {
       const it = palms[i];
@@ -1125,17 +1410,18 @@ function buildSceneryProps(
       palmData[o + 1] = it.y + 6.0 * it.scale;
       palmData[o + 2] = it.z;
       palmData[o + 3] = it.scale;
-      for (let f = 0; f < 4; f++) {
-        const fAngle = (f / 4) * Math.PI + i * 0.7;
-        dummy.position.set(it.x, it.y + 6.0 * it.scale, it.z);
-        dummy.rotation.set(0.22, fAngle, 0);
-        dummy.scale.setScalar(it.scale);
-        dummy.updateMatrix();
-        frondMesh.setMatrixAt(i * 4 + f, dummy.matrix);
+      for (let f = 0; f < frondsPerPalm; f++) {
+        const fAngle = (f / frondsPerPalm) * Math.PI * 2 + i * 0.7;
+        frondDummy.position.set(it.x, it.y + 6.0 * it.scale, it.z);
+        frondDummy.rotation.set(0.32, fAngle, 0);
+        frondDummy.scale.setScalar(it.scale);
+        frondDummy.updateMatrix();
+        frondMesh.setMatrixAt(i * frondsPerPalm + f, frondDummy.matrix);
       }
     }
     frondMesh.instanceMatrix.needsUpdate = true;
     group.add(frondMesh);
+    addNeonShell(frondMesh, frondGeo, true);
 
     updaters.push((timeSec: number) => {
       for (let i = 0; i < palms.length; i++) {
@@ -1146,13 +1432,15 @@ function buildSceneryProps(
         const sc = palmData[o + 3];
         const wind = Math.sin(timeSec * 2.4 + i * 0.85) * 0.16;
         const rustle = Math.cos(timeSec * 3.3 + i * 1.4) * 0.08;
-        for (let f = 0; f < 4; f++) {
-          const fAngle = (f / 4) * Math.PI + i * 0.7;
-          dummy.position.set(bx, by, bz);
-          dummy.rotation.set(0.22 + wind + (f & 1 ? rustle : -rustle), fAngle + rustle * 0.4, wind * 0.65);
-          dummy.scale.setScalar(sc);
-          dummy.updateMatrix();
-          frondMesh.setMatrixAt(i * 4 + f, dummy.matrix);
+        for (let f = 0; f < frondsPerPalm; f++) {
+          const fAngle = (f / frondsPerPalm) * Math.PI * 2 + i * 0.7;
+          // Wind lifts upwind fronds and presses downwind ones for a lively rustle
+          const gust = wind * Math.cos(fAngle);
+          frondDummy.position.set(bx, by, bz);
+          frondDummy.rotation.set(0.32 + gust + (f & 1 ? rustle : -rustle), fAngle + rustle * 0.4, wind * 0.3);
+          frondDummy.scale.setScalar(sc);
+          frondDummy.updateMatrix();
+          frondMesh.setMatrixAt(i * frondsPerPalm + f, frondDummy.matrix);
         }
       }
       frondMesh.instanceMatrix.needsUpdate = true;
@@ -1162,8 +1450,15 @@ function buildSceneryProps(
   // --- PILLAR (luminous pulsing crown caps!) ---
   const pillars = byKind.get('pillar');
   if (pillars && pillars.length > 0) {
+    // Era pylon wraps: VR glowing neon-banded pylons, 16-bit candy stripes, handheld hazard
+    // stripes, ultra64 concrete with accent bands. Faceted (flat-shaded) 8-sided columns.
     const colGeo = tracker.trackGeo(new THREE.CylinderGeometry(1.0, 1.25, 11.5, 8));
-    const colMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#ffffff' }));
+    const pylonTex = tracker.trackTex(createPylonTexture(track.theme, era));
+    const colMat = tracker.trackMat(
+      isVr
+        ? new THREE.MeshBasicMaterial({ map: pylonTex })
+        : new THREE.MeshLambertMaterial({ map: pylonTex, flatShading: true })
+    );
     const capGeo = tracker.trackGeo(new THREE.BoxGeometry(2.8, 0.9, 2.8));
     const capMat = tracker.trackMat(new THREE.MeshBasicMaterial({ color: track.theme.accentGlow }));
     makeInstanced(
@@ -1171,14 +1466,18 @@ function buildSceneryProps(
       colMat,
       pillars,
       (it, _, o) => {
-        o.position.set(it.x, it.y + 5.6 * it.scale, it.z);
+        o.position.set(it.x, it.y + 5.6 * it.scale * it.heightMul, it.z);
         o.rotation.set(0, it.yaw, 0);
-        o.scale.setScalar(it.scale);
+        o.scale.set(it.scale, it.scale * it.heightMul, it.scale);
       },
-      (it, _, c) => c.set(it.anchor.color ?? track.theme.wallColor)
+      (it, _, c) => {
+        // Gentle tint keeps the painted wrap readable
+        tintScratch.set(it.anchor.color ?? track.theme.wallColor);
+        c.copy(whiteColor).lerp(tintScratch, isVr ? 0.15 : 0.3);
+      }
     );
     makeInstanced(capGeo, capMat, pillars, (it, _, o) => {
-      o.position.set(it.x, it.y + 11.4 * it.scale, it.z);
+      o.position.set(it.x, it.y + 11.4 * it.scale * it.heightMul, it.z);
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
     });
@@ -1195,7 +1494,15 @@ function buildSceneryProps(
   const buildings = byKind.get('building');
   if (buildings && buildings.length > 0) {
     const bGeo = tracker.trackGeo(new THREE.BoxGeometry(6.8, 18.0, 6.8));
-    const bMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#ffffff' }));
+    // Era facades: VR neon-lit window grids (unlit glow), 16-bit pixel brick + glass,
+    // handheld arcade panels, ultra64 sunny stucco with sky-glass & striped awnings.
+    const facadeTex = tracker.trackTex(createBuildingFacadeTexture(track.theme, era));
+    facadeTex.repeat.set(1, 2.5);
+    const bMat = tracker.trackMat(
+      isVr
+        ? new THREE.MeshBasicMaterial({ map: facadeTex })
+        : new THREE.MeshLambertMaterial({ map: facadeTex })
+    );
     const roofGeo = tracker.trackGeo(new THREE.BoxGeometry(7.1, 0.8, 7.1));
     const roofMat = tracker.trackMat(new THREE.MeshBasicMaterial({ color: track.theme.accentGlow }));
     makeInstanced(
@@ -1203,19 +1510,21 @@ function buildSceneryProps(
       bMat,
       buildings,
       (it, i, o) => {
-        const hScale = 0.75 + ((i * 37) % 10) * 0.1;
+        const hScale = (0.75 + ((i * 37) % 10) * 0.1) * it.heightMul;
         o.position.set(it.x, it.y + 9.0 * it.scale * hScale - 1.0, it.z);
         o.rotation.set(0, it.yaw, 0);
         o.scale.set(it.scale, it.scale * hScale, it.scale);
       },
-      (it, i, c) =>
-        c.set(
+      (it, i, c) => {
+        tintScratch.set(
           it.anchor.color ??
             (i % 2 === 0 ? track.theme.wallColor : track.theme.roadAltColor)
-        )
+        );
+        c.copy(whiteColor).lerp(tintScratch, isVr ? 0.2 : 0.5);
+      }
     );
     makeInstanced(roofGeo, roofMat, buildings, (it, i, o) => {
-      const hScale = 0.75 + ((i * 37) % 10) * 0.1;
+      const hScale = (0.75 + ((i * 37) % 10) * 0.1) * it.heightMul;
       o.position.set(it.x, it.y + 18.0 * it.scale * hScale - 1.0, it.z);
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
@@ -1237,6 +1546,7 @@ function buildSceneryProps(
         color: '#ffffff',
         emissive: new THREE.Color(track.theme.accentGlow),
         emissiveIntensity: 0.45,
+        flatShading: true,
       })
     );
     makeInstanced(
@@ -1307,8 +1617,10 @@ function buildSceneryProps(
   const rocks = byKind.get('rock');
   if (rocks && rocks.length > 0) {
     const rockGeo = tracker.trackGeo(new THREE.DodecahedronGeometry(2.2, 0));
-    const rockMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#ffffff' }));
-    makeInstanced(
+    const rockMat = tracker.trackMat(
+      new THREE.MeshLambertMaterial({ color: '#ffffff', flatShading: true })
+    );
+    const rockMesh = makeInstanced(
       rockGeo,
       rockMat,
       rocks,
@@ -1317,8 +1629,12 @@ function buildSceneryProps(
         o.rotation.set(i * 0.7, i * 1.3, 0.3);
         o.scale.set(it.scale * 1.2, it.scale * 0.85, it.scale);
       },
-      (it, _, c) => c.set(it.anchor.color ?? '#7d7a82')
+      (it, _, c) => {
+        c.set(it.anchor.color ?? '#7d7a82');
+        if (isVr) c.multiplyScalar(0.5);
+      }
     );
+    addNeonShell(rockMesh, rockGeo, false);
   }
 
   // --- LAMP (luminous warm pulse + glowing additive halo!) ---
@@ -1367,7 +1683,9 @@ function buildSceneryProps(
   if (cacti && cacti.length > 0) {
     const stemGeo = tracker.trackGeo(new THREE.CylinderGeometry(0.45, 0.52, 4.8, 6));
     const armGeo = tracker.trackGeo(new THREE.BoxGeometry(2.4, 0.55, 0.55));
-    const cactusMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#2ea848' }));
+    const cactusMat = tracker.trackMat(
+      new THREE.MeshLambertMaterial({ color: '#2ea848', flatShading: true })
+    );
     makeInstanced(stemGeo, cactusMat, cacti, (it, _, o) => {
       o.position.set(it.x, it.y + 2.4 * it.scale, it.z);
       o.rotation.set(0, it.yaw, 0);
@@ -1437,7 +1755,12 @@ function buildSceneryProps(
   const stands = byKind.get('grandstand');
   if (stands && stands.length > 0) {
     const baseGeo = tracker.trackGeo(new THREE.BoxGeometry(4.8, 3.6, 12.2));
-    const baseMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#39405e' }));
+    // Pixel ad-board facade on the base & striped awning canopy (per-era palette)
+    const facadeTex = tracker.trackTex(createGrandstandFacadeTexture(track.theme, era));
+    facadeTex.repeat.set(1.5, 1);
+    const baseMat = tracker.trackMat(new THREE.MeshLambertMaterial({ map: facadeTex }));
+    const awningTex = tracker.trackTex(createAwningTexture(track.theme));
+    awningTex.repeat.set(1, 4);
     const tier1Geo = tracker.trackGeo(new THREE.BoxGeometry(1.36, 1.0, 11.4));
     const tierSideGeo = tracker.trackGeo(new THREE.BoxGeometry(1.26, 1.0, 11.32));
     const tier1Mat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#e6eefc' }));
@@ -1446,7 +1769,7 @@ function buildSceneryProps(
     const colGeo = tracker.trackGeo(new THREE.BoxGeometry(0.45, 3.0, 0.45));
     const colMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#9aa8c7' }));
     const canopyGeo = tracker.trackGeo(new THREE.BoxGeometry(6.0, 0.55, 12.8));
-    const canopyMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: track.theme.curbA }));
+    const canopyMat = tracker.trackMat(new THREE.MeshLambertMaterial({ map: awningTex }));
 
     makeInstanced(baseGeo, baseMat, stands, (it, _, o) => {
       o.position.set(it.x, it.y + 1.8 * it.scale, it.z);
@@ -1599,7 +1922,9 @@ function buildSceneryProps(
   const volcanos = byKind.get('volcano');
   if (volcanos && volcanos.length > 0) {
     const coneGeo = tracker.trackGeo(new THREE.CylinderGeometry(3.8, 14.0, 22.0, 9));
-    const coneMat = tracker.trackMat(new THREE.MeshLambertMaterial({ color: '#3b2429' }));
+    const coneMat = tracker.trackMat(
+      new THREE.MeshLambertMaterial({ color: '#3b2429', flatShading: true })
+    );
     const lavaGeo = tracker.trackGeo(new THREE.CylinderGeometry(3.6, 2.1, 1.1, 9));
     const lavaMat = tracker.trackMat(new THREE.MeshBasicMaterial({ color: '#ff521b' }));
     const rimGlowGeo = tracker.trackGeo(new THREE.TorusGeometry(3.75, 0.42, 6, 14));
@@ -1703,9 +2028,16 @@ function buildSceneryProps(
   // --- ARCH (pulsing neon accents spanning the track!) ---
   const arches = byKind.get('arch');
   if (arches && arches.length > 0) {
+    // VR arches wear a segmented neon-grid wrap along the hoop
+    let archGridTex: THREE.CanvasTexture | null = null;
+    if (isVr) {
+      archGridTex = tracker.trackTex(createPylonTexture(track.theme, era));
+      archGridTex.repeat.set(7, 1);
+    }
     const archMat = tracker.trackMat(
       new THREE.MeshLambertMaterial({
-        color: track.theme.wallAccent,
+        color: isVr ? '#ffffff' : track.theme.wallAccent,
+        map: archGridTex,
         emissive: new THREE.Color(track.theme.accentGlow),
         emissiveIntensity: 0.35,
       })
@@ -1890,10 +2222,252 @@ function buildSceneryProps(
 
   return {
     group,
+    footprints,
     update(timeSec: number): void {
       for (let i = 0; i < updaters.length; i++) {
         updaters[i](timeSec);
       }
+      // Sync animated VR neon shells to their solid sources (in-place typed-array copy)
+      for (let i = 0; i < neonShells.length; i++) {
+        const shell = neonShells[i];
+        if (!shell.live) continue;
+        (shell.dst.instanceMatrix.array as Float32Array).set(
+          shell.src.instanceMatrix.array as Float32Array
+        );
+        shell.dst.instanceMatrix.needsUpdate = true;
+      }
+      if (neonShellMat) {
+        neonShellMat.opacity = 0.5 + 0.3 * (0.5 + 0.5 * Math.sin(timeSec * 2.8));
+      }
+    },
+  };
+}
+
+// ============================================================================
+// CORNER ARROW BOARDS (sharp hairpins only, outside of the bend)
+// ============================================================================
+
+/** |curvature| (rad/m) a bend must reach to count as a sharp hairpin (~24 m centerline radius). */
+const SHARP_TURN_CURVATURE = 0.042;
+/** Minimum total direction change (rad) across the sharp region (~55 degrees). */
+const SHARP_TURN_MIN_TOTAL_YAW = 0.95;
+const MAX_TURN_SIGNS = 36;
+const TURN_SIGN_RADIUS = 1.8;
+const TURN_SIGN_SPACING_M = 9;
+const TURN_SIGN_W = 3.0;
+const TURN_SIGN_H = 1.5;
+const TURN_SIGN_BOTTOM = 1.9;
+
+export interface CornerSignPlacement {
+  x: number;
+  y: number;
+  z: number;
+  /** World yaw the board face points along (toward approaching traffic). */
+  faceYaw: number;
+  /** True for right-hand bends (chevrons point to the driver's right). */
+  pointsRight: boolean;
+  /** Signed lateral meters from the sample centerline (outside of the bend). */
+  lateralMeters: number;
+  sample: SplineSample;
+}
+
+/**
+ * Detects sharp hairpins from compiled spline yaw-per-meter and returns chevron board placements
+ * on the OUTSIDE of each bend, honoring the same clearance rules as scenery (drivable corridor +
+ * camera buffer + footprint, never within reach of any other track segment) and never clipping
+ * an existing scenery footprint. Sharpest corners first, capped at MAX_TURN_SIGNS.
+ */
+export function computeCornerSignPlacements(
+  compiled: CompiledTrack,
+  avoid: readonly SceneryFootprint[] = []
+): CornerSignPlacement[] {
+  const samples = compiled.samples;
+  const n = samples.length;
+  if (n < 16) return [];
+  const spacing = Math.max(0.25, compiled.totalLength / n);
+
+  const k = new Float32Array(n);
+  for (let i = 0; i < n; i++) k[i] = getTrackCurvatureAtIndex(compiled, i, 8);
+
+  // 1. Group contiguous same-sign high-curvature regions around sharp peaks
+  const visited = new Uint8Array(n);
+  const corners: Array<{ start: number; len: number; peakK: number; sign: number }> = [];
+  for (let i = 0; i < n; i++) {
+    if (visited[i] || Math.abs(k[i]) < SHARP_TURN_CURVATURE) continue;
+    const sign = k[i] > 0 ? 1 : -1;
+    const keep = (idx: number): boolean => !visited[idx] && sign * k[idx] >= SHARP_TURN_CURVATURE * 0.5;
+    let start = i;
+    let end = i;
+    for (let guard = 0; guard < n && keep((start - 1 + n) % n) && (start - 1 + n) % n !== end; guard++) {
+      start = (start - 1 + n) % n;
+    }
+    for (let guard = 0; guard < n && keep((end + 1) % n) && (end + 1) % n !== start; guard++) {
+      end = (end + 1) % n;
+    }
+    const len = ((end - start + n) % n) + 1;
+    let turn = 0;
+    let peakK = 0;
+    for (let j = 0; j < len; j++) {
+      const idx = (start + j) % n;
+      visited[idx] = 1;
+      turn += k[idx] * spacing;
+      peakK = Math.max(peakK, sign * k[idx]);
+    }
+    if (Math.abs(turn) >= SHARP_TURN_MIN_TOTAL_YAW) corners.push({ start, len, peakK, sign });
+  }
+  corners.sort((a, b) => b.peakK - a.peakK);
+
+  // 2. Spread 2-4 boards along each corner's outside edge
+  const placements: CornerSignPlacement[] = [];
+  const backSamples = Math.max(2, Math.round(24 / spacing));
+  for (const corner of corners) {
+    if (placements.length >= MAX_TURN_SIGNS) break;
+    const count = Math.max(2, Math.min(4, Math.round((corner.len * spacing) / TURN_SIGN_SPACING_M)));
+    const side: -1 | 1 = corner.sign > 0 ? 1 : -1; // outside of the bend
+    for (let t = 0; t < count && placements.length < MAX_TURN_SIGNS; t++) {
+      const idx = (corner.start + Math.floor(((t + 0.5) / count) * corner.len)) % n;
+      const sm = samples[idx];
+      const corridor = getDrivableCorridorHalfWidth(sm, side);
+      const maxDrivable = sm.halfWidth + Math.max(4.5, sm.offroadMargin);
+      let lateral = Math.max(
+        corridor + SCENERY_CAMERA_CLEARANCE_BUFFER + TURN_SIGN_RADIUS,
+        maxDrivable + SCENERY_ADJACENT_TRACK_BUFFER + TURN_SIGN_RADIUS + 0.5
+      );
+      const hLen = Math.hypot(sm.rx, sm.rz) || 1;
+      const ux = sm.rx / hLen;
+      const uz = sm.rz / hLen;
+      for (let attempt = 0; attempt < 2; attempt++, lateral += 5) {
+        const signed = side * lateral;
+        const wx = sm.x + ux * signed;
+        const wy = sm.y + sm.ry * signed;
+        const wz = sm.z + uz * signed;
+        if (collidesWithAnyTrackSegment(compiled, wx, wy, wz, TURN_SIGN_RADIUS)) continue;
+        let blocked = false;
+        for (const fp of avoid) {
+          const minD = fp.r + TURN_SIGN_RADIUS + 0.8;
+          const dx = fp.x - wx;
+          const dz = fp.z - wz;
+          if (dx * dx + dz * dz < minD * minD) {
+            blocked = true;
+            break;
+          }
+        }
+        for (const p of placements) {
+          const dx = p.x - wx;
+          const dz = p.z - wz;
+          if (dx * dx + dz * dz < 16) blocked = true;
+        }
+        if (blocked) continue;
+        const ap = samples[(idx - backSamples + n) % n];
+        placements.push({
+          x: wx,
+          y: wy,
+          z: wz,
+          faceYaw: Math.atan2(ap.x - wx, ap.z - wz),
+          pointsRight: corner.sign < 0,
+          lateralMeters: signed,
+          sample: sm,
+        });
+        break;
+      }
+    }
+  }
+  return placements;
+}
+
+interface CornerSignController {
+  group: THREE.Group;
+  update: (timeSec: number) => void;
+}
+
+/**
+ * Bold high-contrast instanced chevron arrow boards (shared texture, mirrored-UV variant for
+ * left-hand bends) on posts with a dark backing panel, gently strobing for arcade punch.
+ */
+function buildCornerArrowSigns(
+  track: TrackDef,
+  compiled: CompiledTrack,
+  tracker: ResourceTracker,
+  avoid: readonly SceneryFootprint[]
+): CornerSignController {
+  const group = new THREE.Group();
+  const placements = computeCornerSignPlacements(compiled, avoid);
+  if (placements.length === 0) {
+    return { group, update: () => undefined };
+  }
+
+  const signTex = tracker.trackTex(createTurnArrowSignTexture(track.theme, track.era));
+  const boardGeoR = tracker.trackGeo(new THREE.PlaneGeometry(TURN_SIGN_W, TURN_SIGN_H));
+  const boardGeoL = tracker.trackGeo(boardGeoR.clone());
+  const uvL = boardGeoL.getAttribute('uv') as THREE.BufferAttribute;
+  for (let i = 0; i < uvL.count; i++) uvL.setX(i, 1 - uvL.getX(i));
+  uvL.needsUpdate = true;
+  const boardMat = tracker.trackMat(new THREE.MeshBasicMaterial({ map: signTex }));
+  const backGeo = tracker.trackGeo(new THREE.BoxGeometry(TURN_SIGN_W + 0.24, TURN_SIGN_H + 0.24, 0.12));
+  const backMat = tracker.trackMat(
+    new THREE.MeshLambertMaterial({ color: track.era === 'vr' ? '#1a1238' : '#2a2d38' })
+  );
+  const postH = TURN_SIGN_BOTTOM + TURN_SIGN_H * 0.5;
+  const postGeo = tracker.trackGeo(new THREE.BoxGeometry(0.16, postH, 0.16));
+  const postMat = tracker.trackMat(
+    new THREE.MeshLambertMaterial({ color: track.era === 'vr' ? track.theme.wallAccent : '#9aa3b5' })
+  );
+
+  const centerY = TURN_SIGN_BOTTOM + TURN_SIGN_H * 0.5;
+  const dummy = new THREE.Object3D();
+  const right = placements.filter((p) => p.pointsRight);
+  const left = placements.filter((p) => !p.pointsRight);
+
+  const addBoards = (geo: THREE.BufferGeometry, list: CornerSignPlacement[]): void => {
+    if (list.length === 0) return;
+    const mesh = new THREE.InstancedMesh(geo, boardMat, list.length);
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      dummy.position.set(p.x, p.y + centerY, p.z);
+      dummy.rotation.set(0, p.faceYaw, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    group.add(mesh);
+  };
+  addBoards(boardGeoR, right);
+  addBoards(boardGeoL, left);
+
+  const backMesh = new THREE.InstancedMesh(backGeo, backMat, placements.length);
+  const postMesh = new THREE.InstancedMesh(postGeo, postMat, placements.length * 2);
+  for (let i = 0; i < placements.length; i++) {
+    const p = placements[i];
+    const fx = Math.sin(p.faceYaw);
+    const fz = Math.cos(p.faceYaw);
+    // Local +X of the board in world space
+    const lx = Math.cos(p.faceYaw);
+    const lz = -Math.sin(p.faceYaw);
+    dummy.rotation.set(0, p.faceYaw, 0);
+    dummy.scale.setScalar(1);
+    dummy.position.set(p.x - fx * 0.08, p.y + centerY, p.z - fz * 0.08);
+    dummy.updateMatrix();
+    backMesh.setMatrixAt(i, dummy.matrix);
+    for (let s = 0; s < 2; s++) {
+      const off = s === 0 ? -1.15 : 1.15;
+      dummy.position.set(p.x + lx * off - fx * 0.2, p.y + postH * 0.5 - 0.05, p.z + lz * off - fz * 0.2);
+      dummy.updateMatrix();
+      postMesh.setMatrixAt(i * 2 + s, dummy.matrix);
+    }
+  }
+  backMesh.instanceMatrix.needsUpdate = true;
+  postMesh.instanceMatrix.needsUpdate = true;
+  group.add(backMesh);
+  group.add(postMesh);
+
+  return {
+    group,
+    update(timeSec: number): void {
+      // Punchy arcade strobe between full and ~75% brightness (no allocations)
+      const p = 0.5 + 0.5 * Math.sin(timeSec * 5.5);
+      const v = 0.76 + 0.24 * p * p;
+      boardMat.color.setRGB(v, v, v);
     },
   };
 }
@@ -1988,7 +2562,7 @@ export function buildTrackScene(
       samples,
       (sm, _, out) => out.set(sm.x - sm.rx * sm.halfWidth, sm.y - sm.ry * sm.halfWidth, sm.z - sm.rz * sm.halfWidth),
       (sm, _, out) => out.set(sm.x + sm.rx * sm.halfWidth, sm.y + sm.ry * sm.halfWidth, sm.z + sm.rz * sm.halfWidth),
-      9.0,
+      20.0, // 128x256 era road tile spans ~20 m (10 m lane-dash cadence)
       (sm, out) => surfaceTintColor(sm.surface, out),
       (sm) => sm.surface === GroundType.Pitfall
     )
@@ -2027,6 +2601,30 @@ export function buildTrackScene(
       )
     );
     root.add(new THREE.Mesh(curbGeo, curbMat));
+  }
+
+  // Curb bevel lip: shaded vertical face from road level up to the raised road-side curb edge
+  const curbLipMat = tracker.trackMat(
+    new THREE.MeshLambertMaterial({ map: curbTex, color: '#5c5c6a', side: THREE.DoubleSide })
+  );
+  for (const side of [-1, 1] as const) {
+    const lipGeo = tracker.trackGeo(
+      buildClosedRibbonGeometry(
+        samples,
+        (sm, _, out) => {
+          const off = side * sm.halfWidth;
+          out.set(sm.x + sm.rx * off, sm.y + sm.ry * off, sm.z + sm.rz * off);
+        },
+        (sm, _, out) => {
+          const off = side * sm.halfWidth;
+          out.set(sm.x + sm.rx * off + sm.nx * curbH, sm.y + sm.ry * off + sm.ny * curbH, sm.z + sm.rz * off + sm.nz * curbH);
+        },
+        4.5,
+        undefined,
+        (sm) => sm.surface === GroundType.Pitfall
+      )
+    );
+    root.add(new THREE.Mesh(lipGeo, curbLipMat));
   }
 
   // 3. Textured Off-Road Shoulder & Wide Terrain Ground Skirt (Zero Void Tears!)
@@ -2104,14 +2702,18 @@ export function buildTrackScene(
     }
   }
 
-  // 5. Inner Guardrails (wallLeft / wallRight) & Outer Boundary Walls
-  const wallMat = tracker.trackMat(
-    new THREE.MeshLambertMaterial({
-      color: theme.wallColor,
-      emissive: new THREE.Color(track.era === 'vr' ? theme.wallAccent : '#000000'),
-      emissiveIntensity: track.era === 'vr' ? 0.35 : 0,
-    })
-  );
+  // 5. Inner Guardrails (wallLeft / wallRight) & Outer Boundary Walls — era-themed barrier skins:
+  // vr neon-trimmed panels, super16 striped blocks, advance hazard rails, ultra64 armco + tyre stacks
+  const railBarrierTex = tracker.trackTex(createBarrierTexture(theme, track.era, 'rail'));
+  const boundaryBarrierTex = tracker.trackTex(createBarrierTexture(theme, track.era, 'boundary'));
+  const makeBarrierMat = (map: THREE.Texture): THREE.Material =>
+    tracker.trackMat(
+      track.era === 'vr'
+        ? new THREE.MeshBasicMaterial({ map })
+        : new THREE.MeshLambertMaterial({ map })
+    );
+  const wallMat = makeBarrierMat(railBarrierTex);
+  const boundaryWallMat = makeBarrierMat(boundaryBarrierTex);
   const accentRailMat = tracker.trackMat(
     new THREE.MeshBasicMaterial({ color: theme.wallAccent })
   );
@@ -2127,7 +2729,8 @@ export function buildTrackScene(
           (sm) => sm.halfWidth + curbW,
           1.45,
           0.48,
-          hasWallFn
+          hasWallFn,
+          3.2 // ~square texels on the 1.55 m rail face
         )
       );
       root.add(new THREE.Mesh(wGeo, wallMat));
@@ -2163,10 +2766,11 @@ export function buildTrackScene(
           (sm) => sm.halfWidth + curbW + sm.offroadMargin,
           1.65,
           0.6,
-          outerFn
+          outerFn,
+          3.5
         )
       );
-      root.add(new THREE.Mesh(outerGeo, wallMat));
+      root.add(new THREE.Mesh(outerGeo, boundaryWallMat));
     }
   }
 
@@ -2410,6 +3014,10 @@ export function buildTrackScene(
   const sceneryCtrl = buildSceneryProps(track, compiled, tracker);
   root.add(sceneryCtrl.group);
 
+  // 10. Bold corner chevron arrow boards on the outside of sharp hairpins
+  const cornerSigns = buildCornerArrowSigns(track, compiled, tracker, sceneryCtrl.footprints);
+  root.add(cornerSigns.group);
+
   // Pre-allocated scratch colors for zero per-frame heap allocations!
   const prismTint = new THREE.Color();
   const railCyan = new THREE.Color('#00f5ff');
@@ -2463,8 +3071,9 @@ export function buildTrackScene(
         colorSwitchMat.opacity = 0.84 + 0.14 * (0.5 + 0.5 * Math.sin(timeSec * 6.0));
       }
 
-      // Animate all living scenery props
+      // Animate all living scenery props & strobe corner arrow boards
       sceneryCtrl.update(timeSec);
+      cornerSigns.update(timeSec);
     },
     dispose(): void {
       tracker.disposeAll();
