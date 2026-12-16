@@ -1,7 +1,7 @@
 // ============================================================================
 // KRUNKED KARTZ — ZERO-ALLOCATION POOLED 3D VFX, SKIDMARKS, PICKUPS & PROJECTILES
 // Uses pre-allocated THREE.InstancedMesh pools for:
-//  - 768 dynamic particles (drift sparks, afterburner ember ribbons, terrain dust/
+//  - 768 dynamic particles (afterburner ember ribbons, terrain dust/
 //    sand/snow puffs, water splash droplets, rainbow item-box shards, golden stars,
 //    projectile trails, neon mission & victory confetti fountains!)
 //  - 32 multi-mode shockwaves (ground blasts, tilted forward-facing sonic boom
@@ -55,6 +55,7 @@ const HOT_STREAK = 0;
 const HOT_STAR = 1;
 const HOT_FLAME = 2;
 const HOT_FLASH = 3;
+const HOT_DRIFT = 4;
 // Struct-of-arrays layout (one Float32Array, fixed stride)
 const H_X = 0;
 const H_Y = 1;
@@ -112,9 +113,9 @@ const MAX_FX_KARTS = 16;
 // Drift spark tier palettes (display-space RGB, additive)
 const TIER_SPARK_RGB: readonly (readonly [number, number, number])[] = [
   [1.0, 0.74, 0.32], // T0 warm charge specks
-  [0.16, 0.86, 1.0], // T1 electric cyan
-  [0.12, 1.0, 0.42], // T2 emerald
-  [1.0, 0.2, 0.06], // T3 fiery red (alternates with gold below)
+  [0.02, 0.89, 1.0], // T1 electric cyan
+  [0.02, 1.0, 0.38], // T2 emerald
+  [1.0, 0.12, 0.025], // T3 fiery red (alternates with gold below)
 ];
 const TIER3_GOLD_RGB: readonly [number, number, number] = [1.0, 0.76, 0.12];
 
@@ -153,7 +154,18 @@ void main() {
   float w = iDir.w;
   float shape = iParams.z;
   vec3 p;
-  if (shape < 0.5 || (shape > 1.5 && shape < 2.5)) {
+  if (shape > 3.5) {
+    // Project the velocity into the eye plane. Looking straight down a trail
+    // must still produce a slash, even on the inside wheel in chase view.
+    vec3 d = (modelViewMatrix * vec4(iDir.xyz, 0.0)).xyz;
+    vec3 eye = normalize(c.xyz);
+    vec3 tangent = d - dot(d, eye) * eye;
+    float span = length(tangent);
+    vec3 axis = span > .0001 ? tangent / span : vec3(0., 1., 0.);
+    float reach = max(span, w * 3.6);
+    p = c.xyz + d + axis * ((position.x - 1.) * reach) + cross(axis, eye) * position.y * w;
+    vParams.y *= smoothstep(.45, 2.6, -c.z);
+  } else if (shape < 0.5 || (shape > 1.5 && shape < 2.5)) {
     // Velocity / plume stretched ribbon that always faces the eye
     vec3 d = (modelViewMatrix * vec4(iDir.xyz, 0.0)).xyz;
     float len = length(d);
@@ -195,7 +207,22 @@ void main() {
   float inten = vParams.y;
   vec3 col;
   float m;
-  if (shape < 0.5) {
+  if (shape > 3.5) {
+    // A pointed lightning shard: stepped kink, navy keyline, saturated
+    // jacket and white filament. Hard coverage keeps the tip off the road.
+    float t = vUv.x * .5 + .5;
+    float kink = (.18 * step(.32, t) - .32 * step(.53, t) + .14 * step(.7, t));
+    float edge = min(.07 + 1.14 * t, (1. - t) * 3.1);
+    float y = abs(vUv.y - kink);
+    if (y > edge) discard;
+    float jacket = step(y, edge * .78);
+    float core = step(y, edge * .34) * step(.22, t);
+    vec3 ink = vec3(.024, .035, .095);
+    vec3 fire = mix(vTint, vec3(1.), core * (.64 + .36 * heat));
+    float coverage = smoothstep(.0, .62, inten);
+    gl_FragColor = vec4(mix(ink, fire, jacket) * coverage, coverage);
+    return;
+  } else if (shape < 0.5) {
     // Spark streak: 8 x 4 pixel grid, tail (0) -> head (1), white-hot core at the head
     vec2 q = (floor((vUv * 0.5 + 0.5) * vec2(8.0, 4.0)) + 0.5) / vec2(8.0, 4.0);
     float a = q.x;
@@ -238,7 +265,7 @@ void main() {
     col = mix(vTint, vec3(1.0), max(inner * heat, (1.0 - r) * heat * 0.5));
     m = r < 0.45 ? 1.0 : (r < 0.75 ? 0.72 : 0.38);
   }
-  gl_FragColor = vec4(col * (m * inten), 1.0);
+  gl_FragColor = vec4(col * (m * inten), 0.0);
 }
 `;
 
@@ -521,7 +548,11 @@ export class VfxAndEntityPool {
       transparent: true,
       depthWrite: false,
       depthTest: true,
-      blending: THREE.AdditiveBlending,
+      // Premultiplied source-over. Alpha zero keeps the existing additive
+      // flames/stars, while drift shards can draw an opaque ink edge in one pass.
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
       side: THREE.DoubleSide,
     });
     this.hotMesh = new THREE.InstancedMesh(this.hotGeo, this.hotMat, MAX_HOT);
@@ -975,6 +1006,12 @@ export class VfxAndEntityPool {
       this.emitWaterSplashRing(this.fkX, this.fkY, this.fkZ, 10 + Math.min(12, Math.round(airTime * 16)));
       return;
     }
+    // A short drift hop lands directly in the chase sightline. Use the
+    // wheel emitters here too so a voxel puff never obscures the charge.
+    if (k.driftState !== 'none' && airTime < .45) {
+      this.emitDriftSparks(k);
+      return;
+    }
     const big = Math.min(1, airTime / 0.9);
     const count = 6 + Math.round(big * 14);
     const floorY = this.fkY + 0.02;
@@ -992,7 +1029,7 @@ export class VfxAndEntityPool {
         0.8 + this.rand() * (1.2 + big * 1.8),
         sa * spd,
         0.32 + this.rand() * 0.2 + big * 0.18,
-        0.2 + this.rand() * 0.14 + big * 0.1,
+        0.085 + this.rand() * 0.065 + big * 0.14,
         this.tintR,
         this.tintG,
         this.tintB,
@@ -1040,17 +1077,17 @@ export class VfxAndEntityPool {
     const count = tier === 0 ? 1 : tier + 1;
     const outSign = k.driftState === 'left' ? 1 : -1; // spray to the outside of the turn
     const speedScale = 1 + tier * 0.16;
-    const size = 0.05 + tier * 0.018;
-    const starChance = tier === 0 ? 0 : 0.1 + tier * 0.09;
+    const size = 0.045 + tier * 0.014;
+    const starChance = tier === 0 ? 0 : 0.025 + tier * 0.025;
     for (let s = 0; s < count; s++) {
       const side = s % 2 === 0 ? -1 : 1;
       const wx = this.fkX + this.fkRightX * this.fa.rearX * side + this.fkFwdX * this.fa.rearZ;
       const wy = this.fkY + this.fa.rearY;
       const wz = this.fkZ + this.fkRightZ * this.fa.rearX * side + this.fkFwdZ * this.fa.rearZ;
       let c = TIER_SPARK_RGB[tier];
-      if (tier === 3 && this.rand() > 0.5) c = TIER3_GOLD_RGB;
+      if (tier === 3 && s >= 2) c = TIER3_GOLD_RGB;
       const back = (4.2 + this.rand() * 4.5) * speedScale;
-      const lat = (this.rand() - 0.5) * 3.2 + outSign * (1.1 + tier * 0.35);
+      const lat = side * (1.8 + this.rand() * 3.6) + outSign * (1.2 + tier * .52);
       this.spawnHot(
         wx,
         wy,
@@ -1058,16 +1095,16 @@ export class VfxAndEntityPool {
         k.vx * 0.45 - this.fkFwdX * back + this.fkRightX * lat,
         1.6 + this.rand() * (2.6 + tier * 0.9),
         k.vz * 0.45 - this.fkFwdZ * back + this.fkRightZ * lat,
-        0.16 + this.rand() * 0.1 + tier * 0.04,
+        0.13 + this.rand() * 0.06 + tier * 0.023,
         size,
         c[0],
         c[1],
         c[2],
         tier === 0 ? 0.55 : 1.0,
-        HOT_STREAK,
+        HOT_DRIFT,
         -15,
         1.4,
-        0.04 + tier * 0.008,
+        0.054 + tier * 0.012,
         0.45,
         0,
         k.vx,
@@ -1082,7 +1119,7 @@ export class VfxAndEntityPool {
           0.8 + this.rand() * 1.2,
           k.vz * 0.6 - this.fkFwdZ * 1.5,
           0.1 + this.rand() * 0.08,
-          0.14 + tier * 0.05,
+          0.10 + tier * 0.025,
           c[0],
           c[1],
           c[2],
@@ -1121,12 +1158,12 @@ export class VfxAndEntityPool {
           2.5 + this.rand() * (3 + tier),
           k.vz * 0.6 + Math.sin(ang) * spd,
           0.2 + this.rand() * 0.12 + tier * 0.03,
-          0.07 + tier * 0.02,
+          0.05 + tier * 0.012,
           c[0],
           c[1],
           c[2],
           1,
-          HOT_STREAK,
+          HOT_DRIFT,
           -13,
           1.6,
           0.05,
@@ -1803,7 +1840,7 @@ export class VfxAndEntityPool {
             gt === GroundType.Snow
           ) {
             // Chunky voxel off-road kick-up from both rear wheels, tinted by surface
-            const chunks = isDrifting ? 2 : this.rand() < 0.75 ? 1 : 0;
+            const chunks = this.rand() < (isDrifting ? 0.4 : 0.75) ? 1 : 0;
             const speedK = Math.min(1.4, absSpd / 22);
             for (let c = 0; c < chunks; c++) {
               const side = this.rand() > 0.5 ? -1 : 1;
@@ -1818,7 +1855,7 @@ export class VfxAndEntityPool {
                 1.4 + this.rand() * 2.2,
                 k.vz * 0.35 - fwdZ * back + rightZ * lat,
                 0.3 + this.rand() * 0.22,
-                0.16 + this.rand() * 0.16 + (isDrifting ? 0.06 : 0),
+                (0.16 + this.rand() * 0.16) * (isDrifting ? .42 : 1),
                 this.tintR,
                 this.tintG,
                 this.tintB,
@@ -2716,7 +2753,7 @@ export class VfxAndEntityPool {
         inten = 1 - t * t;
       }
 
-      if (shape === HOT_STREAK) {
+      if (shape === HOT_STREAK || shape === HOT_DRIFT) {
         const rvx = vx - d[o + H_RVX];
         const rvz = vz - d[o + H_RVZ];
         const spd = Math.sqrt(rvx * rvx + vy * vy + rvz * rvz);

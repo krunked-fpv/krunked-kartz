@@ -475,7 +475,7 @@ describe('InputManager integration (multi-device merge, auto-accel, toasts, hapt
     const initStatus = im.getInputStatus();
     expect(initStatus.isTeslaBrowser).toBe(true);
     expect(initStatus.isTouchCapable).toBe(true);
-    expect(initStatus.activeDevice).toBe('touch');
+    expect(initStatus.activeDevice).toBe('keyboard');
 
     // Simulate Chromium/Tesla polling discovery (no gamepadconnected event!) with sparse hole at index 0
     const padP1 = makePad({ index: 1, id: 'Xbox Wireless Controller (Vendor: 045e)', axes: [0.9, 0, 0, 0] });

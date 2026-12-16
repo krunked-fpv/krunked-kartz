@@ -72,6 +72,12 @@ export function applyShowcaseTiming(view: KartAnimView, sincePickSec: number): v
   view.visualLean = view.visualSteer * 0.5;
 }
 
+export interface PodiumRacer {
+  character: CharacterDef;
+  rank: number;
+  anchor: HTMLElement;
+}
+
 const TURNTABLE_CSS_PX = 112;
 
 export class KartTurntable {
@@ -81,6 +87,7 @@ export class KartTurntable {
   private readonly camera = new THREE.PerspectiveCamera(30, 1, 0.1, 40);
   private readonly models = new KartModelManager();
   private readonly view = createShowcaseKartView();
+  private readonly podiumView = createShowcaseKartView();
   private readonly camPos = new THREE.Vector3();
   private tick = 0;
   private timeSec = 0;
@@ -156,6 +163,45 @@ export class KartTurntable {
     this.models.orientForCamera(this.camPos, -1, 0);
     if (!this.renderer || this.renderer.getContext().isContextLost()) return;
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** One transparent stage, three live viewports. No canvas readback or extra GL contexts. */
+  renderPodium(racers: readonly PodiumRacer[], dtSec: number): void {
+    const gl = this.renderer;
+    if (!gl || gl.getContext().isContextLost()) return;
+    const bounds = gl.domElement.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const width = Math.round(bounds.width * dpr);
+    const height = Math.round(bounds.height * dpr);
+    if (gl.domElement.width !== width || gl.domElement.height !== height) {
+      gl.setSize(width, height, false);
+      this.pixelSize = 0; // next character pick restores its square drawing buffer
+    }
+    const dt = Math.min(.05, dtSec);
+    this.timeSec += dt;
+    this.tick++;
+    this.charId = '';
+    const view = this.podiumView;
+    view.finished = true;
+    gl.autoClear = false;
+    gl.clear();
+    for (const racer of racers) {
+      // Follow the staggered CSS rise and any compact-layout reflow.
+      const rect = racer.anchor.getBoundingClientRect();
+      const size = Math.round(rect.width * dpr);
+      gl.setViewport(Math.round((rect.left - bounds.left) * dpr),
+        Math.round((bounds.bottom - rect.bottom) * dpr), size, size);
+      view.rank = racer.rank;
+      view.id = view.slot = racer.rank;
+      this.models.poseShowcase(racer.character, view, this.tick, this.timeSec, dt);
+      const inward = racer.rank === 2 ? .52 : racer.rank === 3 ? -.52 : -.18;
+      this.models.root.rotation.y = inward + Math.sin(this.timeSec * 1.35 + racer.rank) * .19;
+      this.models.orientForCamera(this.camPos);
+      gl.render(this.scene, this.camera);
+    }
+    gl.autoClear = true;
+    gl.setViewport(0, 0, width, height);
   }
 
   dispose(): void {

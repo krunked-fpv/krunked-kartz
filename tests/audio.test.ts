@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GameApp } from '../src/app/gameApp.js';
 import type { InputFrame, SimEvent, SimState } from '../src/contracts/index.js';
 import { CHARACTERS, TRACKS } from '../src/data/index.js';
 import { createSimWorld, hashSimState, stepSimWorld, type SimInitConfig } from '../src/sim/index.js';
@@ -323,6 +324,38 @@ describe('Audio: engine lifecycle, mute, pause & track switching', () => {
     audio.dispose();
     expect(lastCtx().state).toBe('closed');
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('restarts the same race at bar one with a single live music scheduler', () => {
+    const audio = makeEngine();
+    const ctx = lastCtx();
+    const track = TRACKS[0];
+    // Run the real restart and launch path, replacing only browser adapters.
+    const app = Object.assign(Object.create(GameApp.prototype), {
+      activeLaunch: { mode: 'quickRace', trackId: track.id, characterIds: [CHARACTERS[0].id],
+        speedClass: 2, mirror: false, humanCount: 1 },
+      audio,
+      renderer: { loadTrackScene: vi.fn(), prewarmKartModels: vi.fn() },
+      ui: { configureTrack: vi.fn(), showScreen: vi.fn() },
+      input: { setRacingMode: vi.fn() },
+      saveManager: { getData: vi.fn() },
+      packManager: { getStatus: vi.fn() },
+    });
+    audio.setMusicContext(track.musicTrackId);
+    const seq = (audio as unknown as { synthMusic: { stepIndex: number } }).synthMusic;
+    const firstBeat = seq.stepIndex;
+    const timers = vi.getTimerCount();
+    for (let i = 0; i < 100; i++) {
+      ctx.advance(.025);
+      vi.advanceTimersByTime(25);
+    }
+    expect(seq.stepIndex).toBeGreaterThan(firstBeat);
+    audio.setGameplayPaused(true);
+    app.restartCurrent();
+    expect(seq.stepIndex).toBe(firstBeat);
+    expect(audio.getAudioDebugState().musicDucked).toBe(false);
+    expect(vi.getTimerCount()).toBe(timers);
+    audio.dispose();
   });
 
   it('survives rapid track warps with one scheduler, no leaks, and <= 24 voices', () => {

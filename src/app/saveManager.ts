@@ -198,6 +198,7 @@ export function sanitizeControllerSettings(raw: unknown): ControllerSettings {
       typeof raw.autoAccelerate === 'boolean' ? raw.autoAccelerate : def.autoAccelerate,
     rumbleEnabled:
       typeof raw.rumbleEnabled === 'boolean' ? raw.rumbleEnabled : def.rumbleEnabled,
+    touchAutoGas: typeof raw.touchAutoGas === 'boolean' ? raw.touchAutoGas : def.touchAutoGas,
     touchControlsMode:
       typeof raw.touchControlsMode === 'string' &&
       (VALID_TOUCH_MODES as readonly string[]).includes(raw.touchControlsMode)

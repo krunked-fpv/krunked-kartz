@@ -64,7 +64,7 @@ export function formatPromptGlyphs(
     switch (family) {
       case 'playstation':
         return {
-          deviceLabel: 'PLAYSTATION',
+          deviceLabel: 'GAMEPAD',
           glyphClass: 'kk-glyph--ps',
           nav: 'D-PAD / LS',
           confirm: '✕',
@@ -80,7 +80,7 @@ export function formatPromptGlyphs(
         };
       case 'nintendo':
         return {
-          deviceLabel: 'NINTENDO',
+          deviceLabel: 'GAMEPAD',
           glyphClass: 'kk-glyph--nintendo',
           nav: 'D-PAD / LS',
           confirm: 'B',
@@ -96,7 +96,7 @@ export function formatPromptGlyphs(
         };
       case 'xbox':
         return {
-          deviceLabel: 'XBOX',
+          deviceLabel: 'GAMEPAD',
           glyphClass: 'kk-glyph--xbox',
           nav: 'D-PAD / LS',
           confirm: 'A',

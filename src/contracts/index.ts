@@ -927,6 +927,7 @@ export interface ControllerSettings {
   stickDeadzone: number;
   steeringSensitivity: number;
   autoAccelerate: boolean;
+  touchAutoGas: boolean;
   rumbleEnabled: boolean;
   touchControlsMode: TouchControlsMode;
   touchLayout: TouchLayoutStyle;
@@ -938,9 +939,10 @@ export const DEFAULT_CONTROLLER_SETTINGS: ControllerSettings = {
   stickDeadzone: 0.16,
   steeringSensitivity: 1.0,
   autoAccelerate: false,
+  touchAutoGas: true,
   rumbleEnabled: true,
   touchControlsMode: 'auto',
-  touchLayout: 'stick',
+  touchLayout: 'buttons',
   touchpadSteer: 'auto',
 };
 

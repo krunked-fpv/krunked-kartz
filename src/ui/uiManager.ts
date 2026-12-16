@@ -4,6 +4,7 @@
 // Hot-Plug Controller Toasts, and the F9 Playtest Drawer.
 // ============================================================================
 
+import { icon } from './icons.js';
 import type {
   ArenaDef,
   CharacterDef,
@@ -49,19 +50,6 @@ const NOOP_TOUCH_CALLBACKS: TouchControlsCallbacks = {
   onFullscreenTap: () => {},
   onTouchActivity: () => {},
 };
-
-function getFamilyBadgeIcon(family: GamepadGlyphFamily): string {
-  switch (family) {
-    case 'xbox':
-      return '🎮';
-    case 'playstation':
-      return '🎮';
-    case 'nintendo':
-      return '🕹';
-    default:
-      return '🎮';
-  }
-}
 
 export class UiManager {
   private readonly uiRoot: HTMLDivElement;
@@ -156,11 +144,7 @@ export class UiManager {
   }
 
   updateInputStatus(status: InputDeviceStatus, autoAccelerate = false): void {
-    this.touchControls.setActiveDevice(
-      status.activeDevice,
-      status.isTouchCapable,
-      status.isTeslaBrowser
-    );
+    this.touchControls.setActiveDevice(status.activeDevice);
     const touchVis = this.touchControls.isVisible();
     this.hud.setTouchOverlayActive(touchVis);
     this.hud.setInputStatus(status, autoAccelerate);
@@ -189,13 +173,13 @@ export class UiManager {
           : family === 'xbox'
             ? 'kk-controller-toast--xbox'
             : '';
-    const icon = getFamilyBadgeIcon(family);
+
 
     this.toastEl.className = `kk-controller-toast${toastMod ? ` ${toastMod}` : ''}`;
     this.toastEl.innerHTML = '';
     const badge = document.createElement('span');
     badge.className = `kk-glyph ${familyClass}`;
-    badge.textContent = icon;
+    badge.innerHTML = icon('pad');
     const text = document.createElement('span');
     text.textContent = message;
     this.toastEl.appendChild(badge);
@@ -218,7 +202,6 @@ export class UiManager {
   updateTouchFeedback(params: {
     driftTier: DriftTier;
     heldItem: PowerupId | null;
-    autoAccelerateActive: boolean;
     isFullscreen: boolean;
     touchpadSteer?: number;
   }): void {

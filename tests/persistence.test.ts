@@ -92,6 +92,7 @@ describe('Persistence (SaveManager) & Asset Pack Fallback (PackManager)', () => 
       stickDeadzone: 0.25,
       steeringSensitivity: 1.4,
       autoAccelerate: true,
+      touchAutoGas: false,
       rumbleEnabled: false,
       touchControlsMode: 'on',
       touchLayout: 'buttons',
@@ -119,6 +120,7 @@ describe('Persistence (SaveManager) & Asset Pack Fallback (PackManager)', () => 
       stickDeadzone: 0.25,
       steeringSensitivity: 1.4,
       autoAccelerate: true,
+      touchAutoGas: false,
       rumbleEnabled: false,
       touchControlsMode: 'on',
       touchLayout: 'buttons',
@@ -181,7 +183,8 @@ describe('Persistence (SaveManager) & Asset Pack Fallback (PackManager)', () => 
     expect(sanitized.controllerSettings.autoAccelerate).toBe(false);
     expect(sanitized.controllerSettings.rumbleEnabled).toBe(true);
     expect(sanitized.controllerSettings.touchControlsMode).toBe('auto');
-    expect(sanitized.controllerSettings.touchLayout).toBe('stick');
+    expect(sanitized.controllerSettings.touchLayout).toBe('buttons');
+    expect(sanitized.controllerSettings.touchAutoGas).toBe(true);
     expect(sanitized.controllerSettings.touchpadSteer).toBe('auto');
     expect(
       sanitizeControllerSettings({ stickDeadzone: 0.001, steeringSensitivity: 9.5 })

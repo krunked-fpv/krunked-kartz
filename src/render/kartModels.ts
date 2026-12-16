@@ -328,6 +328,8 @@ interface RigSlot {
   wheelDrop: number;
   spinF: number;
   spinR: number;
+  prevRank: number;
+  passTimer: number;
   crouch: number;
   wFist: number;
   wFlail: number;
@@ -561,6 +563,8 @@ export class KartModelManager {
       wheelDrop: 0,
       spinF: 0,
       spinR: 0,
+      prevRank: 0,
+      passTimer: 0,
       crouch: 0,
       wFist: 0,
       wFlail: 0,
@@ -591,6 +595,7 @@ export class KartModelManager {
     const tpl = getKartRigTemplate(charDef);
     slot.tpl = tpl;
     slot.charId = charDef.id;
+    this.resetAnim(slot);
     const L = tpl.layout;
     if (!slot.isGhost) {
       for (const part of slot.parts) part.outline.visible = true;
@@ -649,6 +654,8 @@ export class KartModelManager {
     slot.noseUpV = 0;
     slot.boostKick = 0;
     slot.airTime = 0;
+    slot.passTimer = 0;
+    slot.prevRank = 0;
     slot.crouch = 0;
     slot.wFist = 0;
     slot.wFlail = 0;
@@ -752,13 +759,15 @@ export class KartModelManager {
   }
 
   /**
-   * Character Select showcase: poses slot 0 as the picked racer at the origin
-   * (no track, no countdown) and hides every race / ghost slot.
+   * Show just one racer in a menu viewport. Podium places keep separate
+   * animation histories while sharing the turntable scene and renderer.
    */
   poseShowcase(charDef: CharacterDef, kart: KartAnimView, tick: number, timeSec: number, dt = 1 / 60): void {
-    for (let i = 1; i < this.slots.length; i++) this.hideSlot(this.slots[i]);
+    const slot = this.slots[kart.slot] ?? this.slots[0];
+    for (let i = 0; i < this.slots.length; i++) {
+      if (this.slots[i] !== slot) this.hideSlot(this.slots[i]);
+    }
     this.hideSlot(this.ghostSlot);
-    const slot = this.slots[0];
     slot.active = true;
     slot.slotIndex = kart.slot;
     slot.kartId = kart.id;
@@ -805,6 +814,11 @@ export class KartModelManager {
       slot.prevYawS = kart.yaw;
       slot.lastTick = tick;
     }
+    if (kart.rank > 0 && kart.rank < slot.prevRank && kart.forwardSpeed > 10 && !kart.finished) {
+      slot.passTimer = .42;
+    }
+    slot.prevRank = kart.rank;
+    slot.passTimer = Math.max(0, slot.passTimer - dt);
     const follow = Math.min(1, dt * 9);
     slot.accel += (slot.accelRaw - slot.accel) * follow;
     slot.yawRate += (slot.yawRateRaw - slot.yawRate) * follow;
@@ -874,6 +888,7 @@ export class KartModelManager {
     let liftY = 0; // world metres
     let poseSquash = 0;
     let fistTarget = 0;
+    let punch = 0;
     if (kart.trickAnimTimer > 0) {
       const p = clamp(1 - kart.trickAnimTimer / TRICK_CONFIG.animSec, 0, 1);
       const eased = 1 - Math.pow(1 - p, 2.2);
@@ -883,6 +898,7 @@ export class KartModelManager {
       liftY += Math.sin(p * Math.PI) * 0.42;
       poseSquash += Math.sin(p * Math.PI) * 0.12;
       fistTarget = 1;
+      punch = Math.sin(Math.min(1, p * 1.45) * Math.PI);
     } else if (kart.trickLandingBoostPending && !kart.grounded) {
       fistTarget = 1;
     }
@@ -976,27 +992,30 @@ export class KartModelManager {
     slot.steerSpin.rotation.set(0, 0, wheelTurn);
 
     // ---- driver: crouch, drift lean, apex look, poses ----
-    const crouchTarget = kart.boostTimer > 0 ? 1 : kart.slipstreamActive ? 0.75 : 0;
-    slot.crouch += (crouchTarget - slot.crouch) * Math.min(1, dt * 8);
-    const poseRate = Math.min(1, dt * 12);
-    slot.wFist += (fistTarget - slot.wFist) * poseRate;
-    slot.wFlail += ((spinning ? 1 : 0) - slot.wFlail) * poseRate;
+    // The hips stay in the bucket. Drive the silhouette from shoulder roll,
+    // with a faster attack on impacts and a softer recovery into the seat.
+    const crouchTarget = spinning || fistTarget || kart.finished ? 0 :
+      kart.boostTimer > 0 ? 1 : slot.passTimer > 0 ? .94 : kart.slipstreamActive ? .72 : 0;
+    slot.crouch += (crouchTarget - slot.crouch) * Math.min(1, dt * (crouchTarget ? 16 : 10));
+    slot.wFist += (fistTarget - slot.wFist) * Math.min(1, dt * (fistTarget ? 24 : 14));
+    slot.wFlail += ((spinning ? 1 : 0) - slot.wFlail) * Math.min(1, dt * (spinning ? 30 : 14));
     slot.wWave += (waveTarget - slot.wWave) * Math.min(1, dt * 6);
     const crouch = slot.crouch;
     const wFist = slot.wFist;
     const wFlail = slot.wFlail;
     const wWave = slot.wWave;
-    const leanIn = clamp(finiteLean, -1.2, 1.2);
+    const leanIn = clamp(finiteLean, -1, 1) * (1 - Math.max(wFlail, wFist));
     const driftSign = kart.driftState === 'right' ? 1 : kart.driftState === 'left' ? -1 : 0;
-
-    const torsoX = crouch * 0.3 - wFist * 0.12 - noseUp * 0.7 + Math.sin(t * 15) * 0.08 * wFlail;
-    const torsoY = leanIn * 0.12 + Math.sin(t * 11) * 0.3 * wFlail;
-    const torsoZ = -leanIn * 0.3 * (1 - wFist * 0.6) + Math.sin(t * 13) * 0.22 * wFlail;
-    slot.hip.position.set(L.hip[0], L.hip[1] - crouch * 0.045 + slot.heave * 0.25, L.hip[2] + crouch * 0.02);
+    const bank = leanIn * (.38 + .21 * Math.abs(leanIn));
+    const torsoX = crouch * .49 - wFist * .16 - noseUp * .55 + Math.sin(t * 15) * .13 * wFlail;
+    const torsoY = leanIn * .21 + Math.sin(t * 11) * .38 * wFlail + punch * .2;
+    const torsoZ = -bank + Math.sin(t * 15) * .34 * wFlail - punch * .12;
+    slot.hip.position.set(L.hip[0], L.hip[1] + Math.abs(bank) * .065 + wFist * .075 + wFlail * .04,
+      L.hip[2] + crouch * .035);
     slot.hip.rotation.set(torsoX, torsoY, torsoZ);
-    const look = clamp(finiteSteer * 0.32 + driftSign * 0.26, -0.62, 0.62) * (1 - wFlail);
+    const look = clamp(finiteSteer * .38 + driftSign * .32, -.7, .7) * (1 - wFlail);
     slot.neck.rotation.set(
-      -crouch * 0.22 - wFist * 0.22 + Math.sin(t * 17) * 0.12 * wFlail,
+      -crouch * 0.24 - wFist * 0.18 + Math.sin(t * 17) * 0.12 * wFlail,
       look + Math.sin(t * 15) * 0.45 * wFlail,
       leanIn * 0.14 + Math.sin(t * 9) * 0.12 * wWave
     );
@@ -1017,16 +1036,19 @@ export class KartModelManager {
       grip.z += L.steerPivot[2];
       const pose = this.vA;
       if (wFist > 0.001) {
-        // Big victory V clear of the helmet, pumping on the beat
-        pose.set(sx * 0.3, 0.36 + Math.max(0, Math.sin(t * 18 + side)) * 0.08, 0.06).add(sh);
+        // Asymmetric pump: punch above one shoulder, fan the other arm
+        // outward. Both targets stay within the two-link reach and outside the head.
+        if (side === 1) pose.set(.34 - punch * .1, .29 + punch * .16, .02);
+        else pose.set(-.44, .22 - punch * .15, .05);
+        pose.add(sh);
         grip.lerp(pose, wFist);
       }
       if (wFlail > 0.001) {
         pose
           .set(
-            sx * (0.3 + 0.08 * Math.sin(t * 21 + side * 2)),
-            0.1 + 0.24 * Math.sin(t * 17 + side * 1.7),
-            0.12 * Math.cos(t * 19 + side)
+            sx * (.38 + .08 * Math.cos(t * 17 + side * Math.PI)),
+            .16 + sx * .24 * Math.sin(t * 17),
+            .09 * Math.cos(t * 19 + side)
           )
           .add(sh);
         grip.lerp(pose, wFlail);

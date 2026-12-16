@@ -378,7 +378,7 @@ export class GameApp {
     this.renderer.prewarmKartModels(world.state, CHARACTER_BY_ID);
     this.ui.configureTrack(track, world.compiledTrack);
     this.input.setRacingMode(true);
-    this.audio.setMusicContext(track.musicTrackId);
+    this.startSessionMusic(track.musicTrackId);
     this.ui.showScreen('racing', this.saveManager.getData(), this.packManager.getStatus());
     this.forceRenderNext = true;
   }
@@ -485,7 +485,7 @@ export class GameApp {
     this.renderer.prewarmKartModels(world.state, CHARACTER_BY_ID);
     this.ui.configureArena(arena);
     this.input.setRacingMode(true);
-    this.audio.setMusicContext(arena.musicTrackId);
+    this.startSessionMusic(arena.musicTrackId);
     this.ui.showScreen('racing', this.saveManager.getData(), this.packManager.getStatus());
     this.forceRenderNext = true;
   }
@@ -539,9 +539,16 @@ export class GameApp {
     this.renderer.prewarmKartModels(world.state, CHARACTER_BY_ID);
 
     this.input.setRacingMode(true);
-    this.audio.setMusicContext('mission');
+    this.startSessionMusic('mission');
     this.ui.showScreen('racing', this.saveManager.getData(), this.packManager.getStatus());
     this.forceRenderNext = true;
+  }
+
+  private startSessionMusic(trackId: string): void {
+    // Same-context sync preserves the playhead. A fresh launch (including
+    // Retry) must clear the old phrase and any final-lap or golden handoff.
+    this.audio.stopMusic();
+    this.audio.setMusicContext(trackId);
   }
 
   private restartCurrent(): void {
@@ -690,11 +697,7 @@ export class GameApp {
       this.input.setRacingMode(false);
       this.audio.pauseEngine();
       this.audio.setMusicContext('trophy');
-      this.renderer.loadTrophyRoomScene(
-        CHARACTERS,
-        this.trophySelectedCharId,
-        save.cupTrophies
-      );
+      this.renderer.loadTrophyRoomScene(save.cupTrophies, save.missionMedals);
       this.ui.showScreen('trophyRoom', save, this.packManager.getStatus());
       this.forceRenderNext = true;
       return;
@@ -990,11 +993,9 @@ export class GameApp {
           this.world.state.karts.find((k) => k.isHuman && k.humanIndex === 0) ??
           this.world.state.karts[0];
         const status = this.input.getInputStatus();
-        const ctrl = this.saveManager.getData().controllerSettings;
         this.ui.updateTouchFeedback({
           driftTier: p1?.driftTier ?? 0,
           heldItem: p1 ? (p1.trailingItem ?? p1.heldItem) : null,
-          autoAccelerateActive: ctrl.autoAccelerate,
           isFullscreen: this.isFullscreen(),
           touchpadSteer: status.touchpadSteerValue,
         });
@@ -1235,11 +1236,7 @@ export class GameApp {
       },
       selectTrophyCharacter: (characterId) => {
         this.trophySelectedCharId = characterId;
-        this.renderer.loadTrophyRoomScene(
-          CHARACTERS,
-          characterId,
-          this.saveManager.getData().cupTrophies
-        );
+        // The room updates the selected rig in place. Only entering rebuilds the gallery.
         this.forceRenderNext = true;
       },
       updateRenderSettings: (patch) => {

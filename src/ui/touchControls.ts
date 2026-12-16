@@ -1,10 +1,11 @@
 // ============================================================================
 // KRUNKED KARTZ — MULTI-TOUCH ON-SCREEN RACING CONTROLS & TOUCHPAD STEER ARC
 // Crisp, zero-lag Pointer Events overlay for Mobile (portrait & landscape),
-// Tablets, and Tesla Center Touchscreen (15"-17" wide browser).
+// tablets and wide touchscreens.
 // Zero external dependencies; clean multi-pointer isolation & blur reset.
 // ============================================================================
 
+import { icon } from './icons.js';
 import {
   DEFAULT_CONTROLLER_SETTINGS,
   type ActiveInputDevice,
@@ -28,7 +29,6 @@ export interface TouchControlsCallbacks {
 export interface TouchHudFeedbackParams {
   driftTier: DriftTier;
   heldItem: PowerupId | null;
-  autoAccelerateActive: boolean;
   isFullscreen: boolean;
   touchpadSteer?: number;
 }
@@ -94,7 +94,6 @@ export class TouchControlsOverlay {
   private readonly itemBtn: HTMLButtonElement;
   private readonly itemCueEl: HTMLSpanElement;
   private readonly gasBtn: HTMLButtonElement;
-  private readonly gasAutoTagEl: HTMLSpanElement;
   private readonly brakeBtn: HTMLButtonElement;
   private readonly rearBtn: HTMLButtonElement;
 
@@ -106,30 +105,22 @@ export class TouchControlsOverlay {
   private settings: ControllerSettings = { ...DEFAULT_CONTROLLER_SETTINGS };
   private racingVisible = false;
   private activeDevice: ActiveInputDevice = 'keyboard';
-  private isTouchCapable = false;
-  private isTeslaBrowser = false;
-  private hasExplicitKeyboardActivity = false;
   private currentlyVisible = false;
 
-  // Multi-touch pointer ownership (independent per control for simultaneous input!)
+  // The first finger owns steering. Action pads can each hold multiple IDs.
   private stickPointerId: number | null = null;
   private stickSteer = 0;
-  private readonly steerPadPointers = new Map<number, -1 | 1>();
+  private steerPointerId: number | null = null;
+  private steerDirection: -1 | 0 | 1 = 0;
   private readonly gasPointers = new Set<number>();
   private readonly brakePointers = new Set<number>();
   private readonly driftPointers = new Set<number>();
   private readonly itemPointers = new Set<number>();
   private readonly rearPointers = new Set<number>();
 
-  // Tap debounce timestamps (prevents duplicate fire between pointerdown & synthetic click)
-  private lastPauseTapMs = -1000;
-  private lastCamTapMs = -1000;
-  private lastFullscreenTapMs = -1000;
-
   // Dirty-tracking for 120 FPS HUD feedback
   private lastDriftTier: DriftTier = 0;
   private lastHeldItem: PowerupId | null | undefined = undefined;
-  private lastAutoAccel = false;
   private lastFullscreen = false;
   private lastTouchpadActive = false;
   private lastTouchpadSteerRounded = 0;
@@ -147,7 +138,6 @@ export class TouchControlsOverlay {
   private readonly onWindowPointerMoveBound: (e: PointerEvent) => void;
   private readonly onWindowPointerUpBound: (e: PointerEvent) => void;
   private readonly onWindowPointerDownBound: (e: PointerEvent) => void;
-  private readonly onWindowKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onWindowBlurBound: () => void;
   private readonly onVisibilityChangeBound: () => void;
   private readonly onContextMenuBound: (e: Event) => void;
@@ -162,13 +152,13 @@ export class TouchControlsOverlay {
     this.root.dataset.touchLayout = this.settings.touchLayout;
     this.root.setAttribute('aria-label', 'Touch Racing Controls');
 
-    // 2. Top-Center Compact Utility Bar (PAUSE, CAM, FULLSCREEN)
+    // 2. Corner Utility Keys (PAUSE, CAM, FULLSCREEN)
     this.topBar = document.createElement('div');
     this.topBar.className = 'kk-touch-topbar';
 
-    this.pauseBtn = this.createUtilityButton('pause', '⏸', 'PAUSE', 'Pause Race');
-    this.camBtn = this.createUtilityButton('camera', '🎥', 'CAM', 'Toggle Camera');
-    this.fullscreenBtn = this.createUtilityButton('fullscreen', '⛶', 'FULL', 'Toggle Fullscreen');
+    this.pauseBtn = this.createUtilityButton('pause', icon('pause'), 'PAUSE', 'Pause Race');
+    this.camBtn = this.createUtilityButton('camera', icon('camera'), 'CAM', 'Toggle Camera');
+    this.fullscreenBtn = this.createUtilityButton('fullscreen', icon('full'), 'FULL', 'Toggle Fullscreen');
     this.fullscreenIconEl = this.fullscreenBtn.querySelector('.kk-touch-util-icon') as HTMLSpanElement;
     this.fullscreenLabelEl = this.fullscreenBtn.querySelector('.kk-touch-util-label') as HTMLSpanElement;
 
@@ -194,15 +184,15 @@ export class TouchControlsOverlay {
       '<span class="kk-touch-stick-ring" aria-hidden="true"></span>' +
       '<span class="kk-touch-stick-cross-h" aria-hidden="true"></span>' +
       '<span class="kk-touch-stick-cross-v" aria-hidden="true"></span>' +
-      '<span class="kk-touch-stick-arrow kk-touch-stick-arrow--l" aria-hidden="true">◀</span>' +
-      '<span class="kk-touch-stick-arrow kk-touch-stick-arrow--r" aria-hidden="true">▶</span>';
+      `<span class="kk-touch-stick-arrow kk-touch-stick-arrow--l">${icon('left')}</span>` +
+      `<span class="kk-touch-stick-arrow kk-touch-stick-arrow--r">${icon('right')}</span>`;
 
     this.stickPuck = document.createElement('div');
     this.stickPuck.className = 'kk-touch-stick-puck';
     this.stickBase.appendChild(this.stickPuck);
     this.stickZone.appendChild(this.stickBase);
 
-    // 3b. Arcade Steer Pads (◀ / ▶)
+    // 3b. Arcade Steer Pads (left / right)
     this.steerPadsWrap = document.createElement('div');
     this.steerPadsWrap.className = 'kk-touch-steer-pads';
     this.steerPadsWrap.dataset.touchControl = 'steer-pads';
@@ -213,7 +203,7 @@ export class TouchControlsOverlay {
     this.steerLeftBtn.dataset.touchAction = 'steer-left';
     this.steerLeftBtn.setAttribute('aria-label', 'Steer Left');
     this.steerLeftBtn.innerHTML =
-      '<span class="kk-touch-steer-glyph">◀</span><span class="kk-touch-steer-sub">LEFT</span>';
+      `<span class="kk-touch-steer-glyph">${icon('left')}</span><span class="kk-touch-steer-sub">LEFT</span>`;
 
     this.steerRightBtn = document.createElement('button');
     this.steerRightBtn.type = 'button';
@@ -221,7 +211,7 @@ export class TouchControlsOverlay {
     this.steerRightBtn.dataset.touchAction = 'steer-right';
     this.steerRightBtn.setAttribute('aria-label', 'Steer Right');
     this.steerRightBtn.innerHTML =
-      '<span class="kk-touch-steer-glyph">▶</span><span class="kk-touch-steer-sub">RIGHT</span>';
+      `<span class="kk-touch-steer-glyph">${icon('right')}</span><span class="kk-touch-steer-sub">RIGHT</span>`;
 
     this.steerPadsWrap.appendChild(this.steerLeftBtn);
     this.steerPadsWrap.appendChild(this.steerRightBtn);
@@ -233,9 +223,6 @@ export class TouchControlsOverlay {
     // 4. Right-Bottom Arcade Action Cluster (REAR, ITEM, DRIFT/HOP, BRAKE, GAS)
     this.rightCluster = document.createElement('div');
     this.rightCluster.className = 'kk-touch-right';
-
-    const topActionRow = document.createElement('div');
-    topActionRow.className = 'kk-touch-action-row kk-touch-action-row--top';
 
     this.rearBtn = document.createElement('button');
     this.rearBtn.type = 'button';
@@ -263,13 +250,6 @@ export class TouchControlsOverlay {
       '<span class="kk-touch-btn-label">DRIFT</span><span class="kk-touch-btn-sub">HOP</span>';
     this.driftSubEl = this.driftBtn.querySelector('.kk-touch-btn-sub') as HTMLSpanElement;
 
-    topActionRow.appendChild(this.rearBtn);
-    topActionRow.appendChild(this.itemBtn);
-    topActionRow.appendChild(this.driftBtn);
-
-    const bottomPedalRow = document.createElement('div');
-    bottomPedalRow.className = 'kk-touch-action-row kk-touch-action-row--pedals';
-
     this.brakeBtn = document.createElement('button');
     this.brakeBtn.type = 'button';
     this.brakeBtn.className = 'kk-touch-btn kk-touch-btn--brake';
@@ -284,14 +264,9 @@ export class TouchControlsOverlay {
     this.gasBtn.dataset.touchAction = 'gas';
     this.gasBtn.setAttribute('aria-label', 'Accelerate');
     this.gasBtn.innerHTML =
-      '<span class="kk-touch-auto-tag">AUTO</span><span class="kk-touch-btn-label">GAS</span><span class="kk-touch-btn-sub">GO</span>';
-    this.gasAutoTagEl = this.gasBtn.querySelector('.kk-touch-auto-tag') as HTMLSpanElement;
+      '<span class="kk-touch-btn-label">GAS</span><span class="kk-touch-btn-sub">GO</span>';
 
-    bottomPedalRow.appendChild(this.brakeBtn);
-    bottomPedalRow.appendChild(this.gasBtn);
-
-    this.rightCluster.appendChild(topActionRow);
-    this.rightCluster.appendChild(bottomPedalRow);
+    this.rightCluster.append(this.rearBtn, this.itemBtn, this.brakeBtn, this.driftBtn, this.gasBtn);
     this.root.appendChild(this.rightCluster);
 
     // 5. Subtle Bottom-Center Touchpad Steer Arc (independent from full overlay!)
@@ -315,7 +290,6 @@ export class TouchControlsOverlay {
     this.onWindowPointerMoveBound = (e) => this.handleWindowPointerMove(e);
     this.onWindowPointerUpBound = (e) => this.handleWindowPointerRelease(e);
     this.onWindowPointerDownBound = (e) => this.handleWindowPointerDown(e);
-    this.onWindowKeyDownBound = (e) => this.handleWindowKeyDown(e);
     this.onWindowBlurBound = () => this.resetInput();
     this.onVisibilityChangeBound = () => {
       if (typeof document !== 'undefined' && document.hidden) {
@@ -332,7 +306,6 @@ export class TouchControlsOverlay {
       window.addEventListener('pointerup', this.onWindowPointerUpBound, { passive: true });
       window.addEventListener('pointercancel', this.onWindowPointerUpBound, { passive: true });
       window.addEventListener('pointerdown', this.onWindowPointerDownBound, { passive: true });
-      window.addEventListener('keydown', this.onWindowKeyDownBound, { passive: true });
       window.addEventListener('blur', this.onWindowBlurBound);
     }
     if (typeof document !== 'undefined') {
@@ -346,12 +319,12 @@ export class TouchControlsOverlay {
   }
 
   setSettings(settings: ControllerSettings): void {
-    const layoutChanged = this.settings.touchLayout !== settings.touchLayout;
+    const layoutChanged = this.settings.touchLayout !== settings.touchLayout ||
+      this.settings.touchAutoGas !== settings.touchAutoGas;
     this.settings = { ...settings };
     if (layoutChanged) {
-      this.clearSteeringOnly();
+      this.resetInput();
       this.applyLayout();
-      this.emitSnapshot(false);
     }
     this.refreshVisibility();
   }
@@ -366,22 +339,9 @@ export class TouchControlsOverlay {
     this.refreshVisibility();
   }
 
-  setActiveDevice(
-    device: ActiveInputDevice,
-    isTouchCapable: boolean,
-    isTeslaBrowser: boolean
-  ): void {
-    const prevDevice = this.activeDevice;
+  setActiveDevice(device: ActiveInputDevice): void {
+    if (this.activeDevice === device) return;
     this.activeDevice = device;
-    this.isTouchCapable = isTouchCapable;
-    this.isTeslaBrowser = isTeslaBrowser;
-
-    if (device === 'touch') {
-      this.hasExplicitKeyboardActivity = false;
-    } else if (device === 'keyboard' && prevDevice !== 'keyboard') {
-      this.hasExplicitKeyboardActivity = true;
-    }
-
     this.refreshVisibility();
   }
 
@@ -412,22 +372,15 @@ export class TouchControlsOverlay {
       }
     }
 
-    // 3. Auto-accelerate indicator on GAS pedal
-    if (params.autoAccelerateActive !== this.lastAutoAccel) {
-      this.lastAutoAccel = params.autoAccelerateActive;
-      this.gasBtn.classList.toggle('is-auto', params.autoAccelerateActive);
-      this.gasAutoTagEl.style.display = params.autoAccelerateActive ? 'inline-block' : 'none';
-    }
-
-    // 4. Fullscreen icon/label state
+    // 3. Fullscreen icon/label state
     if (params.isFullscreen !== this.lastFullscreen) {
       this.lastFullscreen = params.isFullscreen;
       this.fullscreenBtn.classList.toggle('is-active', params.isFullscreen);
-      this.fullscreenIconEl.textContent = params.isFullscreen ? '⤡' : '⛶';
+      this.fullscreenIconEl.innerHTML = icon(params.isFullscreen ? 'exit' : 'full');
       this.fullscreenLabelEl.textContent = params.isFullscreen ? 'EXIT' : 'FULL';
     }
 
-    // 5. Subtle Touchpad Steer Arc (works even when full touch overlay is hidden!)
+    // 4. Subtle Touchpad Steer Arc (works even when full touch overlay is hidden!)
     this.setTouchpadArcValue(params.touchpadSteer ?? 0);
   }
 
@@ -457,7 +410,6 @@ export class TouchControlsOverlay {
       window.removeEventListener('pointerup', this.onWindowPointerUpBound);
       window.removeEventListener('pointercancel', this.onWindowPointerUpBound);
       window.removeEventListener('pointerdown', this.onWindowPointerDownBound);
-      window.removeEventListener('keydown', this.onWindowKeyDownBound);
       window.removeEventListener('blur', this.onWindowBlurBound);
     }
     if (typeof document !== 'undefined') {
@@ -487,68 +439,24 @@ export class TouchControlsOverlay {
   }
 
   private bindControls(): void {
-    // Utility buttons (zero-delay pointerdown + synthetic click fallback with debounce)
-    const bindUtility = (
-      btn: HTMLButtonElement,
-      getLastMs: () => number,
-      setLastMs: (ms: number) => void,
-      fire: () => void,
-      useClickForActivation = false
-    ): void => {
-      const trigger = (): void => {
-        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        if (now - getLastMs() < 150) return;
-        setLastMs(now);
-        this.markTouchActivity();
-        fire();
-      };
-
-      btn.addEventListener('pointerdown', (e: PointerEvent) => {
+    // A single activation covers touch, mouse, keyboard and the fullscreen gesture.
+    for (const [button, action] of [
+      [this.pauseBtn, this.cb.onPauseTap],
+      [this.camBtn, this.cb.onCameraToggleTap],
+      [this.fullscreenBtn, this.cb.onFullscreenTap],
+    ] as const) {
+      button.addEventListener('pointerdown', (e) => e.stopPropagation());
+      button.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (!useClickForActivation) {
-          e.preventDefault();
-          trigger();
-        }
+        action();
       });
-
-      btn.addEventListener('click', (e: MouseEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
-        trigger();
-      });
-    };
-
-    bindUtility(
-      this.pauseBtn,
-      () => this.lastPauseTapMs,
-      (ms) => {
-        this.lastPauseTapMs = ms;
-      },
-      () => this.cb.onPauseTap()
-    );
-    bindUtility(
-      this.camBtn,
-      () => this.lastCamTapMs,
-      (ms) => {
-        this.lastCamTapMs = ms;
-      },
-      () => this.cb.onCameraToggleTap()
-    );
-    bindUtility(
-      this.fullscreenBtn,
-      () => this.lastFullscreenTapMs,
-      (ms) => {
-        this.lastFullscreenTapMs = ms;
-      },
-      () => this.cb.onFullscreenTap(),
-      true
-    );
+    }
 
     // Virtual Analog Thumbstick
     this.stickZone.addEventListener('pointerdown', (e: PointerEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      if (this.stickPointerId !== null && this.stickPointerId !== e.pointerId) return;
+      if (this.stickPointerId !== null || this.isOwned(e.pointerId)) return;
       this.stickPointerId = e.pointerId;
       trySetPointerCapture(this.stickZone, e.pointerId);
       this.stickZone.classList.add('is-active');
@@ -579,53 +487,35 @@ export class TouchControlsOverlay {
       this.emitSnapshot(false);
     });
 
-    // Arcade Steer Pads (supports both direct taps AND seamless thumb slide across ◀ / ▶!)
+    // Capture the steering strip, including the gap between pads.
     this.steerPadsWrap.addEventListener('pointerdown', (e: PointerEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      const target = e.target as Node | null;
-      let dir: -1 | 1;
-      if (target && this.steerLeftBtn.contains(target)) {
-        dir = -1;
-      } else if (target && this.steerRightBtn.contains(target)) {
-        dir = 1;
-      } else {
-        const rect = this.steerPadsWrap.getBoundingClientRect();
-        dir = e.clientX < rect.left + rect.width * 0.5 ? -1 : 1;
-      }
+      if (this.steerPointerId !== null || this.isOwned(e.pointerId)) return;
+      this.steerPointerId = e.pointerId;
+      const rect = this.steerPadsWrap.getBoundingClientRect();
+      this.steerDirection = e.clientX < rect.left + rect.width / 2 ? -1 : 1;
       trySetPointerCapture(this.steerPadsWrap, e.pointerId);
-      // Re-insert so most recent pointer is always last in Map insertion order
-      this.steerPadPointers.delete(e.pointerId);
-      this.steerPadPointers.set(e.pointerId, dir);
       this.markTouchActivity();
       this.syncSteerPadVisuals();
       this.emitSnapshot(false);
     });
 
     this.steerPadsWrap.addEventListener('pointermove', (e: PointerEvent) => {
-      if (!this.steerPadPointers.has(e.pointerId)) return;
+      if (this.steerPointerId !== e.pointerId) return;
       e.preventDefault();
       e.stopPropagation();
       this.updateSteerPadFromPoint(e.pointerId, e.clientX, e.clientY);
     });
 
     const releaseSteerPad = (e: PointerEvent): void => {
-      if (!this.steerPadPointers.has(e.pointerId)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      tryReleasePointerCapture(this.steerPadsWrap, e.pointerId);
-      this.steerPadPointers.delete(e.pointerId);
-      this.syncSteerPadVisuals();
+      if (this.steerPointerId !== e.pointerId) return;
+      this.clearSteeringOnly();
       this.emitSnapshot(false);
     };
     this.steerPadsWrap.addEventListener('pointerup', releaseSteerPad);
     this.steerPadsWrap.addEventListener('pointercancel', releaseSteerPad);
-    this.steerPadsWrap.addEventListener('lostpointercapture', (e: PointerEvent) => {
-      if (!this.steerPadPointers.has(e.pointerId)) return;
-      this.steerPadPointers.delete(e.pointerId);
-      this.syncSteerPadVisuals();
-      this.emitSnapshot(false);
-    });
+    this.steerPadsWrap.addEventListener('lostpointercapture', releaseSteerPad);
 
     // Action & Pedal Hold Buttons
     this.bindHoldButton(this.driftBtn, this.driftPointers, () => {
@@ -639,6 +529,12 @@ export class TouchControlsOverlay {
     this.bindHoldButton(this.rearBtn, this.rearPointers);
   }
 
+  private isOwned(id: number): boolean {
+    return id === this.stickPointerId || id === this.steerPointerId ||
+      this.driftPointers.has(id) || this.itemPointers.has(id) || this.brakePointers.has(id) ||
+      this.gasPointers.has(id) || this.rearPointers.has(id);
+  }
+
   private bindHoldButton(
     btn: HTMLButtonElement,
     pointerSet: Set<number>,
@@ -647,6 +543,7 @@ export class TouchControlsOverlay {
     btn.addEventListener('pointerdown', (e: PointerEvent) => {
       e.preventDefault();
       e.stopPropagation();
+      if (this.isOwned(e.pointerId)) return;
       const wasEmpty = pointerSet.size === 0;
       pointerSet.add(e.pointerId);
       trySetPointerCapture(btn, e.pointerId);
@@ -687,7 +584,7 @@ export class TouchControlsOverlay {
     if (this.stickPointerId === e.pointerId) {
       this.updateStickFromPoint(e.clientX, e.clientY);
     }
-    if (this.steerPadPointers.has(e.pointerId)) {
+    if (this.steerPointerId === e.pointerId) {
       this.updateSteerPadFromPoint(e.pointerId, e.clientX, e.clientY);
     }
   }
@@ -699,8 +596,8 @@ export class TouchControlsOverlay {
       this.resetStickVisual();
       changed = true;
     }
-    if (this.steerPadPointers.delete(e.pointerId)) {
-      this.syncSteerPadVisuals();
+    if (this.steerPointerId === e.pointerId) {
+      this.clearSteeringOnly();
       changed = true;
     }
     if (this.gasPointers.delete(e.pointerId)) {
@@ -732,17 +629,6 @@ export class TouchControlsOverlay {
   private handleWindowPointerDown(e: PointerEvent): void {
     if (e.pointerType === 'touch') {
       this.markTouchActivity();
-    }
-  }
-
-  private handleWindowKeyDown(e: KeyboardEvent): void {
-    // Ignore modifier-only presses and F9 playtest toggle
-    if (e.code === 'F9' || e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta') {
-      return;
-    }
-    if (!this.hasExplicitKeyboardActivity) {
-      this.hasExplicitKeyboardActivity = true;
-      this.refreshVisibility();
     }
   }
 
@@ -792,10 +678,12 @@ export class TouchControlsOverlay {
   private updateSteerPadFromPoint(pointerId: number, clientX: number, clientY: number): void {
     const rect = this.steerPadsWrap.getBoundingClientRect();
     if (rect.width <= 0 || (clientX === 0 && clientY === 0)) return;
-    const nextDir: -1 | 1 = clientX < rect.left + rect.width * 0.5 ? -1 : 1;
-    if (this.steerPadPointers.get(pointerId) === nextDir) return;
-    this.steerPadPointers.delete(pointerId);
-    this.steerPadPointers.set(pointerId, nextDir);
+    // Two-pixel hysteresis prevents noisy direction flips on the seam.
+    const dx = clientX - rect.left - rect.width / 2;
+    if (pointerId !== this.steerPointerId || Math.abs(dx) < 2) return;
+    const nextDir = dx < 0 ? -1 : 1;
+    if (this.steerDirection === nextDir) return;
+    this.steerDirection = nextDir;
     this.syncSteerPadVisuals();
     this.emitSnapshot(false);
   }
@@ -809,35 +697,19 @@ export class TouchControlsOverlay {
 
   private clearSteeringOnly(): void {
     this.resetStickVisual();
-    this.steerPadPointers.clear();
+    this.steerPointerId = null;
+    this.steerDirection = 0;
     this.syncSteerPadVisuals();
   }
 
   private syncSteerPadVisuals(): void {
-    let leftHeld = false;
-    let rightHeld = false;
-    for (const dir of this.steerPadPointers.values()) {
-      if (dir < 0) leftHeld = true;
-      if (dir > 0) rightHeld = true;
-    }
-    this.steerLeftBtn.classList.toggle('is-active', leftHeld);
-    this.steerRightBtn.classList.toggle('is-active', rightHeld);
-  }
-
-  private computeSteer(): number {
-    if (this.settings.touchLayout === 'buttons') {
-      let latestDir = 0;
-      for (const dir of this.steerPadPointers.values()) {
-        latestDir = dir;
-      }
-      return latestDir;
-    }
-    return this.stickSteer;
+    this.steerLeftBtn.classList.toggle('is-active', this.steerDirection < 0);
+    this.steerRightBtn.classList.toggle('is-active', this.steerDirection > 0);
   }
 
   private emitSnapshot(force: boolean): void {
     const next: TouchInputSnapshot = {
-      steer: this.computeSteer(),
+      steer: this.settings.touchLayout === 'buttons' ? this.steerDirection : this.stickSteer,
       throttle: this.gasPointers.size > 0 ? 1 : 0,
       brake: this.brakePointers.size > 0 ? 1 : 0,
       hopDrift: this.driftPointers.size > 0,
@@ -868,13 +740,15 @@ export class TouchControlsOverlay {
   // ---------------------------------------------------------------------------
 
   private markTouchActivity(): void {
-    this.hasExplicitKeyboardActivity = false;
     this.cb.onTouchActivity();
+    this.setActiveDevice('touch');
   }
 
   private applyLayout(): void {
     const isButtons = this.settings.touchLayout === 'buttons';
     this.root.dataset.touchLayout = this.settings.touchLayout;
+    this.gasBtn.hidden = this.settings.touchAutoGas;
+    this.root.classList.toggle('is-manual', !this.settings.touchAutoGas);
     this.stickZone.style.display = isButtons ? 'none' : 'flex';
     this.steerPadsWrap.style.display = isButtons ? 'flex' : 'none';
   }
@@ -883,11 +757,7 @@ export class TouchControlsOverlay {
     if (!this.racingVisible) return false;
     if (this.settings.touchControlsMode === 'on') return true;
     if (this.settings.touchControlsMode === 'off') return false;
-    // 'auto' mode: show on touch-capable / Tesla / active touch, auto-hide on gamepad / keyboard / touchpad
-    if (this.activeDevice === 'touch') return true;
-    if (this.activeDevice === 'gamepad' || this.activeDevice === 'touchpad') return false;
-    if (this.hasExplicitKeyboardActivity) return false;
-    return this.isTouchCapable || this.isTeslaBrowser;
+    return this.activeDevice === 'touch';
   }
 
   private refreshVisibility(): void {

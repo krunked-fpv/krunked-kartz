@@ -1345,7 +1345,7 @@ export function getKartRigTemplate(char: CharacterDef): RigTemplate {
   b.use('armF');
   b.cap(0, 0, 0, 0, FORE_LEN - 0.04, 0, 0.066, P.secondary);
   b.cyl('y', 0, FORE_LEN - 0.07, 0, 0.078, 0.078, 0.025, P.trim, {}, true);
-  b.ell(0, FORE_LEN, 0, 0.09, 0.09, 0.09, P.trim, { gloss: true });
+  b.ell(0, FORE_LEN, 0, 0.112, 0.108, 0.105, P.trim, { gloss: true });
 
   // Secondary-motion accessories
   const acc: Array<AccessoryLayout | null> = [null, null];

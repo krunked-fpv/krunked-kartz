@@ -254,7 +254,8 @@ export class InputManager {
     this.controllerSettings = { ...DEFAULT_CONTROLLER_SETTINGS, ...initialControllerSettings };
     this.isTouchCapable = detectTouchCapability();
     this.isTeslaBrowser = detectTeslaBrowser();
-    this.activeDevice = this.isTouchCapable || this.isTeslaBrowser ? 'touch' : 'keyboard';
+    // Capability alone (including a hybrid laptop) never activates the touch HUD.
+    this.activeDevice = 'keyboard';
 
     this.touchpad = new TouchpadDriver(
       this.controllerSettings.touchpadSteer,
@@ -643,7 +644,10 @@ export class InputManager {
       let throttle = clamp(Math.max(kb.throttle, pad.throttle, touch.throttle), 0, 1);
 
       // Auto-accelerate engages cleanly once race is underway (never stalls during countdown!)
-      if (this.controllerSettings.autoAccelerate && !effectiveCountdown && brake < 0.15) {
+      const autoGas = p === 0 && this.touchOverlayActive
+        ? this.controllerSettings.touchAutoGas
+        : this.controllerSettings.autoAccelerate;
+      if (autoGas && !effectiveCountdown && brake < 0.15) {
         throttle = Math.max(throttle, 1);
       }
 
@@ -1015,7 +1019,7 @@ export class InputManager {
     this.activeDevice = 'gamepad';
     this.activeGlyphFamily = family;
     this.pendingAudioUnlock = true;
-    this.emitToast(`${label} Connected (P${slot + 1})`, family);
+    this.emitToast(`Gamepad Connected (P${slot + 1})`, family);
   }
 
   private unregisterDisconnectedGamepad(index: number, fallbackId = ''): void {
@@ -1024,12 +1028,11 @@ export class InputManager {
     if (!existing) {
       if (!fallbackId) return;
       const family = detectGamepadFamily(fallbackId);
-      const label = formatFriendlyGamepadName(fallbackId, family);
-      this.emitToast(`${label} Disconnected`, family);
+      this.emitToast(`Gamepad Disconnected`, family);
       return;
     }
     this.knownControllers.delete(index);
-    this.emitToast(`${existing.label} Disconnected`, existing.family);
+    this.emitToast(`Gamepad Disconnected`, existing.family);
   }
 
   private syncConnectedControllers(pads: readonly GamepadLike[]): void {
@@ -1046,7 +1049,7 @@ export class InputManager {
         if (this.knownControllers.size === 1) {
           this.activeGlyphFamily = family;
         }
-        this.emitToast(`${label} Connected (P${slot + 1})`, family);
+        this.emitToast(`Gamepad Connected (P${slot + 1})`, family);
       } else {
         existing.slot = slot;
       }

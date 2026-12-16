@@ -5,6 +5,7 @@
 // mirror, split-screen, god mode, instant win, and deterministic +60 tick stepping.
 // ============================================================================
 
+import { icon } from './icons.js';
 import {
   SPEED_CLASSES,
   type AssetPackMode,
@@ -87,7 +88,7 @@ export class PlaytestDrawer {
     // Header
     const head = document.createElement('div');
     head.className = 'kk-drawer-head';
-    head.innerHTML = `<span>⚡ PLAYTEST DRAWER (F9)</span>`;
+    head.innerHTML = `<span>${icon('bolt')} PLAYTEST DRAWER (F9)</span>`;
     const closeBtn = document.createElement('button');
     closeBtn.className = 'kk-btn kk-btn-sm';
     closeBtn.textContent = '×';

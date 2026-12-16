@@ -240,12 +240,8 @@ export class GameRenderer {
     this.worldScene.add(this.activeGeometry.root);
   }
 
-  loadTrophyRoomScene(
-    characters: readonly CharacterDef[],
-    selectedCharacterId: string,
-    earnedTrophies: Record<string, TrophyRank>
-  ): void {
-    this.trophyRoom.load(characters, selectedCharacterId, earnedTrophies);
+  loadTrophyRoomScene(trophies: Record<string, TrophyRank>, medals: Record<string, TrophyRank>): void {
+    this.trophyRoom.load(trophies, medals);
   }
 
   private syncResolution(mode: ResolutionMode): void {
@@ -712,7 +708,8 @@ export class GameRenderer {
     const h = this.bufferHeight;
     const aspect = w / Math.max(1, h);
 
-    this.trophyRoom.update(timeSec, selectedCharacter, aspect);
+    const style = resolveEffectiveKartStyle(settings, this.packManager.getMode());
+    this.trophyRoom.update(timeSec, selectedCharacter, aspect, style);
 
     this.renderer.setScissorTest(false);
     this.renderer.setViewport(0, 0, w, h);

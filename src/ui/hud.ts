@@ -5,6 +5,7 @@
 // live roulette strip slicing, countdown/rev gauge, Battle/Mission HUD & minimap.
 // ============================================================================
 
+import { icon } from './icons.js';
 import {
   DRIFT_CONFIG,
   GEARBOX_CURVE,
@@ -260,7 +261,7 @@ export class HudManager {
     this.spectatorPane = document.createElement('div');
     this.spectatorPane.className = 'kk-hud-pane';
     this.spectatorPane.style.display = 'none';
-    this.spectatorPane.innerHTML = `<div class="kk-hud-player-tag" style="display:inline-flex;border-color:#ffd43b;color:#ffd43b;">LIVE LEADER CAM</div>`;
+    this.spectatorPane.innerHTML = `<div class="kk-hud-player-tag" style="display:inline-flex;--edge:#ffd43b;color:#ffd43b;">LIVE LEADER CAM</div>`;
     this.grid.appendChild(this.spectatorPane);
 
     this.minimapBox = document.createElement('div');
@@ -339,7 +340,7 @@ export class HudManager {
 
     const g = formatPromptGlyphs(family, device);
     const autoBadge = this.lastAutoAccelerate
-      ? ` <span class="kk-pill" style="padding:1px 6px;font-size:9px;border-color:#38ff7a;color:#38ff7a;">AUTO-GAS</span>`
+      ? ` <span class="kk-pill" style="padding:1px 6px;font-size:9px;--edge:#38ff7a;color:#38ff7a;">AUTO-GAS</span>`
       : '';
 
     if (device === 'gamepad') {
@@ -697,12 +698,12 @@ export class HudManager {
     collectRow.className = 'kk-collect-row';
     const ringStat = document.createElement('span');
     ringStat.className = 'kk-ring-stat';
-    ringStat.innerHTML = `<span>◎</span><span class="kk-ring-num">0</span>`;
+    ringStat.innerHTML = `<span>${icon('ring')}</span><span class="kk-ring-num">0</span>`;
     const ringVal = ringStat.querySelector('.kk-ring-num') as HTMLSpanElement;
 
     const shroomStat = document.createElement('span');
     shroomStat.className = 'kk-shroom-stat';
-    shroomStat.innerHTML = `<span>★</span><span class="kk-shroom-num">0/4</span>`;
+    shroomStat.innerHTML = `<span>${icon('star')}</span><span class="kk-shroom-num">0/4</span>`;
     const shroomVal = shroomStat.querySelector('.kk-shroom-num') as HTMLSpanElement;
 
     collectRow.appendChild(ringStat);
@@ -807,13 +808,13 @@ export class HudManager {
     threatAlert.className = 'kk-threat-alert';
     threatAlert.style.display = 'none';
     threatAlert.innerHTML =
-      `<span class="kk-threat-chev" aria-hidden="true">▲</span>` +
+      `<span class="kk-threat-chev" aria-hidden="true">${icon('up')}</span>` +
       `<canvas class="kk-threat-canvas kk-pixel" width="32" height="32"></canvas>` +
       `<div class="kk-threat-meta">` +
       `<span class="kk-threat-label">INCOMING!</span>` +
       `<span class="kk-threat-dist">24m</span>` +
       `</div>` +
-      `<span class="kk-threat-chev" aria-hidden="true">▲</span>`;
+      `<span class="kk-threat-chev" aria-hidden="true">${icon('up')}</span>`;
     const threatCanvas = threatAlert.querySelector('.kk-threat-canvas') as HTMLCanvasElement;
     const threatCtx = threatCanvas.getContext('2d');
     const threatLabel = threatAlert.querySelector('.kk-threat-label') as HTMLSpanElement;
@@ -1480,9 +1481,9 @@ export class HudManager {
         pane.lastRevState = revState;
         pane.revMeter.classList.toggle('is-sweet', revState === 'sweet');
         pane.revMeter.classList.toggle('is-overrev', revState === 'overrev');
-        pane.revLabel.textContent =
+        pane.revLabel.innerHTML =
           revState === 'sweet'
-            ? '★ SWEET SPOT! ★'
+            ? `${icon('star')} SWEET SPOT! ${icon('star')}`
             : revState === 'overrev'
               ? 'OVER-REV! EASE OFF!'
               : 'START BOOST REV';
@@ -1748,7 +1749,7 @@ export class HudManager {
         const pct = Math.min(100, Math.round((kart.battleScore / 60) * 100));
         const holder = state.karts.find((k) => k.hasRelic);
         const crown = kart.hasRelic
-          ? `<span style="color:#ffd43b;font-weight:900;">👑 HOLDING RELIC!</span>`
+          ? `<span style="color:#ffd43b;font-weight:900;">${icon('crown')} HOLDING RELIC!</span>`
           : `<span style="color:#9eb0d6;font-weight:800;">RELIC: ${holder ? holder.displayName : 'FREE'}</span>`;
         html = `<div class="kk-meter-wrap"><div class="kk-meter-head">${crown}<span>${kart.battleScore}/60</span></div><div class="kk-meter-bar"><div class="kk-meter-fill" style="width:${pct}%;background:linear-gradient(90deg,#ffd43b,#ff8c24);"></div></div></div>`;
       } else if (state.battleMode === 'gloveKO') {

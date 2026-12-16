@@ -1,7 +1,7 @@
 // ============================================================================
 // KRUNKED KARTZ — 3D TROPHY ROOM & PODIUM SHOWCASE SCENE
 // Grand curved 12-pedestal illuminated Trophy Hall semicircle around a rotating
-// selected-racer showcase turntable (all 25 pixel-art angles), with metallic
+// selected-racer showcase turntable (live rig or 25-angle Retro sheets), with metallic
 // Bronze / Silver / Gold / radiant prism Master Cup trophies, subtle empty
 // glass pedestal slots for unearned cups, floating luminous Mission Medal
 // star plaques, a pooled celebration sparkle field, sweeping stage spotlight
@@ -11,10 +11,12 @@
 
 import * as THREE from 'three';
 import {
-  SAVE_KEY,
   type CharacterDef,
+  type KartStyle,
   type TrophyRank,
 } from '../contracts/index.js';
+import { KartModelManager } from './kartModels.js';
+import { createShowcaseKartView } from './kartTurntable.js';
 import { CUPS, MISSIONS } from '../data/index.js';
 import type { PackManager } from '../assets/packManager.js';
 import {
@@ -131,33 +133,6 @@ function sanitizeTrophyRank(value: unknown): TrophyRank {
     return value;
   }
   return 'none';
-}
-
-function readSavedMissionMedals(): Record<string, TrophyRank> {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return {};
-    const raw = window.localStorage.getItem(SAVE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as { missionMedals?: unknown };
-    if (
-      !parsed ||
-      typeof parsed !== 'object' ||
-      !parsed.missionMedals ||
-      typeof parsed.missionMedals !== 'object'
-    ) {
-      return {};
-    }
-    const out: Record<string, TrophyRank> = {};
-    for (const [key, val] of Object.entries(
-      parsed.missionMedals as Record<string, unknown>
-    )) {
-      const rank = sanitizeTrophyRank(val);
-      if (rank !== 'none') out[key] = rank;
-    }
-    return out;
-  } catch {
-    return {};
-  }
 }
 
 function createCheckeredFloorTexture(): THREE.CanvasTexture {
@@ -300,6 +275,9 @@ export class TrophyRoomScene {
   private readonly crestRimGeo: THREE.TorusGeometry;
   private readonly crestStarGeo: THREE.ExtrudeGeometry;
 
+  private models: KartModelManager | null = null;
+  private readonly view = createShowcaseKartView();
+  private lastPoseTime = 0;
   private readonly kartMesh: THREE.Mesh;
   private readonly kartMat: THREE.ShaderMaterial;
   private readonly dummyTex: THREE.DataTexture;
@@ -1076,10 +1054,8 @@ export class TrophyRoomScene {
   }
 
   load(
-    characters: readonly CharacterDef[],
-    selectedCharacterId: string,
     earnedTrophies: Record<string, TrophyRank>,
-    earnedMissionMedals?: Record<string, TrophyRank>
+    earnedMissionMedals: Record<string, TrophyRank>
   ): void {
     this.clearDynamicGallery();
 
@@ -1228,14 +1204,7 @@ export class TrophyRoomScene {
     }
 
     // Build floating luminous Mission Medal star plaques behind the turntable
-    const medals = earnedMissionMedals ?? readSavedMissionMedals();
-    this.buildMissionPlaques(medals);
-
-    const chosen =
-      characters.find((c) => c.id === selectedCharacterId) ?? characters[0];
-    if (chosen) {
-      this.bindCharacter(chosen);
-    }
+    this.buildMissionPlaques(earnedMissionMedals);
   }
 
   private bindCharacter(char: CharacterDef): void {
@@ -1272,9 +1241,7 @@ export class TrophyRoomScene {
     }
   }
 
-  update(timeSec: number, selectedCharacter: CharacterDef, aspect: number): void {
-    this.bindCharacter(selectedCharacter);
-
+  update(timeSec: number, selectedCharacter: CharacterDef, aspect: number, style: KartStyle): void {
     // Gentle orbital showroom camera drift framing turntable, 12-pedestal gallery & star plaques
     const camAngle = Math.sin(timeSec * 0.28) * 0.24;
     this.camera.position.set(
@@ -1338,29 +1305,24 @@ export class TrophyRoomScene {
       );
     }
 
-    // Orient showcase kart billboard toward showroom camera + lively bob & engine-idle purr!
-    const facingYaw = Math.atan2(this.camera.position.x, this.camera.position.z);
-    this.kartMesh.rotation.set(0, facingYaw, 0);
-    const gentleBob = Math.sin(timeSec * 2.5) * 0.045;
-    const idlePurr = Math.sin(timeSec * 34.0) * 0.011;
-    this.kartMesh.position.y = 0.68 + gentleBob + idlePurr;
-    this.kartMesh.scale.set(1.0 - idlePurr * 0.45, 1.0 + idlePurr * 0.8, 1.0);
-
-    const slice = computeKartAngleSlice(
-      0,
-      0,
-      spinYaw,
-      this.camera.position.x,
-      this.camera.position.z
-    );
-    const tireFrame = (Math.floor(timeSec * 6) & 1) as 0 | 1;
-    setKartMaterialCell(
-      this.kartMat,
-      slice,
-      tireFrame,
-      this.currentFlickerOffset
-    );
-    this.kartMat.uniforms.uTime.value = timeSec;
+    this.kartMesh.visible = style === '2d';
+    if (style === '3d') {
+      if (!this.models) {
+        this.models = new KartModelManager();
+        this.models.root.position.y = .7;
+        this.models.root.scale.setScalar(1.45);
+        this.turntableGroup.add(this.models.root);
+      }
+      this.models.setVisible(true);
+      this.view.visualSteer = Math.sin(timeSec * 1.8) * .28;
+      this.view.visualLean = this.view.visualSteer * .6;
+      this.models.poseShowcase(selectedCharacter, this.view, Math.floor(timeSec * 60), timeSec, timeSec - this.lastPoseTime);
+      this.models.orientForCamera(this.camera.position);
+      this.lastPoseTime = timeSec;
+    } else {
+      this.models?.setVisible(false);
+      this.updateBillboard(selectedCharacter, spinYaw, timeSec);
+    }
 
     // Pooled Floating Celebration Sparkle Field drifting upward in a spiral (zero allocations!)
     for (let i = 0; i < SPARKLE_COUNT; i++) {
@@ -1476,7 +1438,36 @@ export class TrophyRoomScene {
     }
   }
 
+  private updateBillboard(char: CharacterDef, spinYaw: number, timeSec: number): void {
+    this.bindCharacter(char);
+    const facingYaw = Math.atan2(this.camera.position.x, this.camera.position.z);
+    this.kartMesh.rotation.set(0, facingYaw, 0);
+    const gentleBob = Math.sin(timeSec * 2.5) * 0.045;
+    const idlePurr = Math.sin(timeSec * 34.0) * 0.011;
+    this.kartMesh.position.y = 0.68 + gentleBob + idlePurr;
+    this.kartMesh.scale.set(1.0 - idlePurr * 0.45, 1.0 + idlePurr * 0.8, 1.0);
+
+    const slice = computeKartAngleSlice(
+      0,
+      0,
+      spinYaw,
+      this.camera.position.x,
+      this.camera.position.z
+    );
+    const tireFrame = (Math.floor(timeSec * 6) & 1) as 0 | 1;
+    setKartMaterialCell(
+      this.kartMat,
+      slice,
+      tireFrame,
+      this.currentFlickerOffset
+    );
+    this.kartMat.uniforms.uTime.value = timeSec;
+  }
+
   refreshAssets(): void {
+    this.kartMat.uniforms.uSpriteTex.value = this.dummyTex;
+    this.kartMat.uniforms.uPaletteTex.value = this.dummyTex;
+    this.kartMat.uniforms.uGoldenLutTex.value = this.dummyTex;
     this.cachedSpriteTex?.dispose();
     this.cachedSpriteTex = null;
     this.cachedPaletteTex?.dispose();
@@ -1488,6 +1479,9 @@ export class TrophyRoomScene {
   }
 
   dispose(): void {
+    this.models?.root.removeFromParent();
+    this.models?.dispose();
+    this.models = null;
     this.refreshAssets();
     this.clearDynamicGallery();
     for (const d of this.disposables) d.dispose();
