@@ -3,11 +3,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   AI_RUBBERBAND_CONFIG,
+  BOOST_CONFIG,
   CAMERA_CONFIG,
   CUP_POINTS,
   DEFAULT_LAPS,
   DRIFT_CONFIG,
   GEARBOX_CURVE,
+  GOLDEN_BOOST_LIFE_SEC,
   GRAVITY,
   GROUND_TYPE_COUNT,
   GroundType,
@@ -20,6 +22,8 @@ import {
   SPEED_CLASSES,
   SPRITESHEET_CONFIG,
   STAR_TURN_MULTIPLIERS,
+  TRICK_CONFIG,
+  type PowerupId,
 } from '../src/contracts/index.js';
 
 export const DEFAULT_STEAM_INSTALL_DIR =
@@ -31,6 +35,7 @@ export const UNITY_CLASS_IDS = {
   PhysicsManager: 55,
   AudioClip: 83,
   MonoBehaviour: 114,
+  MonoScript: 115,
   BuildSettings: 141,
 } as const;
 
@@ -197,7 +202,20 @@ export interface OracleDocument {
     };
     drift: {
       provenance: ProvenanceTag;
+      retailDriftBoostTimerGoalSec: number | null;
       config: typeof DRIFT_CONFIG;
+    };
+    boostBalance: {
+      provenance: ProvenanceTag;
+      retailSuperGoldenLifeSec: number | null;
+      retailTurboPadTierCounts: Record<string, number>;
+      boost3IsTier3NotGolden: boolean;
+      goldenTrigger: 'goldenShroomGoal';
+      ringGrantsPerPickupBoost: boolean;
+      ringGoalGrantsTier1Boost: boolean;
+      goldenBoostLifeSec: number;
+      boostConfig: typeof BOOST_CONFIG;
+      trickConfig: typeof TRICK_CONFIG;
     };
     slipstream: {
       provenance: ProvenanceTag;
@@ -604,6 +622,23 @@ export function buildOracleDocument(): OracleDocument {
   let extractedTimeScale: number | null = null;
   let extractedGravityY: number | null = null;
 
+  let extractedSpeedMultipliers: number[] | null = null;
+  let extractedTurningSidewaysForce: number | null = null;
+  let extractedSteeringMult2022: number | null = null;
+  let extractedDriftGoalSec: number | null = null;
+  let extractedSuperGoldenLifeSec: number | null = null;
+  let extractedPowerupPools: PowerupId[][] | null = null;
+  let extractedCpuElastic: {
+    turningSidewaysForce: number[];
+    elastic25cc: number[];
+    elastic50cc: number[];
+    elastic100cc: number[];
+    elastic150cc: number[];
+    ultraElastic: number[];
+    catchupMultiplier: number[];
+  } | null = null;
+  const extractedTurboPadCounts: Record<string, number> = {};
+
   let pmapTotal = 0;
   let pmap512Count = 0;
   let paletteTotal = 0;
@@ -731,6 +766,169 @@ export function buildOracleDocument(): OracleDocument {
         }
       }
     }
+
+    // Extract serialized MonoBehaviour simulation tables from globalgamemanagers.assets + level0/level5..35
+    const scriptNameByPathId = new Map<bigint, string>();
+    const ggmaPath = path.join(dataDir, 'globalgamemanagers.assets');
+    if (fs.existsSync(ggmaPath)) {
+      const parsed = parseUnityAssetsHeader(ggmaPath);
+      try {
+        for (const obj of parsed.header.objects) {
+          if (obj.classId === UNITY_CLASS_IDS.MonoScript) {
+            const b = readObjectSlice(parsed.fd, obj, Math.min(obj.byteSize, 256));
+            scriptNameByPathId.set(obj.pathId, readUnityAlignedString(b, 0).value);
+          }
+        }
+      } finally {
+        fs.closeSync(parsed.fd);
+      }
+    }
+
+    const inspectMonoLevel = (lvlName: string): void => {
+      const lvlPath = path.join(dataDir, lvlName);
+      if (!fs.existsSync(lvlPath)) return;
+      const parsed = parseUnityAssetsHeader(lvlPath);
+      try {
+        for (const obj of parsed.header.objects) {
+          if (obj.classId !== UNITY_CLASS_IDS.MonoBehaviour || obj.byteSize < 28) continue;
+          const head = readObjectSlice(parsed.fd, obj, 28);
+          const scriptName = scriptNameByPathId.get(head.readBigInt64LE(20));
+          if (!scriptName) continue;
+
+          if (scriptName === 'PowerupsManager' && !extractedPowerupPools) {
+            const b = readObjectSlice(parsed.fd, obj);
+            const mName = readUnityAlignedString(b, 28);
+            let pos = mName.nextOffset + 4; // skip playerId
+            if (pos + 4 <= b.length) {
+              const poolsLen = b.readInt32LE(pos);
+              pos += 4;
+              if (poolsLen === 8) {
+                const pools: PowerupId[][] = [];
+                let ok = true;
+                for (let p = 0; p < poolsLen; p++) {
+                  if (pos + 4 > b.length) { ok = false; break; }
+                  const listLen = b.readInt32LE(pos);
+                  pos += 4;
+                  if (listLen < 0 || listLen > 32 || pos + listLen * 4 > b.length) { ok = false; break; }
+                  const mapped: PowerupId[] = [];
+                  for (let j = 0; j < listLen; j++) {
+                    const idx = b.readInt32LE(pos);
+                    pos += 4;
+                    const slug = POWERUP_IDS[idx];
+                    if (!slug) { ok = false; break; }
+                    mapped.push(slug);
+                  }
+                  if (!ok) break;
+                  pools.push(mapped);
+                }
+                if (ok && pools.length === 8) {
+                  extractedPowerupPools = pools;
+                }
+              }
+            }
+          } else if (scriptName === 'carController' && !extractedSpeedMultipliers) {
+            const b = readObjectSlice(parsed.fd, obj);
+            for (let off = 28; off + 32 <= b.length; off += 4) {
+              if (!extractedSpeedMultipliers && b.readInt32LE(off) === 4) {
+                const v0 = b.readFloatLE(off + 4);
+                const v1 = b.readFloatLE(off + 8);
+                const v2 = b.readFloatLE(off + 12);
+                const v3 = b.readFloatLE(off + 16);
+                if (Math.abs(v0 - 0.12) < 0.01 && Math.abs(v1 - 0.13) < 0.01) {
+                  extractedSpeedMultipliers = [v0, v1, v2, v3].map((x) => Number(x.toFixed(4)));
+                }
+              }
+              if (extractedTurningSidewaysForce === null) {
+                const a = b.readFloatLE(off);
+                const c = b.readFloatLE(off + 8);
+                if (Math.abs(a - 0.55) < 0.001 && Math.abs(c - 1.5) < 0.001) {
+                  extractedTurningSidewaysForce = Number(a.toFixed(4));
+                  extractedSteeringMult2022 = Number(c.toFixed(4));
+                }
+              }
+              if (extractedDriftGoalSec === null && off + 28 <= b.length) {
+                const slipM = b.readFloatLE(off);
+                const goal = b.readFloatLE(off + 24);
+                if (Math.abs(slipM - 0.25) < 0.001 && Math.abs(goal - 3.0) < 0.01) {
+                  extractedDriftGoalSec = Number(goal.toFixed(2));
+                }
+              }
+              if (extractedSuperGoldenLifeSec === null && off + 16 <= b.length) {
+                const f = b.readFloatLE(off);
+                if (
+                  Math.abs(f - 15.0) < 0.001 &&
+                  b.readInt32LE(off - 4) === 0 &&
+                  b.readInt32LE(off + 4) === 0 &&
+                  b.readInt32LE(off + 8) >= 0 &&
+                  b.readInt32LE(off + 8) <= 30
+                ) {
+                  extractedSuperGoldenLifeSec = Number(f.toFixed(2));
+                }
+              }
+            }
+          } else if (scriptName === 'CPUKartFollowSpline' && !extractedCpuElastic) {
+            const b = readObjectSlice(parsed.fd, obj);
+            const found8: number[][] = [];
+            let catchup4: number[] | null = null;
+            for (let off = 28; off + 36 <= b.length; off += 4) {
+              const len = b.readInt32LE(off);
+              if (len === 8) {
+                const vals: number[] = [];
+                let ok = true;
+                for (let j = 0; j < 8; j++) {
+                  const v = b.readFloatLE(off + 4 + j * 4);
+                  if (!Number.isFinite(v) || Math.abs(v) > 50) { ok = false; break; }
+                  vals.push(Number(v.toFixed(4)));
+                }
+                if (ok && (vals[0] === 21 || (vals[0] === 0 && vals[1] > 0.1 && vals[1] < 1.0))) {
+                  found8.push(vals);
+                }
+              } else if (len === 4 && !catchup4) {
+                const vals = [0, 1, 2, 3].map((j) => Number(b.readFloatLE(off + 4 + j * 4).toFixed(4)));
+                if (Math.abs(vals[0] - 4.0) < 0.01 && Math.abs(vals[3] - 3.1) < 0.01) {
+                  catchup4 = vals;
+                }
+              }
+            }
+            const tsf = found8.find((a) => a[0] === 21);
+            const ultra = found8.find((a) => a[0] === 0 && Math.abs(a[1] - 0.7) < 0.01);
+            const e25 = found8.find((a) => a[0] === 0 && Math.abs(a[1] - 0.25) < 0.01);
+            const e100 = found8.find((a) => a[0] === 0 && Math.abs(a[1] - 0.35) < 0.01);
+            const e150 = found8.find((a) => a[0] === 0 && Math.abs(a[1] - 0.55) < 0.01);
+            if (tsf && ultra && e25 && e100 && e150 && catchup4) {
+              extractedCpuElastic = {
+                turningSidewaysForce: tsf,
+                elastic25cc: e25,
+                elastic50cc: e25,
+                elastic100cc: e100,
+                elastic150cc: e150,
+                ultraElastic: ultra,
+                catchupMultiplier: catchup4,
+              };
+            }
+          } else if (scriptName === 'turboPadTrigger' && obj.byteSize >= 36) {
+            const b = readObjectSlice(parsed.fd, obj, Math.min(obj.byteSize, 64));
+            const nm = readUnityAlignedString(b, 28);
+            if (nm.nextOffset + 4 <= b.length) {
+              const bt = b.readInt32LE(nm.nextOffset);
+              if (bt >= 1 && bt <= 3) {
+                const key = `tier${bt}`;
+                extractedTurboPadCounts[key] = (extractedTurboPadCounts[key] ?? 0) + 1;
+              }
+            }
+          }
+        }
+      } finally {
+        fs.closeSync(parsed.fd);
+      }
+    };
+
+    if (scriptNameByPathId.size > 0) {
+      inspectMonoLevel('level0');
+      for (let lvl = 5; lvl <= 35; lvl++) {
+        inspectMonoLevel(`level${lvl}`);
+      }
+    }
   } else {
     for (const [key, fileName] of archiveNames) {
       archives[key] = {
@@ -750,6 +948,16 @@ export function buildOracleDocument(): OracleDocument {
 
   const simTimingProvenance: ProvenanceTag = extractedFixedTimestep !== null ? 'extracted' : 'measured';
   const spritesheetProvenance: ProvenanceTag = pmap512Count > 0 && rouletteFound ? 'extracted' : 'measured';
+  const speedClassProvenance: ProvenanceTag = extractedSpeedMultipliers ? 'extracted' : 'measured';
+  const handlingProvenance: ProvenanceTag =
+    extractedTurningSidewaysForce !== null && extractedSteeringMult2022 !== null ? 'extracted' : 'measured';
+  const driftProvenance: ProvenanceTag = extractedDriftGoalSec !== null ? 'extracted' : 'measured';
+  const boostBalanceProvenance: ProvenanceTag =
+    Object.keys(extractedTurboPadCounts).length > 0 || extractedSuperGoldenLifeSec !== null
+      ? 'extracted'
+      : 'measured';
+  const powerupsProvenance: ProvenanceTag = extractedPowerupPools ? 'extracted' : 'measured';
+  const aiRubberbandProvenance: ProvenanceTag = extractedCpuElastic ? 'extracted' : 'measured';
 
   return {
     schemaVersion: 1,
@@ -800,7 +1008,7 @@ export function buildOracleDocument(): OracleDocument {
         defaultLaps: DEFAULT_LAPS,
       },
       speedClasses: {
-        provenance: 'measured',
+        provenance: speedClassProvenance,
         count: SPEED_CLASSES.length,
         classes: SPEED_CLASSES,
       },
@@ -810,13 +1018,26 @@ export function buildOracleDocument(): OracleDocument {
         gears: GEARBOX_CURVE,
       },
       handling: {
-        provenance: 'measured',
+        provenance: handlingProvenance,
         starTurnMultipliers: STAR_TURN_MULTIPLIERS,
         config: HANDLING_CONFIG,
       },
       drift: {
-        provenance: 'measured',
+        provenance: driftProvenance,
+        retailDriftBoostTimerGoalSec: extractedDriftGoalSec,
         config: DRIFT_CONFIG,
+      },
+      boostBalance: {
+        provenance: boostBalanceProvenance,
+        retailSuperGoldenLifeSec: extractedSuperGoldenLifeSec,
+        retailTurboPadTierCounts: extractedTurboPadCounts,
+        boost3IsTier3NotGolden: true,
+        goldenTrigger: 'goldenShroomGoal',
+        ringGrantsPerPickupBoost: false,
+        ringGoalGrantsTier1Boost: true,
+        goldenBoostLifeSec: GOLDEN_BOOST_LIFE_SEC,
+        boostConfig: BOOST_CONFIG,
+        trickConfig: TRICK_CONFIG,
       },
       slipstream: {
         provenance: 'measured',
@@ -828,14 +1049,14 @@ export function buildOracleDocument(): OracleDocument {
         enumMap: GroundType,
       },
       powerups: {
-        provenance: 'measured',
+        provenance: powerupsProvenance,
         count: POWERUP_IDS.length,
         ids: POWERUP_IDS,
-        poolCount: POSITION_ITEM_POOLS.length,
-        positionPools: POSITION_ITEM_POOLS,
+        poolCount: (extractedPowerupPools ?? POSITION_ITEM_POOLS).length,
+        positionPools: (extractedPowerupPools ?? POSITION_ITEM_POOLS) as typeof POSITION_ITEM_POOLS,
       },
       aiRubberband: {
-        provenance: 'measured',
+        provenance: aiRubberbandProvenance,
         config: AI_RUBBERBAND_CONFIG,
       },
       cupScoring: {

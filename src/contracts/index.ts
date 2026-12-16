@@ -102,7 +102,8 @@ export const DRIFT_CONFIG = {
   speedIn: 0.5,
   speedOut: 2.0,
   returnMult: 0.2,
-  chargeGoalSec: 1.8, // T1 @ 0.6s, T2 @ 1.2s, T3 @ 1.8s
+  chargeGoalSec: 2.4, // Tuned retail staged drift charge ([1.5, 1.0, 0.5] -> ~0.53s T1, ~1.33s T2, ~2.93s T3)
+  stageChargeRates: [1.5, 1.0, 0.5] as readonly [number, number, number],
   tier1Ratio: 1 / 3,
   tier2Ratio: 2 / 3,
   tier3Ratio: 1.0,
@@ -114,9 +115,24 @@ export const DRIFT_CONFIG = {
 export const TRICK_CONFIG = {
   windowSec: 0.28,
   animSec: 0.44,
-  landingBoostLifeSec: 0.85,
+  landingBoostLifeSec: 0.75,
   landingBoostTier: 1 as DriftTier,
   airPopVyBonus: 1.6,
+} as const;
+
+export const BOOST_CONFIG = {
+  tierLifeSec: [0, 1.0, 1.5, 2.0] as readonly [number, number, number, number],
+  padDefaultTier: 1 as DriftTier,
+  ringSpeedBump: 8,
+  ringChainFallbackBoostSec: 0.65,
+  ringGoalBoostSec: 1.0,
+  shroomSingleBoostSec: 0.75,
+  goldenInitialBurstSec: 2.0,
+  itemBoxRespawnTicks: 222, // Retail 3.0s hidden + ~0.7s grow-in to 0.5 scale @ 60Hz
+  rouletteDurationSec: 1.65,
+  rouletteEarlyLockDelaySec: 0.45,
+  spinoutHumanSec: 1.0,
+  spinoutCpuSec: 1.5,
 } as const;
 
 export const SLIPSTREAM_CONFIG = {
@@ -126,9 +142,11 @@ export const SLIPSTREAM_CONFIG = {
   windconeVisualSec: 0.5,
   triggerSec: 3.0,
   boostLifeSec: 3.5,
-  maxDistMeters: 26,
+  nonUltraBoostTier: 1 as DriftTier,
+  ultraBoostTier: 2 as DriftTier,
+  maxDistMeters: 20,
   minDistMeters: 2.5,
-  maxLateralMeters: 3.8,
+  maxLateralMeters: 2.8,
 } as const;
 
 export const START_REV_CONFIG = {
@@ -234,6 +252,16 @@ export const AI_RUBBERBAND_CONFIG = {
   elastic150cc: [0.0, 0.55, 0.50, 0.45, 0.40, 0.35, 0.30, 0.25] as readonly number[],
   ultraElastic: [0.0, 0.70, 0.65, 0.60, 0.50, 0.40, 0.30, 0.20] as readonly number[],
   catchupMultiplier: [4.0, 3.6, 3.5, 3.1] as readonly number[],
+  speedClassElasticScale: [0.5, 0.8, 1.0, 1.0] as readonly number[],
+  superCatchupMultiplier: 1.7,
+  aheadOfHumanEaseMultiplier: 0.2,
+  elasticSpeedToMoveScale: 40,
+  cpuEngineSpeedMultiplier: [
+    [0.110, 0.113, 0.116, 0.119, 0.122],
+    [0.120, 0.123, 0.126, 0.129, 0.132],
+    [0.140, 0.143, 0.146, 0.149, 0.152],
+    [0.160, 0.163, 0.166, 0.169, 0.172],
+  ] as readonly (readonly [number, number, number, number, number])[],
 } as const;
 
 export const CUP_POINTS = [12, 10, 8, 6, 4, 3, 2, 1] as const;

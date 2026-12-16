@@ -3,16 +3,14 @@
 // ============================================================================
 
 import {
-  DRIFT_CONFIG,
+  BOOST_CONFIG,
   GOLDEN_BOOST_LIFE_SEC,
   GRAVITY,
   POSITION_ITEM_POOLS,
   POWERUP_IDS,
   RING_CHAIN_POWERUP_THRESHOLD,
   SIM_DT,
-  SPEED_CLASSES,
   type ArenaDef,
-  type DriftTier,
   type IncomingThreatInfo,
   type InputFrame,
   type KartState,
@@ -31,11 +29,12 @@ import {
   type CompiledTrack,
 } from '../contracts/splineMath.js';
 import { KART_RADIUS, stepBounceProjectileWalls } from './collision.js';
+import { applyKartBoost, computeKartBaseMaxSpeedToMove } from './physics.js';
 import { nextInt, type RngHolder } from './prng.js';
 
-export const ITEM_BOX_RESPAWN_TICKS = 210; // 3.5s @ 60Hz
+export const ITEM_BOX_RESPAWN_TICKS = BOOST_CONFIG.itemBoxRespawnTicks; // 3.7s @ 60Hz (retail 3.0s hidden + ~0.7s scale-in)
 export const RING_RESPAWN_TICKS = 600; // 10.0s so rings refresh on subsequent laps
-export const ROULETTE_DURATION_SEC = 1.5;
+export const ROULETTE_DURATION_SEC = BOOST_CONFIG.rouletteDurationSec;
 export const TOMATO_DURATION_SEC = 4.0;
 export const TOMATO_COOLDOWN_TICKS = 10;
 export const PINEAPPLE_BLAST_RADIUS = 9.5;
@@ -353,28 +352,21 @@ function activatePowerup(
   compiledTrack: CompiledTrack | null,
   callbacks: WeaponCallbacks
 ): void {
-  const spec = SPEED_CLASSES[state.speedClass];
   state.events.push({ type: 'itemUse', kartId: kart.id, item });
 
   switch (item) {
     case 'boost1':
-      kart.boostTimer = Math.max(kart.boostTimer, DRIFT_CONFIG.boostLifeSec[1]);
-      kart.boostTier = Math.max(kart.boostTier, 1) as DriftTier;
-      kart.boostForce = Math.max(kart.boostForce, spec.boostForce[0]);
+      applyKartBoost(kart, state.speedClass, 1, BOOST_CONFIG.tierLifeSec[1]);
       state.events.push({ type: 'boostTrigger', kartId: kart.id, tier: 1, source: 'item' });
       break;
     case 'boost2':
-      kart.boostTimer = Math.max(kart.boostTimer, DRIFT_CONFIG.boostLifeSec[2]);
-      kart.boostTier = Math.max(kart.boostTier, 2) as DriftTier;
-      kart.boostForce = Math.max(kart.boostForce, spec.boostForce[1]);
+      applyKartBoost(kart, state.speedClass, 2, BOOST_CONFIG.tierLifeSec[2]);
       state.events.push({ type: 'boostTrigger', kartId: kart.id, tier: 2, source: 'item' });
       break;
     case 'boost3':
-      kart.goldenTimer = GOLDEN_BOOST_LIFE_SEC;
-      kart.boostTimer = Math.max(kart.boostTimer, GOLDEN_BOOST_LIFE_SEC);
-      kart.boostTier = 3;
-      kart.boostForce = Math.max(kart.boostForce, spec.boostForce[2]);
-      state.events.push({ type: 'boostTrigger', kartId: kart.id, tier: 3, source: 'golden' });
+      // Retail carController.PowerupsControlsP0 -> turboBoost(3): 2.0s Tier-3 Nitro (NOT 9s Super Golden!)
+      applyKartBoost(kart, state.speedClass, 3, BOOST_CONFIG.tierLifeSec[3]);
+      state.events.push({ type: 'boostTrigger', kartId: kart.id, tier: 3, source: 'item' });
       break;
     case 'greenMelon':
       spawnProjectile(state, kart, 'greenMelon', aimBackward, compiledTrack);
@@ -468,22 +460,26 @@ export function applyWeaponImpactToKart(
   victim.boostTier = 0;
   victim.ringChain = 0;
 
+  const baseSpin = victim.isHuman ? BOOST_CONFIG.spinoutHumanSec : BOOST_CONFIG.spinoutCpuSec;
   if (kind === 'pumpking') {
-    victim.squishTimer = Math.max(victim.squishTimer, 2.4);
-    victim.spinoutTimer = Math.max(victim.spinoutTimer, 0.8);
+    victim.squishTimer = Math.max(victim.squishTimer, 2.0);
+    victim.spinoutTimer = Math.max(victim.spinoutTimer, victim.isHuman ? 0.85 : 1.15);
     victim.speedToMove *= 0.35;
+    victim.gear = 0;
     victim.vx += knockX * 14;
     victim.vz += knockZ * 14;
   } else if (kind === 'pineapple' || kind === 'shockwave') {
-    victim.spinoutTimer = Math.max(victim.spinoutTimer, 1.3);
+    victim.spinoutTimer = Math.max(victim.spinoutTimer, victim.isHuman ? 1.25 : 1.6);
     victim.vy = Math.max(victim.vy, 9.0);
     victim.grounded = false;
     victim.speedToMove *= 0.25;
+    victim.gear = 0;
     victim.vx += knockX * 18;
     victim.vz += knockZ * 18;
   } else {
-    victim.spinoutTimer = Math.max(victim.spinoutTimer, 1.1);
+    victim.spinoutTimer = Math.max(victim.spinoutTimer, baseSpin);
     victim.speedToMove *= 0.4;
+    victim.gear = 0;
     victim.vx += knockX * 9;
     victim.vz += knockZ * 9;
   }
@@ -535,7 +531,8 @@ export function stepKartWeapons(
     kart.rouletteDisplayItem =
       POWERUP_IDS[Math.floor((state.tick + kart.id * 3) / 4) % POWERUP_IDS.length];
 
-    const earlyLock = usePressed && kart.rouletteTimer < ROULETTE_DURATION_SEC - 0.35;
+    const earlyLock =
+      usePressed && kart.rouletteTimer < ROULETTE_DURATION_SEC - BOOST_CONFIG.rouletteEarlyLockDelaySec;
     if (kart.rouletteTimer <= 0 || earlyLock) {
       const locked = kart.rouletteTargetItem ?? rollItemForRank(state, kart.rank);
       kart.heldItem = locked;
@@ -842,10 +839,16 @@ export function stepProjectiles(
   }
 }
 
-export function stepTrackPickups(state: SimState): void {
+export interface TrackPickupQuotas {
+  ringQuota?: number;
+  goldenShroomQuota?: number;
+}
+
+export function stepTrackPickups(state: SimState, quotas: TrackPickupQuotas = {}): void {
   const pickups = state.pickups;
   const karts = state.karts;
-  const spec = SPEED_CLASSES[state.speedClass];
+  const ringQuota = quotas.ringQuota ?? 20;
+  const goldenShroomQuota = quotas.goldenShroomQuota ?? 4;
 
   for (let i = 0; i < pickups.length; i++) {
     const pk = pickups[i];
@@ -907,10 +910,12 @@ export function stepTrackPickups(state: SimState): void {
         kart.rings++;
         kart.ringChain++;
 
-        // Mini-turbo from ring
-        kart.boostTimer = Math.max(kart.boostTimer, 0.35);
-        kart.boostTier = Math.max(kart.boostTier, 1) as DriftTier;
-        kart.boostForce = Math.max(kart.boostForce, spec.boostForce[0] * 0.65);
+        // Retail groundCoin -> RingGet: NO per-ring boostTimer chaining!
+        // Grant a subtle instant speed nudge capped gently near cruising top speed.
+        const maxRef = computeKartBaseMaxSpeedToMove(state.speedClass, 5) * 1.03;
+        if (kart.speedToMove < maxRef) {
+          kart.speedToMove = Math.min(maxRef, kart.speedToMove + BOOST_CONFIG.ringSpeedBump);
+        }
 
         state.events.push({
           type: 'ringCollect',
@@ -918,14 +923,19 @@ export function stepTrackPickups(state: SimState): void {
           count: kart.rings,
           chain: kart.ringChain,
         });
-        state.events.push({
-          type: 'boostTrigger',
-          kartId: kart.id,
-          tier: 1,
-          source: 'ring',
-        });
 
-        // 6-Ring Chain grants bonus roulette item!
+        // Retail Goal_RingGet: hitting track ringQuota grants a 1.0s Tier-1 turbo boost!
+        if (ringQuota > 0 && kart.rings === ringQuota) {
+          applyKartBoost(kart, state.speedClass, 1, BOOST_CONFIG.ringGoalBoostSec);
+          state.events.push({
+            type: 'boostTrigger',
+            kartId: kart.id,
+            tier: 1,
+            source: 'ring',
+          });
+        }
+
+        // 6-Ring Chain grants bonus roulette item (or brief Tier-1 mini-boost if armed)
         if (kart.ringChain >= RING_CHAIN_POWERUP_THRESHOLD) {
           kart.ringChain = 0;
           state.events.push({ type: 'ringChainBonus', kartId: kart.id });
@@ -938,9 +948,13 @@ export function stepTrackPickups(state: SimState): void {
             kart.rouletteTargetItem = rollItemForRank(state, kart.rank);
             state.events.push({ type: 'itemRouletteStart', kartId: kart.id });
           } else {
-            kart.boostTimer = Math.max(kart.boostTimer, 1.0);
-            kart.boostTier = Math.max(kart.boostTier, 2) as DriftTier;
-            kart.boostForce = Math.max(kart.boostForce, spec.boostForce[1]);
+            applyKartBoost(kart, state.speedClass, 1, BOOST_CONFIG.ringChainFallbackBoostSec);
+            state.events.push({
+              type: 'boostTrigger',
+              kartId: kart.id,
+              tier: 1,
+              source: 'ring',
+            });
           }
         }
         break;
@@ -952,21 +966,36 @@ export function stepTrackPickups(state: SimState): void {
         pk.respawnTicks = 0;
 
         kart.goldenShrooms++;
-        kart.boostTimer = Math.max(kart.boostTimer, 1.25);
-        kart.boostTier = Math.max(kart.boostTier, 2) as DriftTier;
-        kart.boostForce = Math.max(kart.boostForce, spec.boostForce[1]);
+        const reachedGoal =
+          state.mode === 'mission' ||
+          (goldenShroomQuota > 0 && kart.goldenShrooms >= goldenShroomQuota);
 
         state.events.push({
           type: 'goldenShroomCollect',
           kartId: kart.id,
           count: kart.goldenShrooms,
         });
-        state.events.push({
-          type: 'boostTrigger',
-          kartId: kart.id,
-          tier: 2,
-          source: 'shroom',
-        });
+
+        if (reachedGoal) {
+          // Retail goldenShroom.OnTriggerEnter -> SuperGolden() on reaching Golden Shroom goal!
+          kart.goldenTimer = GOLDEN_BOOST_LIFE_SEC;
+          applyKartBoost(kart, state.speedClass, 2, BOOST_CONFIG.goldenInitialBurstSec);
+          state.events.push({
+            type: 'boostTrigger',
+            kartId: kart.id,
+            tier: 3,
+            source: 'golden',
+          });
+        } else {
+          // Individual Golden Shroom before completing the quota: crisp Tier-1 pickup burst
+          applyKartBoost(kart, state.speedClass, 1, BOOST_CONFIG.shroomSingleBoostSec);
+          state.events.push({
+            type: 'boostTrigger',
+            kartId: kart.id,
+            tier: 1,
+            source: 'shroom',
+          });
+        }
         break;
       }
     }

@@ -6,6 +6,7 @@
 
 import {
   AI_RUBBERBAND_CONFIG,
+  SPEED_CLASSES,
   createEmptyInput,
   type ArenaDef,
   type EraId,
@@ -52,7 +53,15 @@ export function createAiMemories(count: number, rng: RngHolder): AiKartMemory[] 
 }
 
 /**
- * Computes elastic rubberbanding speed multiplier from AI_RUBBERBAND_CONFIG.
+ * Computes authentic retail CPU speed & live-rank elastic rubberbanding from
+ * CPUKartFollowSpline.SetKartCharacteristics + ElasticTetheringSuper/Ultra.
+ *
+ * Key retail mechanics matched:
+ * - Speed-class engine scaling: 25cc/50cc forgiving, 100cc competitive, 150cc ruthless.
+ * - Live race-position elastic lookup (rank 1..8) from elastic25cc/50cc/100cc/150cc & ultraElastic.
+ * - Human-in-1st catchup surge (1.7x Super / [4.0, 3.6, 3.5, 3.1]x Ultra).
+ * - Directly-ahead ease (0.2x) so passing duels remain tense and fair.
+ * - Super Golden respect: zero elastic catchup while leading human is Super Golden.
  */
 export function computeAiSpeedFactor(
   state: SimState,
@@ -61,56 +70,94 @@ export function computeAiSpeedFactor(
 ): number {
   if (kart.isHuman) return 1.0;
 
+  const sc = state.speedClass;
   const tier = clamp(kart.aiSkillTier, 0, 7);
-  // Base skill pace: tier 0 is fastest (~1.015), tier 7 is gentlest (~0.90)
-  const baseSkillPace = 0.90 + (7 - tier) * 0.0165;
 
   if (state.mode === 'battle' || state.mode === 'timeTrial') {
-    return baseSkillPace;
+    return 0.94 + (7 - tier) * 0.014;
   }
 
-  // Find leading human progress
+  // 1. Retail CPU pace scaling across 25cc / 50cc / 100cc / 150cc.
+  // Note: CPUs already inherit character topSpeed star scaling via computeKartBaseMaxSpeedToMove(),
+  // so use the class-level neutral retail CPU engine ratio (3-star reference) without double-counting stars.
+  const humanMult = SPEED_CLASSES[sc].speedMultiplier;
+  const cpuClassRefMult = AI_RUBBERBAND_CONFIG.cpuEngineSpeedMultiplier[sc][2]; // 3-star class reference
+  const classEngineRatio = cpuClassRefMult / humanMult;
+  // Calibrate class bias so 25cc/50cc are welcoming, 100cc beats passive drivers cleanly, and 150cc is ruthless
+  const classPaceBias = sc === 0 ? 0.91 : sc === 1 ? 0.945 : sc === 2 ? 0.965 : 0.955;
+  // Spread the 7 CPU slots realistically from fierce front-runners (tier 0..2) to back-markers (tier 5..7)
+  const tierSpread = 1.0 + (2.0 - tier) * 0.014;
+  const basePace = classEngineRatio * classPaceBias * tierSpread;
+
+  // 2. Find leading human racer (rank, progress, Super Golden status)
   let humanBestProgress = -Infinity;
+  let humanBestRank = 99;
+  let humanIsGolden = false;
   for (let i = 0; i < state.karts.length; i++) {
     const k = state.karts[i];
-    if (k.isHuman && k.totalProgress > humanBestProgress) {
+    if (!k.isHuman) continue;
+    if (k.goldenTimer > 0) humanIsGolden = true;
+    if (k.totalProgress > humanBestProgress) {
       humanBestProgress = k.totalProgress;
+    }
+    if (k.rank < humanBestRank) {
+      humanBestRank = k.rank;
     }
   }
 
   if (!Number.isFinite(humanBestProgress)) {
-    return baseSkillPace;
+    return clamp(basePace, 0.85, 1.24);
   }
 
-  const elasticTable =
-    era === 'ultra64'
-      ? AI_RUBBERBAND_CONFIG.ultraElastic
-      : state.speedClass === 0
-        ? AI_RUBBERBAND_CONFIG.elastic25cc
-        : state.speedClass === 1
-          ? AI_RUBBERBAND_CONFIG.elastic50cc
-          : state.speedClass === 2
-            ? AI_RUBBERBAND_CONFIG.elastic100cc
-            : AI_RUBBERBAND_CONFIG.elastic150cc;
-
-  const elastic = elasticTable[tier] ?? 0.2;
-  const catchup = AI_RUBBERBAND_CONFIG.catchupMultiplier[state.speedClass] ?? 3.5;
-
-  const gap = humanBestProgress - kart.totalProgress; // > 0 means AI is behind human
-
-  if (gap > 0.035) {
-    // AI behind human: elastic catch-up boost
-    const bonus = Math.min(0.18, gap * elastic * catchup * 0.32);
-    return baseSkillPace * (1 + bonus);
+  // Retail ElasticTethering: zero rubberband while player is Super Golden
+  if (humanIsGolden) {
+    return clamp(basePace, 0.85, 1.18);
   }
 
-  if (gap < -0.07) {
-    // AI well ahead of human: gentle ease-off so races remain exciting
-    const ease = Math.min(0.12, -gap * (0.28 + elastic * 0.2));
-    return baseSkillPace * (1 - ease);
+  // 3. Retail live race-position elastic curve lookup (index = rank - 1)
+  const rankIdx = clamp(kart.rank - 1, 0, 7);
+  const isUltra = era === 'ultra64';
+  const elasticTable = isUltra
+    ? AI_RUBBERBAND_CONFIG.ultraElastic
+    : sc === 0
+      ? AI_RUBBERBAND_CONFIG.elastic25cc
+      : sc === 1
+        ? AI_RUBBERBAND_CONFIG.elastic50cc
+        : sc === 2
+          ? AI_RUBBERBAND_CONFIG.elastic100cc
+          : AI_RUBBERBAND_CONFIG.elastic150cc;
+
+  const classElasticScale = AI_RUBBERBAND_CONFIG.speedClassElasticScale[sc] ?? 1.0;
+  let elasticAdj = (elasticTable[rankIdx] ?? 0) * classElasticScale;
+
+  const gap = humanBestProgress - kart.totalProgress; // > 0 means CPU is behind human
+
+  if (humanBestRank === kart.rank + 1) {
+    // Retail: CPU immediately ahead of human eases elastic surge (0.2x) for fair overtaking duels
+    elasticAdj *= AI_RUBBERBAND_CONFIG.aheadOfHumanEaseMultiplier;
+  } else if (humanBestRank === 1 && kart.rank > 1) {
+    // Retail: Human in 1st triggers elastic catchup surge!
+    // Scale smoothly with gap so bumper-to-bumper stays fair while big leads get hunted down.
+    const catchupMult = isUltra
+      ? (AI_RUBBERBAND_CONFIG.catchupMultiplier[sc] ?? 3.5)
+      : AI_RUBBERBAND_CONFIG.superCatchupMultiplier;
+    const gapIntensity = clamp(0.45 + Math.max(0, gap) * 6.0, 0.45, 1.4);
+    elasticAdj *= catchupMult * gapIntensity;
+  } else if (humanBestRank > 4 && kart.rank === 1) {
+    // Retail: Human struggling in 5th..8th -> 1st-place CPU eases off slightly
+    // (gentle on 25cc/50cc, much tighter on 100cc/150cc so passive drivers still lose decisively!)
+    const leaderEase = sc === 0 ? -1.4 : sc === 1 ? -1.0 : sc === 2 ? -0.45 : -0.15;
+    elasticAdj = leaderEase;
+  } else if (gap < -0.18 && sc <= 1) {
+    // Mild ease on 25cc/50cc if CPU is way ahead of a beginner
+    elasticAdj = Math.min(elasticAdj, -0.45);
   }
 
-  return baseSkillPace;
+  // Retail CarMovementUltra converts elasticAdjustment via +elasticAdjustment * 40 on ~400 speedToMoveMax (~10% per 1.0)
+  const elasticFactor = 1 + (elasticAdj * AI_RUBBERBAND_CONFIG.elasticSpeedToMoveScale) / 400;
+  const maxFactor = sc === 0 ? 1.14 : sc === 1 ? 1.22 : sc === 2 ? 1.32 : 1.40;
+  const minFactor = sc === 0 ? 0.80 : sc === 1 ? 0.85 : sc === 2 ? 0.92 : 0.98;
+  return clamp(basePace * elasticFactor, minFactor, maxFactor);
 }
 
 function decideAiItemUse(
@@ -176,8 +223,10 @@ function decideAiItemUse(
   }
 
   mem.itemHoldTicks++;
-  // Brief realistic reaction delay (~0.45s..0.9s) before firing newly rolled item
-  if (mem.itemHoldTicks < 28 + kart.aiSkillTier * 4) return;
+  // Faster item deployment on 100cc/150cc; gentler reaction delay on 25cc/50cc
+  const baseDelay = state.speedClass >= 2 ? 18 : 28;
+  const tierDelay = state.speedClass >= 2 ? 3 : 4;
+  if (mem.itemHoldTicks < baseDelay + kart.aiSkillTier * tierDelay) return;
 
   const item = kart.heldItem;
   if (item === 'boost1' || item === 'boost2' || item === 'boost3') {
@@ -307,12 +356,22 @@ function computeTrackAiInput(
     mem.laneShiftTimerTicks = 110 + Math.floor(nextRange(state, 0, 120));
   }
 
-  const lookDist = clamp(16 + Math.abs(kart.forwardSpeed) * 0.42, 18, 44);
+  const lookDist = clamp(16 + Math.abs(kart.forwardSpeed) * 0.44, 18, 48);
   const lookS = (kart.splineT + lookDist / compiled.totalLength) % 1;
   const targetSample = sampleSplineAtS(compiled, lookS);
 
-  // Nudge preferred lane toward active boost pads, item boxes, or away from traps
+  // Measure upcoming curvature for apex cutting & corner drifting
+  const nearSample = sampleSplineAtS(compiled, (kart.splineT + 14 / compiled.totalLength) % 1);
+  const farSample = sampleSplineAtS(compiled, (kart.splineT + 46 / compiled.totalLength) % 1);
+  const curveSigned = wrapAngle(farSample.yaw - nearSample.yaw);
+  const curveAbs = Math.abs(curveSigned);
+
+  // Nudge preferred lane toward inside apex on bends, boost pads, item boxes, or away from traps
   let desiredLatNorm = mem.preferredLatNorm;
+  if (curveAbs > 0.34 && state.speedClass >= 2 && kart.aiSkillTier <= 4) {
+    // Positive curveSigned turns left (-right vector), negative turns right (+right vector)
+    desiredLatNorm = -Math.sign(curveSigned) * 0.42;
+  }
 
   if (targetSample.isColorSwitch) {
     desiredLatNorm = state.colorSwitchPhase === 0 ? -0.45 : 0.45;
@@ -366,8 +425,13 @@ function computeTrackAiInput(
   const err = wrapAngle(desiredYaw - kart.yaw);
 
   // Locked convention: negative err means target is to RIGHT -> positive steer!
-  const steerGain = kart.driftState !== 'none' ? 1.85 : 2.35;
-  input.steer = clamp(-err * steerGain, -1, 1);
+  if (kart.driftState !== 'none') {
+    // Active drift already turns naturally toward driftSign; bias steer smoothly to hold racing line without cutting inside off-road
+    const driftSign = kart.driftState === 'right' ? 1 : -1;
+    input.steer = clamp(-err * 2.5 - driftSign * 0.42, -1, 1);
+  } else {
+    input.steer = clamp(-err * 2.35, -1, 1);
+  }
   // Keep full throttle when moving slowly so AI never stalls accelerating out of hairpins/reverse
   input.throttle = Math.abs(err) > 1.35 && kart.forwardSpeed > 10 ? 0.55 : 1.0;
 
@@ -396,23 +460,25 @@ function computeTrackAiInput(
     mem.stuckTicks = 0;
   }
 
-  // Corner Drifting for skilled CPUs (tiers 0..5)
-  const nearSample = sampleSplineAtS(compiled, (kart.splineT + 14 / compiled.totalLength) % 1);
-  const farSample = sampleSplineAtS(compiled, (kart.splineT + 46 / compiled.totalLength) % 1);
-  const curveSigned = wrapAngle(farSample.yaw - nearSample.yaw);
-  const curveAbs = Math.abs(curveSigned);
+  // Corner Drifting for skilled CPUs (tiers 0..4 on 100cc/150cc, tiers 0..2 on 25cc/50cc)
+  const driftMaxTier = state.speedClass >= 2 ? 4 : 2;
+  const driftCurveThreshold = state.speedClass >= 2 ? 0.36 : 0.44;
 
   if (kart.driftState !== 'none') {
-    // Release drift once corner straightens or Tier 2/3 reached on exit
+    const driftSign = kart.driftState === 'right' ? 1 : -1;
+    // Cancel/release if corner straightened, curve flipped sign, or mini-turbo is ready on exit
+    const flippedCorner = curveAbs > 0.25 && Math.sign(-curveSigned) !== driftSign;
     const straighten = curveAbs < 0.22 && Math.abs(err) < 0.22;
-    const readyToRelease = kart.driftTier >= 2 && curveAbs < 0.36;
-    input.hopDrift = !(straighten || readyToRelease);
+    const readyToRelease =
+      (kart.driftTier >= 2 && curveAbs < 0.42) || (kart.driftTier >= 1 && curveAbs < 0.28);
+    input.hopDrift = !(flippedCorner || straighten || readyToRelease);
   } else if (
-    kart.aiSkillTier <= 5 &&
+    kart.aiSkillTier <= driftMaxTier &&
     kart.grounded &&
-    kart.forwardSpeed > 30 &&
-    curveAbs > 0.36 &&
-    Math.abs(input.steer) > 0.38
+    kart.forwardSpeed > 28 &&
+    curveAbs > driftCurveThreshold &&
+    Math.abs(input.steer) > 0.34 &&
+    Math.sign(input.steer) === Math.sign(-curveSigned)
   ) {
     input.hopDrift = true;
   }

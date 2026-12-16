@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BOOST_CONFIG,
   DRIFT_CONFIG,
   GEARBOX_CURVE,
+  GOLDEN_BOOST_LIFE_SEC,
   GroundType,
   HANDLING_CONFIG,
   SLIPSTREAM_CONFIG,
@@ -364,7 +366,7 @@ describe('Core Kart Physics & Kinematics', () => {
     expect(stallKart.speedToMove).toBeGreaterThan(20);
   });
 
-  it('executes hop and 3-tier drift charge timing (0.6s / 1.2s / 1.8s) with [1.0, 1.5, 2.0]s release boosts', () => {
+  it('executes hop and retail 3-stage drift charge timing ([1.5, 1.0, 0.5] rates) with [1.0, 1.5, 2.0]s release boosts', () => {
     const runDriftToTier = (targetTier: 1 | 2 | 3) => {
       const world = createSimWorld({
         mode: 'battle',
@@ -391,23 +393,37 @@ describe('Core Kart Physics & Kinematics', () => {
       expect(kart.grounded).toBe(false);
       expect(kart.driftState).toBe('right');
 
-      // Hold neutral steer (chargeRate = 1.0/s) until targetTier is reached
+      // Hold neutral steer (retail stage rates 1.5x / 1.0x / 0.5x) until targetTier is reached
       const tierChargeAtHit: Record<number, number> = {};
+      const tierTickAtHit: Record<number, number> = {};
       let ticks = 0;
-      while (kart.driftTier < targetTier && ticks < 240) {
+      while (kart.driftTier < targetTier && ticks < 320) {
         const evs = stepSimWorld(world, [{ throttle: 1, steer: 0, hopDrift: true }]);
+        ticks++;
         for (const ev of evs) {
           if (ev.type === 'driftTierUp' && ev.kartId === 0) {
             tierChargeAtHit[ev.tier] = kart.driftChargeSec;
+            tierTickAtHit[ev.tier] = ticks;
           }
         }
-        ticks++;
       }
 
       expect(kart.driftTier).toBe(targetTier);
-      if (targetTier >= 1) expect(tierChargeAtHit[1]).toBeCloseTo(0.6, 1);
-      if (targetTier >= 2) expect(tierChargeAtHit[2]).toBeCloseTo(1.2, 1);
-      if (targetTier >= 3) expect(tierChargeAtHit[3]).toBeCloseTo(1.8, 1);
+      if (targetTier >= 1) {
+        expect(tierChargeAtHit[1]).toBeCloseTo(DRIFT_CONFIG.chargeGoalSec * DRIFT_CONFIG.tier1Ratio, 1);
+      }
+      if (targetTier >= 2) {
+        expect(tierChargeAtHit[2]).toBeCloseTo(DRIFT_CONFIG.chargeGoalSec * DRIFT_CONFIG.tier2Ratio, 1);
+      }
+      if (targetTier >= 3) {
+        expect(tierChargeAtHit[3]).toBeCloseTo(DRIFT_CONFIG.chargeGoalSec * DRIFT_CONFIG.tier3Ratio, 1);
+        // Retail staged charge: Tier 2->3 (0.5x) takes longer than Tier 1->2 (1.0x) which takes longer than Tier 0->1 (1.5x)
+        const d01 = tierTickAtHit[1];
+        const d12 = tierTickAtHit[2] - tierTickAtHit[1];
+        const d23 = tierTickAtHit[3] - tierTickAtHit[2];
+        expect(d23).toBeGreaterThan(d12);
+        expect(d12).toBeGreaterThan(d01);
+      }
 
       // Release hopDrift to fire boost
       const releaseEvents = stepSimWorld(world, [{ throttle: 1, steer: 0, hopDrift: false }]);
@@ -416,7 +432,7 @@ describe('Core Kart Physics & Kinematics', () => {
       ).toBe(true);
       expect(kart.driftState).toBe('none');
       expect(kart.boostTier).toBe(targetTier);
-      expect(kart.boostTimer).toBeCloseTo(DRIFT_CONFIG.boostLifeSec[targetTier], 5);
+      expect(kart.boostTimer).toBeCloseTo(BOOST_CONFIG.tierLifeSec[targetTier], 5);
     };
 
     runDriftToTier(1);
@@ -512,7 +528,8 @@ describe('Core Kart Physics & Kinematics', () => {
         expect(t + 1).toBeGreaterThanOrEqual(178);
         expect(t + 1).toBeLessThanOrEqual(182);
         expect(trailer.boostTimer).toBeCloseTo(SLIPSTREAM_CONFIG.boostLifeSec, 2);
-        expect(trailer.boostTier).toBeGreaterThanOrEqual(2);
+        // Retail SlipstreamBoost: Tier 1 on non-Ultra tracks (super16), Tier 2 on Ultra64
+        expect(trailer.boostTier).toBe(SLIPSTREAM_CONFIG.nonUltraBoostTier);
         expect(trailer.slipstreamTimer).toBe(0);
         break;
       }
@@ -544,8 +561,8 @@ describe('Core Kart Physics & Kinematics', () => {
       // Start from cruising top speed so both on-road cruise and off-road drag settle cleanly
       kart.speedToMove = computeKartBaseMaxSpeedToMove(2, CHARACTERS[0].stats.topSpeed);
       if (golden) {
-        triggerDebugPowerup(world, 'boost3', 0);
-        stepSimWorld(world, [{ throttle: 1, useItem: true }]);
+        // Super Golden overdrive (earned via Golden Shroom goal in retail) grants sustained off-road immunity
+        kart.goldenTimer = GOLDEN_BOOST_LIFE_SEC;
       }
       for (let t = 0; t < 300; t++) {
         // Keep kart aligned on spline tangent at desired lateral offset

@@ -5,6 +5,7 @@
 // ============================================================================
 
 import {
+  BOOST_CONFIG,
   DRIFT_CONFIG,
   HANDLING_CONFIG,
   SIM_DT,
@@ -21,7 +22,7 @@ import {
 
 const DEG_TO_RAD = Math.PI / 180;
 const BASE_TURN_RAD_PER_SEC = 0.98;
-const BASE_DRIFT_TURN_RAD_PER_SEC = 1.12;
+const BASE_DRIFT_TURN_RAD_PER_SEC = 0.78;
 const MIN_DRIFT_SPEED = 12.0;
 const DRIFT_STALL_CANCEL_SEC = 0.25; // sustained stall required before cancelling an active drift
 
@@ -122,13 +123,17 @@ export function stepHopAndDrift(
     if (mustCancel || playerReleased) {
       if (playerReleased && canControl && kart.driftTier > 0) {
         const tier = kart.driftTier as 1 | 2 | 3;
-        const life = DRIFT_CONFIG.boostLifeSec[tier];
+        const life = BOOST_CONFIG.tierLifeSec[tier];
         const force = SPEED_CLASSES[speedClass].boostForce[tier - 1];
-        kart.boostTimer = Math.max(kart.boostTimer, life);
-        if (tier > kart.boostTier) {
+        if (tier >= kart.boostTier) {
           kart.boostTier = tier;
+          kart.boostForce = force;
+          kart.boostTimer = Math.max(kart.boostTimer, life);
+        } else if (life > kart.boostTimer) {
+          kart.boostTier = tier;
+          kart.boostForce = force;
+          kart.boostTimer = life;
         }
-        kart.boostForce = Math.max(kart.boostForce, force);
         releasedBoostTier = tier;
         events.push({ type: 'driftRelease', kartId: kart.id, tier });
       }
@@ -137,18 +142,23 @@ export function stepHopAndDrift(
       kart.driftTier = 0;
       kart.driftStallTimer = 0;
     } else {
-      // Active drift charging
+      // Active drift charging using exact retail 3-stage charge rates ([1.5, 1.0, 0.5] across 1/3, 2/3, 1.0)
       const driftSign = kart.driftState === 'right' ? 1 : -1;
       const innerFactor = clamp(steer * driftSign, -1, 1);
-      // Inner steer charges 1.35x faster; counter-steer widens arc and charges slower
-      const chargeRate =
-        innerFactor >= 0
-          ? 1.0 + 0.35 * innerFactor
-          : 1.0 + 0.30 * innerFactor;
+      const currentRatio = kart.driftChargeSec / DRIFT_CONFIG.chargeGoalSec;
+      const stageRate =
+        currentRatio < DRIFT_CONFIG.tier1Ratio
+          ? DRIFT_CONFIG.stageChargeRates[0]
+          : currentRatio < DRIFT_CONFIG.tier2Ratio
+            ? DRIFT_CONFIG.stageChargeRates[1]
+            : DRIFT_CONFIG.stageChargeRates[2];
+      // Modulate gently by inner steer (+25% full inner, -25% full counter-steer; 1.0x at neutral)
+      const steerMod = 1.0 + 0.25 * innerFactor;
+      const chargeRate = stageRate * steerMod;
 
       if (kart.grounded || kart.hopTimer <= 0.14) {
         kart.driftChargeSec = Math.min(
-          DRIFT_CONFIG.chargeGoalSec * 1.25,
+          DRIFT_CONFIG.chargeGoalSec * 1.1,
           kart.driftChargeSec + chargeRate * SIM_DT
         );
       }
@@ -209,11 +219,11 @@ export function stepHopAndDrift(
     if (kart.driftState !== 'none') {
       const driftSign = kart.driftState === 'right' ? 1 : -1;
       const innerFactor = clamp(steer * driftSign, -1, 1);
-      // Inner steer tightens arc significantly; counter-steer widens arc cleanly
+      // Inner steer tightens arc significantly; counter-steer widens arc smoothly for long sweepers
       const arcFactor =
         innerFactor >= 0
-          ? 1.0 + 0.58 * innerFactor
-          : 1.0 + 0.72 * innerFactor; // 0.28 at full counter-steer, 1.58 at full inner-steer
+          ? 1.0 + 0.62 * innerFactor
+          : 1.0 + 0.86 * innerFactor; // 0.14 at full counter-steer, 1.62 at full inner-steer
       yawDelta = -driftSign * BASE_DRIFT_TURN_RAD_PER_SEC * turnMult * arcFactor * SIM_DT;
       // Subtle powerslide tail-out angle on horizontal travel vector
       driftSlideAngleRad = -kart.driftAngleOffset * DRIFT_CONFIG.returnMult;

@@ -684,8 +684,8 @@ export function stepSimWorld(
     }
   }
 
-  // Slipstreaming behind rivals
-  stepSlipstreams(state);
+  // Slipstreaming behind rivals (non-Ultra = Tier 1, Ultra64 = Tier 2 per retail SlipstreamBoost)
+  stepSlipstreams(state, era);
 
   // Kart-kart bumping, Golden Rams, Orbit Melons & Relic tackle steals
   resolveKartKartCollisions(state, {
@@ -704,7 +704,10 @@ export function stepSimWorld(
   // Projectiles, Incoming-Threat Detection & Track Pickups
   stepProjectiles(state, compiledTrack, arena, weaponCallbacks);
   updateIncomingThreats(state);
-  stepTrackPickups(state);
+  stepTrackPickups(state, {
+    ringQuota: world.track?.ringQuota,
+    goldenShroomQuota: world.track?.goldenShroomQuota,
+  });
 
   // Mode-specific win conditions & ranking
   if (state.mode === 'battle') {

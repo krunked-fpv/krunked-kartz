@@ -4,6 +4,7 @@
 // ============================================================================
 
 import {
+  BOOST_CONFIG,
   GEARBOX_CURVE,
   GRAVITY,
   GroundType,
@@ -23,6 +24,7 @@ import {
   type KartState,
   type SimEvent,
   type SimState,
+  type SpeedClassId,
   type TrackDef,
 } from '../contracts/index.js';
 import {
@@ -79,7 +81,7 @@ export function extractTrackPadFeatures(
         z: pos.z,
         s: f.s,
         radius: f.radius ?? (f.kind === 'hazard' ? 2.6 : 4.2),
-        tier: f.tier ?? 2,
+        tier: f.tier ?? (f.kind === 'boostPad' ? (BOOST_CONFIG.padDefaultTier as 1 | 2 | 3) : 1),
       });
     }
   }
@@ -215,19 +217,47 @@ export interface KartPhysicsContext {
   aiSpeedFactor: number;
 }
 
+/**
+ * Retail non-stacking boost application helper:
+ * - Never adds/extends durations beyond the incoming boost's life.
+ * - Higher or equal tier upgrades tier/force and sets boostTimer = max(current, life).
+ * - Lower tier never downgrades an active longer higher-tier boost, only refreshing
+ *   if its duration exceeds the remaining timer.
+ */
+export function applyKartBoost(
+  kart: KartState,
+  speedClass: SpeedClassId,
+  tier: 1 | 2 | 3,
+  durationSec = BOOST_CONFIG.tierLifeSec[tier],
+  forceOverride?: number
+): boolean {
+  const spec = SPEED_CLASSES[speedClass];
+  const force = forceOverride ?? spec.boostForce[tier - 1];
+  const prevTimer = kart.boostTimer;
+  const prevTier = kart.boostTier;
+
+  if (tier >= kart.boostTier) {
+    kart.boostTier = tier;
+    kart.boostForce = force;
+    kart.boostTimer = Math.max(kart.boostTimer, durationSec);
+  } else if (durationSec > kart.boostTimer) {
+    kart.boostTier = tier;
+    kart.boostForce = force;
+    kart.boostTimer = durationSec;
+  } else {
+    return false;
+  }
+
+  return prevTimer < durationSec - 0.35 || tier > prevTier;
+}
+
 function triggerBoostPad(
   kart: KartState,
   state: SimState,
   tier: 1 | 2 | 3,
-  durationSec = 1.1
+  durationSec = BOOST_CONFIG.tierLifeSec[tier]
 ): void {
-  const spec = SPEED_CLASSES[state.speedClass];
-  const shouldEmit = kart.boostTimer < durationSec - 0.35 || tier > kart.boostTier;
-  kart.boostTimer = Math.max(kart.boostTimer, durationSec);
-  if (tier > kart.boostTier) {
-    kart.boostTier = tier;
-  }
-  kart.boostForce = Math.max(kart.boostForce, spec.boostForce[tier - 1]);
+  const shouldEmit = applyKartBoost(kart, state.speedClass, tier, durationSec);
   if (shouldEmit) {
     state.events.push({
       type: 'boostTrigger',
@@ -556,7 +586,8 @@ export function stepKartPhysics(
       return proj;
     }
     if (surfaceProfile.isBoost) {
-      triggerBoostPad(kart, state, proj?.sample.boostTier ?? 2, 1.15);
+      const padTier = proj?.sample.boostTier ?? (BOOST_CONFIG.padDefaultTier as 1 | 2 | 3);
+      triggerBoostPad(kart, state, padTier, BOOST_CONFIG.tierLifeSec[padTier]);
     }
     if (surfaceProfile.isRecharge) {
       kart.gloveEnergy = Math.min(100, kart.gloveEnergy + 45 * SIM_DT);
@@ -583,7 +614,6 @@ export function stepKartPhysics(
       kart.hopActive = false; // use ramp gravity for big air!
       kart.squashY = 1.26;
       openRampTrickWindow(kart);
-      triggerBoostPad(kart, state, 1, 0.65);
     }
 
     // TrackFeature pads/ramps/hazards
@@ -593,19 +623,22 @@ export function stepKartPhysics(
       const dz = kart.z - pad.z;
       if (dx * dx + dz * dz <= pad.radius * pad.radius) {
         if (pad.kind === 'boostPad') {
-          triggerBoostPad(kart, state, pad.tier, 1.15);
+          triggerBoostPad(kart, state, pad.tier, BOOST_CONFIG.tierLifeSec[pad.tier]);
         } else if (pad.kind === 'ramp' && kart.forwardSpeed > 14 && kart.vy <= 1) {
           kart.vy = 11.8;
           kart.grounded = false;
           kart.hopActive = false;
           kart.squashY = 1.25;
           openRampTrickWindow(kart);
-          triggerBoostPad(kart, state, 1, 0.65);
         } else if (pad.kind === 'hazard' && !boostImmune && kart.invulnTimer <= 0) {
-          kart.spinoutTimer = Math.max(kart.spinoutTimer, 1.0);
+          kart.spinoutTimer = Math.max(
+            kart.spinoutTimer,
+            kart.isHuman ? BOOST_CONFIG.spinoutHumanSec : BOOST_CONFIG.spinoutCpuSec
+          );
           kart.invulnTimer = 1.4;
           kart.ringChain = 0;
           kart.speedToMove *= 0.45;
+          kart.gear = 0;
           state.events.push({
             type: 'itemHit',
             victimId: kart.id,
@@ -629,7 +662,22 @@ export function stepKartPhysics(
 
   let capMult = aiSpeedFactor;
   if (surfaceProfile.isOffroad && !boostImmune) {
-    capMult *= surfaceProfile.speedCapMult;
+    // Retail DirtMapManager scales off-road punishment sharply with speed class (25cc gentle -> 150cc punishing)
+    const offroadClassScale =
+      state.speedClass === 0 ? 1.12 : state.speedClass === 1 ? 1.02 : state.speedClass === 2 ? 0.94 : 0.84;
+    capMult *= Math.min(0.85, surfaceProfile.speedCapMult * offroadClassScale);
+    // Heavy off-road cancels active drift when not boosting (matches retail DirtMapManager)
+    if (
+      kart.driftState !== 'none' &&
+      (surfaceType === GroundType.Grass ||
+        surfaceType === GroundType.Sand ||
+        surfaceType === GroundType.Snow ||
+        surfaceType === GroundType.Stuck)
+    ) {
+      kart.driftState = 'none';
+      kart.driftChargeSec = 0;
+      kart.driftTier = 0;
+    }
   } else if (!surfaceProfile.isOffroad) {
     capMult *= surfaceProfile.speedCapMult;
   }
@@ -639,15 +687,16 @@ export function stepKartPhysics(
   if (kart.hasRelic) {
     capMult *= 0.94;
   }
-  // Subtle ring top-speed reward (+0.4% per ring, capped at +6%)
-  capMult *= 1 + Math.min(15, kart.rings) * 0.004;
+  // Subtle ring top-speed reward (+0.3% per ring, capped at +4.5%)
+  capMult *= 1 + Math.min(15, kart.rings) * 0.003;
 
   const effectiveMaxSpeedToMove = baseMaxSpeedToMove * capMult;
   kart.gear = getGearForSpeedToMove(kart.speedToMove);
   const gearSpec = GEARBOX_CURVE[kart.gear];
 
   const canDrive = kart.spinoutTimer <= 0 && kart.startRevStallTicks <= 0;
-  const accelStarMult = 0.85 + (character.stats.accel - 1) * 0.1;
+  // Clear 5-star acceleration spread (1★ = 0.78x .. 5★ = 1.30x)
+  const accelStarMult = 0.78 + (character.stats.accel - 1) * 0.13;
   const baseInc = era === 'ultra64' ? gearSpec.ultraSpeedIncBy : gearSpec.speedIncBy;
   const boostAccelMult =
     kart.boostTimer > 0 || kart.goldenTimer > 0
@@ -666,9 +715,11 @@ export function stepKartPhysics(
           kart.speedToMove + baseInc * accelStarMult * boostAccelMult * effectiveThrottle * SIM_DT
         );
       } else {
-        // Crisp off-road drag slowdown (bypassed when boosting/Super Golden!)
+        // Crisp off-road drag slowdown scaled by speed class (bypassed when boosting/Super Golden!)
+        const offroadBleedBonus =
+          state.speedClass === 0 ? 110 : state.speedClass === 1 ? 165 : state.speedClass === 2 ? 220 : 285;
         const bleedRate = surfaceProfile.isOffroad && !boostImmune
-          ? gearSpec.speedSlowdown * 12.0 + 210
+          ? gearSpec.speedSlowdown * 12.0 + offroadBleedBonus
           : gearSpec.speedSlowdown * 3.0 + 30;
         kart.speedToMove = Math.max(
           effectiveMaxSpeedToMove,
@@ -805,11 +856,13 @@ export function stepKartPhysics(
       if (kart.trickLandingBoostPending) {
         kart.trickLandingBoostPending = false;
         const landingTier = TRICK_CONFIG.landingBoostTier as 1 | 2 | 3;
-        kart.boostTimer = Math.max(kart.boostTimer, TRICK_CONFIG.landingBoostLifeSec);
-        if (landingTier > kart.boostTier) {
-          kart.boostTier = landingTier;
-        }
-        kart.boostForce = Math.max(kart.boostForce, spec.boostForce[0] * 1.15);
+        applyKartBoost(
+          kart,
+          state.speedClass,
+          landingTier,
+          TRICK_CONFIG.landingBoostLifeSec,
+          spec.boostForce[0] * 1.15
+        );
         state.events.push({
           type: 'boostTrigger',
           kartId: kart.id,
@@ -893,9 +946,8 @@ export function stepKartPhysics(
  * - 1.0s grace period before decaying at 0.5/s
  * - Windcone visuals at 0.5s; > 3.0s grants 3.5s Slipstream Boost!
  */
-export function stepSlipstreams(state: SimState): void {
+export function stepSlipstreams(state: SimState, era: EraId = 'super16'): void {
   const karts = state.karts;
-  const spec = SPEED_CLASSES[state.speedClass];
 
   for (let i = 0; i < karts.length; i++) {
     const kart = karts[i];
@@ -953,9 +1005,10 @@ export function stepSlipstreams(state: SimState): void {
       kart.slipstreamActive = kart.slipstreamTimer >= SLIPSTREAM_CONFIG.windconeVisualSec;
 
       if (kart.slipstreamTimer >= SLIPSTREAM_CONFIG.triggerSec) {
-        kart.boostTimer = Math.max(kart.boostTimer, SLIPSTREAM_CONFIG.boostLifeSec);
-        kart.boostTier = Math.max(kart.boostTier, 2) as DriftTier;
-        kart.boostForce = Math.max(kart.boostForce, spec.boostForce[1]);
+        const slipTier = (
+          era === 'ultra64' ? SLIPSTREAM_CONFIG.ultraBoostTier : SLIPSTREAM_CONFIG.nonUltraBoostTier
+        ) as 1 | 2 | 3;
+        applyKartBoost(kart, state.speedClass, slipTier, SLIPSTREAM_CONFIG.boostLifeSec);
         kart.slipstreamTimer = 0;
         kart.slipstreamGraceTimer = 0;
         kart.slipstreamActive = false;

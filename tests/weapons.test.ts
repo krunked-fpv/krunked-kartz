@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  DRIFT_CONFIG,
+  BOOST_CONFIG,
   GOLDEN_BOOST_LIFE_SEC,
   GroundType,
   POSITION_ITEM_POOLS,
@@ -134,7 +134,7 @@ describe('Powerups, 8-Rank Roulette Pools, Rings & Golden Shrooms', () => {
     expect(rank1Set.has('boost3')).toBe(false);
   });
 
-  it('implements boost1 (1.0s), boost2 (1.5s), and boost3 Super Golden (9.0s + invincible ram + off-road immunity)', () => {
+  it('implements retail boost1 (1.0s), boost2 (1.5s), boost3 (2.0s Tier-3 Nitro, NOT Super Golden), and Golden Shroom Super Golden (9.0s + invincible ram + off-road immunity)', () => {
     const world = createSimWorld({
       mode: 'battle',
       battleMode: 'elimination',
@@ -151,14 +151,15 @@ describe('Powerups, 8-Rank Roulette Pools, Rings & Golden Shrooms', () => {
     k1.x = 60;
     k1.z = 60;
 
-    // boost1 -> 1.0s
+    // boost1 -> 1.0s Tier 1
     triggerDebugPowerup(world, 'boost1', 0);
     let evs = stepSimWorld(world, [{ throttle: 1, useItem: true }, createEmptyInput()]);
     expect(evs.some((e) => e.type === 'boostTrigger' && e.tier === 1 && e.source === 'item')).toBe(true);
-    expect(k0.boostTimer).toBeCloseTo(DRIFT_CONFIG.boostLifeSec[1] - 1 / 60, 2);
+    expect(k0.boostTimer).toBeCloseTo(BOOST_CONFIG.tierLifeSec[1] - 1 / 60, 2);
     expect(k0.boostTier).toBe(1);
+    expect(k0.goldenTimer).toBe(0);
 
-    // Reset boost for boost2 -> 1.5s
+    // Reset boost for boost2 -> 1.5s Tier 2
     k0.boostTimer = 0;
     k0.boostTier = 0;
     k0.boostForce = 0;
@@ -167,19 +168,24 @@ describe('Powerups, 8-Rank Roulette Pools, Rings & Golden Shrooms', () => {
     triggerDebugPowerup(world, 'boost2', 0);
     evs = stepSimWorld(world, [{ throttle: 1, useItem: true }, createEmptyInput()]);
     expect(evs.some((e) => e.type === 'boostTrigger' && e.tier === 2 && e.source === 'item')).toBe(true);
-    expect(k0.boostTimer).toBeCloseTo(DRIFT_CONFIG.boostLifeSec[2] - 1 / 60, 2);
+    expect(k0.boostTimer).toBeCloseTo(BOOST_CONFIG.tierLifeSec[2] - 1 / 60, 2);
     expect(k0.boostTier).toBe(2);
+    expect(k0.goldenTimer).toBe(0);
 
-    // boost3 Super Golden -> 9.0s + invincible ram
+    // boost3 -> retail turboBoost(3): 2.0s Tier 3 Nitro (NOT 9.0s Super Golden!)
+    k0.boostTimer = 0;
+    k0.boostTier = 0;
+    k0.boostForce = 0;
     stepSimWorld(world, [createEmptyInput(), createEmptyInput()]);
     triggerDebugPowerup(world, 'boost3', 0);
     evs = stepSimWorld(world, [{ throttle: 1, useItem: true }, createEmptyInput()]);
-    expect(evs.some((e) => e.type === 'boostTrigger' && e.tier === 3 && e.source === 'golden')).toBe(true);
-    expect(k0.goldenTimer).toBeCloseTo(GOLDEN_BOOST_LIFE_SEC - 1 / 60, 2);
-    expect(k0.boostTimer).toBeCloseTo(GOLDEN_BOOST_LIFE_SEC - 1 / 60, 2);
+    expect(evs.some((e) => e.type === 'boostTrigger' && e.tier === 3 && e.source === 'item')).toBe(true);
+    expect(k0.goldenTimer).toBe(0);
+    expect(k0.boostTimer).toBeCloseTo(BOOST_CONFIG.tierLifeSec[3] - 1 / 60, 2);
     expect(k0.boostTier).toBe(3);
 
-    // Position rival right in front of golden kart to verify invincible ram
+    // Super Golden (earned via track Golden Shroom goal) -> 9.0s invincible ram
+    k0.goldenTimer = GOLDEN_BOOST_LIFE_SEC;
     k1.x = k0.x;
     k1.z = k0.z + 1.5;
     k1.vx = 0;
@@ -191,7 +197,7 @@ describe('Powerups, 8-Rank Roulette Pools, Rings & Golden Shrooms', () => {
     expect(k1.squishTimer).toBeGreaterThan(0);
     expect(k0.spinoutTimer).toBe(0);
 
-    // Off-road immunity under boost3 on sand track
+    // Off-road immunity during active boost3 (within its 2.0s burst) on sand track
     const sandTrack = makeStraightLoopTrack(GroundType.Sand);
     const sandWorld = createSimWorld({
       mode: 'timeTrial',
@@ -209,9 +215,10 @@ describe('Powerups, 8-Rank Roulette Pools, Rings & Golden Shrooms', () => {
     stepSimWorld(sandWorld, [{ throttle: 1, useItem: true }]);
     const sk = sandWorld.state.karts[0];
     sk.x -= 18; // move offroad onto Sand
-    for (let t = 0; t < 120; t++) {
+    for (let t = 0; t < 90; t++) {
       stepSimWorld(sandWorld, [{ throttle: 1 }]);
     }
+    expect(sk.boostTimer).toBeGreaterThan(0.2);
     expect(sk.forwardSpeed).toBeGreaterThan(45);
   });
 
@@ -548,9 +555,12 @@ describe('Powerups, 8-Rank Roulette Pools, Rings & Golden Shrooms', () => {
       kart.x = rings[i].x;
       kart.z = rings[i].z;
       kart.y = rings[i].y - 0.5;
+      const speedBefore = kart.speedToMove;
       events.push(...stepSimWorld(world, [{ throttle: 1 }]));
       expect(kart.rings).toBe(i + 1);
-      expect(kart.boostTimer).toBeGreaterThan(0);
+      // Retail RingGet: individual rings give a speed nudge WITHOUT chaining boostTimer!
+      expect(kart.speedToMove).toBeGreaterThan(speedBefore);
+      expect(kart.boostTimer).toBe(0);
       if (i < RING_CHAIN_POWERUP_THRESHOLD - 1) {
         expect(kart.ringChain).toBe(i + 1);
       }
@@ -569,7 +579,7 @@ describe('Powerups, 8-Rank Roulette Pools, Rings & Golden Shrooms', () => {
     expect(kart.heldItem).not.toBeNull();
     expect(POSITION_ITEM_POOLS[0]).toContain(kart.heldItem);
 
-    // Collect Golden Shroom
+    // Collect Golden Shroom (track.goldenShroomQuota === 1 -> triggers retail SuperGolden!)
     const shroom = world.state.pickups.find((p) => p.kind === 'goldenShroom')!;
     kart.x = shroom.x;
     kart.z = shroom.z;
@@ -580,9 +590,10 @@ describe('Powerups, 8-Rank Roulette Pools, Rings & Golden Shrooms', () => {
     expect(shroom.collected).toBe(true);
     expect(shroom.active).toBe(false);
     expect(shroom.respawnTicks).toBe(0);
-    expect(kart.boostTimer).toBeGreaterThan(1.1);
+    expect(kart.goldenTimer).toBeCloseTo(GOLDEN_BOOST_LIFE_SEC, 1);
+    expect(kart.boostTimer).toBeCloseTo(BOOST_CONFIG.goldenInitialBurstSec, 1);
     expect(shroomEvs.some((e) => e.type === 'goldenShroomCollect' && e.count === 1)).toBe(true);
-    expect(shroomEvs.some((e) => e.type === 'boostTrigger' && e.source === 'shroom' && e.tier === 2)).toBe(true);
+    expect(shroomEvs.some((e) => e.type === 'boostTrigger' && e.source === 'golden' && e.tier === 3)).toBe(true);
   });
 
   it('detects incoming homing Locos, Pumpkings, and fast rear-closing projectiles while ignoring safe traps', () => {
