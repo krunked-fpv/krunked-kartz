@@ -43,6 +43,14 @@ import {
   type KartFxAnchors,
   type RigTemplate,
 } from './kartRigBuilder.js';
+import {
+  HeroKartRig,
+  createHeroPoseInput,
+  getHeroKartLibrary,
+  getStudioEnvironment,
+  heroTierForSlot,
+  type HeroKartLibrary,
+} from './kartGlbLoader.js';
 
 export { KART_MODEL_SCALE, getChassisFxAnchors, getKartDecalAtlas, getKartRigTemplate };
 export type { KartExhaustStyle, KartFxAnchors, RigTemplate } from './kartRigBuilder.js';
@@ -338,6 +346,25 @@ interface RigSlot {
   accVel: Float32Array;
   ghostPrevX: number;
   ghostPrevZ: number;
+
+  // ---- hero .glb (replaces the procedural parts while bound) ----
+  /** Child of `body` cancelling the art-space mirror + scale: world metres, +X left, +Z forward. */
+  heroMount: THREE.Group;
+  /** Whole-kart hero pose (bank, flip, wobble, stretch) about the kart centre. */
+  heroAnim: THREE.Group;
+  /** Per-model fit (yaw offset, uniform scale, seat offset). */
+  heroNorm: THREE.Group;
+  hero: HeroKartRig | null;
+  heroSeen: number;
+  heroChar: string;
+  heroPreview: boolean;
+}
+
+export interface KartModelManagerOptions {
+  /** Hero .glb library (default: the shared one; null = procedural rigs only). */
+  heroLibrary?: HeroKartLibrary | null;
+  /** Surface label for hero bind stats ('race', 'turntable', 'trophy'). */
+  label?: string;
 }
 
 /**
@@ -416,8 +443,18 @@ export class KartModelManager {
   private readonly xAxis = new THREE.Vector3(1, 0, 0);
   private readonly zAxis = new THREE.Vector3(0, 0, 1);
   private readonly yAxis = new THREE.Vector3(0, 1, 0);
+  private readonly heroPose = createHeroPoseInput();
 
-  constructor() {
+  private readonly heroLib: HeroKartLibrary | null;
+  private readonly label: string;
+  private studioRenderer: THREE.WebGLRenderer | null = null;
+  /** Studio env strength: 1 on the unlit turntable, lower where scene lights already fill. */
+  private studioEnvScale = 1;
+
+  constructor(opts: KartModelManagerOptions = {}) {
+    this.heroLib = opts.heroLibrary === undefined ? getHeroKartLibrary() : opts.heroLibrary;
+    this.label = opts.label ?? 'models';
+    this.heroLib?.ensureManifest();
     this.root.name = 'kart-models-3d';
     this.shadowGeo = new THREE.PlaneGeometry(1, 1);
     this.shadowGeo.rotateX(-Math.PI / 2);
@@ -509,6 +546,17 @@ export class KartModelManager {
     }
 
     const parts = [chassis, steer, torso, head, ...armU, ...armF, ...wheels, ...acc];
+
+    const heroMount = new THREE.Group();
+    heroMount.name = 'hero-mount';
+    heroMount.scale.set(-1 / KART_MODEL_SCALE, 1 / KART_MODEL_SCALE, 1 / KART_MODEL_SCALE);
+    heroMount.visible = false;
+    body.add(heroMount);
+    const heroAnim = new THREE.Group();
+    heroMount.add(heroAnim);
+    const heroNorm = new THREE.Group();
+    heroAnim.add(heroNorm);
+
     return {
       active: false,
       baseVisible: false,
@@ -573,7 +621,90 @@ export class KartModelManager {
       accVel: new Float32Array(4),
       ghostPrevX: 0,
       ghostPrevZ: 0,
+      heroMount,
+      heroAnim,
+      heroNorm,
+      hero: null,
+      heroSeen: -1,
+      heroChar: '',
+      heroPreview: false,
     };
+  }
+
+  // ==========================================================================
+  // HERO .GLB BINDING
+  // ==========================================================================
+
+  /**
+   * Attaches the WebGL renderer whose PMREM studio environment lights this
+   * manager's hero materials (generated lazily on the first hero bind).
+   */
+  setStudioRenderer(renderer: THREE.WebGLRenderer | null, envScale = 1): void {
+    this.studioEnvScale = envScale;
+    if (this.studioRenderer === renderer) return;
+    this.studioRenderer = renderer;
+    const env = this.getStudioEnv();
+    for (const slot of this.slots) slot.hero?.setEnvMap(env);
+  }
+
+  private getStudioEnv(): THREE.Texture | null {
+    return this.studioRenderer ? getStudioEnvironment(this.studioRenderer) : null;
+  }
+
+  private setProceduralVisible(slot: RigSlot, visible: boolean): void {
+    for (const part of slot.parts) part.node.visible = visible && part.main.geometry !== ZERO_GEO;
+    for (const pivot of slot.wheelPivots) pivot.visible = visible;
+    slot.heroMount.visible = !visible;
+  }
+
+  private unbindHero(slot: RigSlot): void {
+    const hero = slot.hero;
+    if (!hero) return;
+    slot.hero = null;
+    hero.dispose();
+    this.heroLib?.release(hero.asset, this.label);
+    this.setProceduralVisible(slot, true);
+  }
+
+  /**
+   * Per-frame hero check: a single integer compare unless the library, racer or
+   * preview target changed. Missing / loading models keep the procedural rig.
+   */
+  private syncHero(slot: RigSlot, charDef: CharacterDef, usePreview: boolean): void {
+    const lib = this.heroLib;
+    const tpl = slot.tpl;
+    if (!lib || slot.isGhost || !tpl) return;
+    if (slot.heroSeen === lib.version && slot.heroChar === charDef.id && slot.heroPreview === usePreview) return;
+    slot.heroSeen = lib.version;
+    slot.heroChar = charDef.id;
+    slot.heroPreview = usePreview;
+    const asset = lib.resolveAsset(charDef.slotIndex, usePreview);
+    const tier = heroTierForSlot(charDef.slotIndex);
+    let hero = slot.hero;
+    if (hero && (hero.asset !== asset || hero.tier !== tier)) {
+      this.unbindHero(slot);
+      hero = null;
+    }
+    if (!asset || asset.disposed) return;
+    if (!hero) {
+      hero = new HeroKartRig(asset, tier, lib, this.getStudioEnv(), this.studioEnvScale);
+      lib.acquire(asset, this.label);
+      slot.hero = hero;
+      this.setProceduralVisible(slot, false);
+    }
+    const entry = lib.resolveEntry(charDef.slotIndex, usePreview);
+    const ver = lib.getEntryVersion(usePreview);
+    if (hero.fitKey !== tpl || hero.entry !== entry || hero.entryVersion !== ver) {
+      const L = tpl.layout;
+      hero.fit(slot.heroAnim, slot.heroNorm, L.shadowL / 1.12, L.shadowW / 1.12, entry, ver, tpl.anchors);
+      hero.fitKey = tpl;
+    }
+  }
+
+  /** Hero rig currently bound to race kart index `i` (QA / tests). */
+  getHeroRigForKartIndex(i: number): HeroKartRig | null {
+    const slot = this.slots[i];
+    return slot && slot.active ? slot.hero : null;
   }
 
   private static setPart(part: PartNode, baked: BakedPart | null): void {
@@ -639,6 +770,8 @@ export class KartModelManager {
     if (slot.isGhost) {
       for (const part of slot.parts) part.outline.visible = false;
     }
+    // A bound hero model keeps the procedural parts hidden across racer swaps
+    if (slot.hero) this.setProceduralVisible(slot, false);
   }
 
   private resetAnim(slot: RigSlot): void {
@@ -679,14 +812,14 @@ export class KartModelManager {
   getAnchorsForKartIndex(i: number): KartFxAnchors | null {
     const slot = this.slots[i];
     if (!slot || !slot.active || !slot.tpl) return null;
-    return slot.tpl.anchors;
+    return slot.hero ? slot.hero.anchors : slot.tpl.anchors;
   }
 
   /** Anchors for the rig drawing sim kart `kartId` (null when no 3D rig draws it). */
   getAnchorsForKartId(kartId: number): KartFxAnchors | null {
     for (let i = 0; i < this.slots.length; i++) {
       const slot = this.slots[i];
-      if (slot.active && slot.kartId === kartId && slot.tpl) return slot.tpl.anchors;
+      if (slot.active && slot.kartId === kartId && slot.tpl) return slot.hero ? slot.hero.anchors : slot.tpl.anchors;
     }
     return null;
   }
@@ -727,6 +860,8 @@ export class KartModelManager {
       slot.slotIndex = kart.slot;
       slot.kartId = kart.id;
       this.bindRig(slot, charDef);
+      // The F9 local .glb preview rides on Player 1's kart
+      this.syncHero(slot, charDef, kart.isHuman && kart.humanIndex === 0);
       this.animateKart(slot, kart, state.tick, alpha, compiledTrack, timeSec, safeDt, isCountdown);
     }
 
@@ -751,7 +886,9 @@ export class KartModelManager {
   prewarm(state: SimState, characters: Record<string, CharacterDef>): void {
     for (let i = 0; i < state.karts.length; i++) {
       const charDef = characters[state.karts[i].characterId];
-      if (charDef) getKartRigTemplate(charDef);
+      if (!charDef) continue;
+      getKartRigTemplate(charDef);
+      this.heroLib?.request(charDef.slotIndex); // manifest-listed hero .glb only
     }
     const ghost = state.ghostPlayback;
     const ghostChar = ghost ? characters[ghost.tape.characterId] : undefined;
@@ -772,6 +909,8 @@ export class KartModelManager {
     slot.slotIndex = kart.slot;
     slot.kartId = kart.id;
     this.bindRig(slot, charDef);
+    // Slot 0 is the player's own pick (Character Select / Trophy Room): it shows the F9 preview
+    this.syncHero(slot, charDef, kart.slot === 0);
     this.animateKart(slot, kart, tick, 1, null, timeSec, clamp(dt, 0.001, 0.05), false);
   }
 
@@ -889,11 +1028,20 @@ export class KartModelManager {
     let poseSquash = 0;
     let fistTarget = 0;
     let punch = 0;
+    const hero = slot.hero;
+    // Hero models alternate the 360 ramp trick: even karts spin, odd karts front-flip
+    const heroFlips = hero !== null && kart.id % 2 === 1;
+    let heroFlip = 0;
     if (kart.trickAnimTimer > 0) {
       const p = clamp(1 - kart.trickAnimTimer / TRICK_CONFIG.animSec, 0, 1);
       const eased = 1 - Math.pow(1 - p, 2.2);
       const dir = kart.id % 2 === 0 ? 1 : -1;
-      visualYaw += dir * eased * Math.PI * 2;
+      if (heroFlips && hero) {
+        heroFlip = eased * Math.PI * 2;
+        liftY += Math.sin(p * Math.PI) * hero.height * 0.45;
+      } else {
+        visualYaw += dir * eased * Math.PI * 2;
+      }
       trickRoll = dir * Math.sin(p * Math.PI) * 0.38;
       liftY += Math.sin(p * Math.PI) * 0.42;
       poseSquash += Math.sin(p * Math.PI) * 0.12;
@@ -1065,6 +1213,27 @@ export class KartModelManager {
     // ---- spring-damped secondary motion: scarf / ponytail / crown / antenna ----
     this.animateAccessories(slot, t, dt, speed01, kart.id);
 
+    // ---- hero .glb: whole-kart pose (Mode A) + live nodes (Mode B) ----
+    if (hero) {
+      const air = kart.grounded ? 0 : Math.min(1, slot.airTime * 3);
+      this.animateHero(slot, hero, heroFlip, leanIn, driftSign, air, crouch, wFlail, t);
+      const hp = this.heroPose;
+      hp.wheelSteer = slot.wheelSteer;
+      hp.forwardSpeed = kart.forwardSpeed;
+      hp.burnoutRate = isCountdown ? clamp(kart.startRevCharge * 26, 0, MAX_SPIN_RATE) : 0;
+      hp.dt = dt;
+      hp.t = t;
+      hp.wheelTurn = wheelTurn;
+      hp.bank = bank;
+      hp.crouch = crouch;
+      hp.look = look;
+      hp.fist = wFist;
+      hp.punch = punch;
+      hp.flail = wFlail;
+      hp.wave = wWave;
+      hero.poseNodes(hp);
+    }
+
     // ---- material uniforms: golden blink, aura, hit flash, invuln pulse ----
     let goldenMix = 0;
     if (kart.goldenTimer > 0) {
@@ -1128,6 +1297,11 @@ export class KartModelManager {
     if (auraMix > 0.01) outCol.lerp(auraCol, Math.min(0.85, auraMix * 0.9));
     if (goldenMix > 0.15) outCol.setRGB(0.36 * goldenMix, 0.2 * goldenMix, 0.02);
     if (flash > 0.01) outCol.lerp(WHITE, flash * 0.6);
+    if (hero) {
+      // Same golden blink cadence as the toon rig (1 vs 0.12 => swap at 0.5)
+      hero.setGolden(goldenMix > 0.5);
+      hero.updateMaterials(t, auraCol, auraMix, flash);
+    }
 
     // ---- grounded stepped contact shadow ----
     let groundY = iy;
@@ -1146,7 +1320,39 @@ export class KartModelManager {
     slot.shadow.position.set(wx, groundY + 0.045, wz);
     slot.shadow.rotation.set(0, interpYaw + kart.driftAngleOffset * 0.6, 0);
     const sq = kart.squishTimer > 0 ? 1.3 : 1;
-    slot.shadow.scale.set(L.shadowW * SHADOW_FOOTPRINT * shadowScale * sq, 1, L.shadowL * SHADOW_FOOTPRINT * shadowScale);
+    const shW = hero ? hero.shadowW : L.shadowW;
+    const shL = hero ? hero.shadowL : L.shadowL;
+    slot.shadow.scale.set(shW * SHADOW_FOOTPRINT * shadowScale * sq, 1, shL * SHADOW_FOOTPRINT * shadowScale);
+  }
+
+  /**
+   * Whole-kart hero pose in the kart frame (+X left, +Z forward), pivoting about
+   * the model's centre: drift bank / roll and airborne stretch for merged Mode A
+   * meshes (their driver can't lean on its own), plus the front-flip trick and
+   * hit-spin wobble for both modes. Body heave / squash / boost squat / brake dip
+   * already arrive through the parent `body` group.
+   */
+  private animateHero(
+    slot: RigSlot,
+    hero: HeroKartRig,
+    flip: number,
+    leanIn: number,
+    driftSign: number,
+    air: number,
+    crouch: number,
+    flail: number,
+    t: number
+  ): void {
+    const merged = !hero.rigged;
+    const anim = slot.heroAnim;
+    const roll = (merged ? leanIn * 0.13 + driftSign * 0.07 : leanIn * 0.04) + Math.sin(t * 17) * 0.14 * flail;
+    const pitch = flip + Math.cos(t * 13) * 0.09 * flail + (merged ? crouch * 0.035 : 0);
+    anim.rotation.set(pitch, 0, roll);
+    const stretch = air * (merged ? 0.08 : 0.045);
+    anim.scale.set(1 - stretch * 0.5, 1 + stretch, 1 - stretch * 0.5);
+    const pivotY = hero.height * 0.5;
+    const p = this.vA.set(0, pivotY, 0).applyEuler(anim.rotation);
+    anim.position.set(-p.x, pivotY - p.y, -p.z);
   }
 
   private animateGhost(
@@ -1333,6 +1539,7 @@ export class KartModelManager {
   }
 
   dispose(): void {
+    for (const slot of this.slots) this.unbindHero(slot);
     for (const slot of [...this.slots, this.ghostSlot]) {
       slot.toonMat.dispose();
       slot.outlineMat.dispose();

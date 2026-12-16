@@ -22,6 +22,7 @@ import {
   POWERUPS,
   TRACKS,
 } from '../data/index.js';
+import { HERO_KART_SLUGS, getHeroKartLibrary, type HeroKartSlug } from '../render/kartGlbLoader.js';
 
 export interface PlaytestTelemetry {
   fps: number;
@@ -74,6 +75,10 @@ export class PlaytestDrawer {
   private readonly kartStyleBtns: HTMLButtonElement[] = [];
   private readonly kartStyleNoteEl: HTMLDivElement;
   private readonly stepOutEl: HTMLDivElement;
+  private heroStatusEl: HTMLDivElement | null = null;
+  private heroJsonEl: HTMLTextAreaElement | null = null;
+  private heroSlugSelect: HTMLSelectElement | null = null;
+  private heroLastStatus = '';
 
   private open = false;
   private godMode = false;
@@ -132,6 +137,9 @@ export class PlaytestDrawer {
     this.kartStyleNoteEl.style.color = 'var(--kk-muted)';
     styleSec.appendChild(this.kartStyleNoteEl);
     body.appendChild(styleSec);
+
+    // 1c. Hero .glb local previewer (object URL only: nothing is uploaded or written)
+    body.appendChild(this.buildHeroPreviewSection());
 
     // 2. Track Warp
     const trackSec = this.makeSection('TRACK / ERA WARP');
@@ -386,10 +394,224 @@ export class PlaytestDrawer {
       info.effectiveKartStyle !== info.kartStyle
         ? 'Custom Pack active: rendering 25-angle pack billboards'
         : `Rendering: ${info.effectiveKartStyle === '3d' ? '3D Arcade rigs' : '2D Retro billboards'}`;
+    this.refreshHeroStatus();
   }
 
   dispose(): void {
     this.root.remove();
+  }
+
+  // --------------------------------------------------------------------------
+  // Hero .glb previewer
+  // --------------------------------------------------------------------------
+
+  private buildHeroPreviewSection(): HTMLDivElement {
+    const lib = getHeroKartLibrary();
+    const sec = this.makeSection('HERO .GLB PREVIEW (P1 / SELECT / TROPHY)');
+    const mono = (el: HTMLElement): void => {
+      el.style.fontFamily = 'var(--kk-font-mono)';
+      el.style.fontSize = '10px';
+    };
+
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = '.glb,model/gltf-binary';
+    fileInput.style.display = 'none';
+    fileInput.setAttribute('data-hero-glb-input', '');
+
+    const drop = document.createElement('div');
+    drop.setAttribute('data-hero-glb-drop', '');
+    drop.style.border = '1px dashed var(--kk-muted)';
+    drop.style.borderRadius = '6px';
+    drop.style.padding = '8px';
+    drop.style.display = 'flex';
+    drop.style.alignItems = 'center';
+    drop.style.justifyContent = 'space-between';
+    drop.style.gap = '8px';
+    const dropLbl = document.createElement('span');
+    dropLbl.textContent = 'Drop a .glb here';
+    mono(dropLbl);
+    const browseBtn = document.createElement('button');
+    browseBtn.className = 'kk-btn kk-btn-sm kk-btn-cyan';
+    browseBtn.textContent = 'BROWSE…';
+    browseBtn.onclick = () => fileInput.click();
+    drop.appendChild(dropLbl);
+    drop.appendChild(browseBtn);
+    drop.appendChild(fileInput);
+    sec.appendChild(drop);
+
+    const status = document.createElement('div');
+    status.setAttribute('data-hero-glb-status', '');
+    mono(status);
+    status.style.color = 'var(--kk-muted)';
+    status.style.margin = '4px 0';
+    status.textContent = 'No preview loaded. Manifest models: models/karts/';
+    sec.appendChild(status);
+    this.heroStatusEl = status;
+
+    const refreshJson = (): void => {
+      if (this.heroJsonEl && this.heroSlugSelect) {
+        this.heroJsonEl.value = lib.formatPreviewEntry(this.heroSlugSelect.value as HeroKartSlug);
+      }
+    };
+
+    const loadFile = (file: File | null | undefined): void => {
+      if (!file) return;
+      if (!/\.glb$/i.test(file.name)) {
+        status.textContent = `"${file.name}" skipped: only binary .glb files are supported`;
+        return;
+      }
+      status.textContent = `Loading ${file.name}…`;
+      void lib.loadPreview(file, file.name).then(() => {
+        this.refreshHeroStatus();
+        refreshJson();
+      });
+    };
+    fileInput.onchange = () => {
+      loadFile(fileInput.files?.[0]);
+      fileInput.value = '';
+    };
+    const onDragOver = (e: DragEvent): void => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      drop.style.borderColor = 'var(--kk-cyan, #00e5ff)';
+    };
+    const onDragLeave = (): void => {
+      drop.style.borderColor = '';
+    };
+    const onDrop = (e: DragEvent): void => {
+      e.preventDefault();
+      drop.style.borderColor = '';
+      loadFile(e.dataTransfer?.files?.[0]);
+    };
+    // The whole drawer accepts the drop so a near miss never navigates the page away
+    this.root.addEventListener('dragover', onDragOver);
+    this.root.addEventListener('dragleave', onDragLeave);
+    this.root.addEventListener('drop', onDrop);
+
+    const slider = (
+      label: string,
+      min: number,
+      max: number,
+      step: number,
+      value: number,
+      fmt: (n: number) => string,
+      apply: (n: number) => void
+    ): void => {
+      const row = document.createElement('label');
+      row.className = 'kk-drawer-row';
+      row.style.alignItems = 'center';
+      const name = document.createElement('span');
+      name.textContent = label;
+      mono(name);
+      name.style.minWidth = '64px';
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = String(min);
+      input.max = String(max);
+      input.step = String(step);
+      input.value = String(value);
+      input.style.flex = '1';
+      input.setAttribute('data-hero-glb-tune', label.toLowerCase());
+      const out = document.createElement('span');
+      mono(out);
+      out.style.minWidth = '44px';
+      out.style.textAlign = 'right';
+      out.textContent = fmt(value);
+      input.oninput = () => {
+        const n = Number(input.value);
+        out.textContent = fmt(n);
+        apply(n);
+        refreshJson();
+      };
+      row.appendChild(name);
+      row.appendChild(input);
+      row.appendChild(out);
+      sec.appendChild(row);
+    };
+    slider('SCALE', 0.25, 3, 0.01, 1, (n) => `${n.toFixed(2)}x`, (n) => lib.tunePreview({ scale: n }));
+    slider('YAW', -180, 180, 1, 0, (n) => `${Math.round(n)}°`, (n) => lib.tunePreview({ yawOffsetDeg: n }));
+    slider('Y OFFSET', -1, 1, 0.01, 0, (n) => `${n.toFixed(2)}m`, (n) => lib.tunePreview({ yOffset: n }));
+
+    const actions = document.createElement('div');
+    actions.className = 'kk-drawer-row';
+    const slugSel = document.createElement('select');
+    slugSel.className = 'kk-select';
+    for (const slug of HERO_KART_SLUGS) {
+      const opt = document.createElement('option');
+      opt.value = slug;
+      opt.textContent = slug;
+      slugSel.appendChild(opt);
+    }
+    slugSel.onchange = refreshJson;
+    this.heroSlugSelect = slugSel;
+    const copyBtn = document.createElement('button');
+    copyBtn.className = 'kk-btn kk-btn-sm kk-btn-primary';
+    copyBtn.textContent = 'COPY ENTRY';
+    copyBtn.onclick = () => {
+      refreshJson();
+      const text = this.heroJsonEl?.value ?? '';
+      const done = (ok: boolean): void => {
+        status.textContent = ok ? 'Manifest entry copied to clipboard' : 'Clipboard blocked: select the JSON below';
+        if (!ok) this.heroJsonEl?.select();
+      };
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(text).then(() => done(true), () => done(false));
+      } else {
+        done(false);
+      }
+    };
+    const clearBtn = document.createElement('button');
+    clearBtn.className = 'kk-btn kk-btn-sm';
+    clearBtn.textContent = 'CLEAR';
+    clearBtn.onclick = () => {
+      lib.clearPreview();
+      this.refreshHeroStatus();
+    };
+    actions.appendChild(slugSel);
+    actions.appendChild(copyBtn);
+    actions.appendChild(clearBtn);
+    sec.appendChild(actions);
+
+    const json = document.createElement('textarea');
+    json.readOnly = true;
+    json.rows = 6;
+    json.spellcheck = false;
+    json.setAttribute('data-hero-glb-json', '');
+    mono(json);
+    json.style.width = '100%';
+    json.style.boxSizing = 'border-box';
+    json.style.resize = 'vertical';
+    sec.appendChild(json);
+    this.heroJsonEl = json;
+    refreshJson();
+    return sec;
+  }
+
+  private refreshHeroStatus(): void {
+    const el = this.heroStatusEl;
+    if (!el) return;
+    const lib = getHeroKartLibrary();
+    const info = lib.getPreviewInfo();
+    const stats = lib.getStats();
+    let text: string;
+    if (!info) {
+      text = `No preview. Manifest models live: ${stats.liveAssets} (bound slots ${stats.boundSlots})`;
+    } else if (info.state === 'loading') {
+      text = `Loading ${info.fileName}…`;
+    } else if (info.state === 'failed') {
+      text = `Could not parse ${info.fileName}: ${info.error || 'invalid .glb'}`;
+    } else {
+      const where = Object.entries(stats.bindsByLabel)
+        .filter(([, n]) => n > 0)
+        .map(([k, n]) => `${k}:${n}`)
+        .join(' ');
+      text = `${info.fileName} · ${info.mode === 'rigged' ? 'Mode B rigged nodes' : 'Mode A merged mesh'} · on P1 (${stats.previewRefs} slot${stats.previewRefs === 1 ? '' : 's'}${where ? `; ${where}` : ''})`;
+    }
+    if (text !== this.heroLastStatus) {
+      this.heroLastStatus = text;
+      el.textContent = text;
+    }
   }
 
   private makeSection(title: string): HTMLDivElement {

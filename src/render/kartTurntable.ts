@@ -14,6 +14,7 @@
 import * as THREE from 'three';
 import { GroundType, type CharacterDef } from '../contracts/index.js';
 import { KartModelManager, type KartAnimView } from './kartModels.js';
+import { disposeStudioEnvironment } from './kartGlbLoader.js';
 
 /** Seconds of podium hop + wave right after a racer is picked. */
 export const SHOWCASE_CELEBRATE_SEC = 1.4;
@@ -85,7 +86,7 @@ export class KartTurntable {
   private failed = false;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(30, 1, 0.1, 40);
-  private readonly models = new KartModelManager();
+  private readonly models = new KartModelManager({ label: 'turntable' });
   private readonly view = createShowcaseKartView();
   private readonly podiumView = createShowcaseKartView();
   private readonly camPos = new THREE.Vector3();
@@ -122,6 +123,8 @@ export class KartTurntable {
       renderer.toneMapping = THREE.NoToneMapping;
       renderer.setClearColor(0x000000, 0);
       this.renderer = renderer;
+      // Hero .glb karts: kart-only studio PMREM env for this small context (Select + Podium)
+      this.models.setStudioRenderer(renderer);
       this.resize(TURNTABLE_CSS_PX);
       return renderer.domElement;
     } catch {
@@ -207,6 +210,7 @@ export class KartTurntable {
   dispose(): void {
     this.models.dispose();
     if (this.renderer) {
+      disposeStudioEnvironment(this.renderer);
       this.renderer.dispose();
       this.renderer.forceContextLoss();
       this.renderer.domElement.remove();

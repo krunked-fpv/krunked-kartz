@@ -32,6 +32,7 @@ import {
 } from './trackMesh.js';
 import { KartSpriteManager } from './kartSprites.js';
 import { KartModelManager, resolveEffectiveKartStyle } from './kartModels.js';
+import { disposeStudioEnvironment } from './kartGlbLoader.js';
 import { VfxAndEntityPool } from './vfxPool.js';
 import { CameraRig, TrickLandingTracker } from './cameraRig.js';
 import { TrophyRoomScene } from './trophyScene.js';
@@ -163,8 +164,10 @@ export class GameRenderer {
 
     // 3D Arcade rigs (default) — the 2D billboard manager above stays untouched
     // and keeps drawing shields / melons / balloons / relics in both styles.
-    this.kartModels = new KartModelManager();
+    this.kartModels = new KartModelManager({ label: 'race' });
     this.kartModels.setVisible(false);
+    // Hero .glb karts get a kart-only PMREM studio env from this context (tracks untouched)
+    this.kartModels.setStudioRenderer(this.renderer, 0.7);
     this.worldScene.add(this.kartModels.root);
 
     this.vfxPool = new VfxAndEntityPool();
@@ -172,6 +175,7 @@ export class GameRenderer {
 
     this.cameraRig = new CameraRig();
     this.trophyRoom = new TrophyRoomScene(packManager);
+    this.trophyRoom.setStudioRenderer(this.renderer);
     // Near plane 0.5 (own kart is hidden in the mirror anyway) keeps depth precision
     // high for distant rival billboards against the 950-unit far plane.
     this.rearMirrorCam = new THREE.PerspectiveCamera(
@@ -741,6 +745,7 @@ export class GameRenderer {
     this.kartModels.dispose();
     this.vfxPool.dispose();
     this.trophyRoom.dispose();
+    disposeStudioEnvironment(this.renderer);
     this.renderer.dispose();
     if (this.canvas.parentElement === this.container) {
       this.container.removeChild(this.canvas);

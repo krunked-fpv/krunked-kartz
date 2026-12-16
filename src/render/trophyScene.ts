@@ -16,6 +16,9 @@ import {
   type TrophyRank,
 } from '../contracts/index.js';
 import { KartModelManager } from './kartModels.js';
+
+/** The showroom's own key/rim lights already fill hero karts: keep the studio env lighter. */
+const TROPHY_STUDIO_ENV_SCALE = 0.7;
 import { createShowcaseKartView } from './kartTurntable.js';
 import { CUPS, MISSIONS } from '../data/index.js';
 import type { PackManager } from '../assets/packManager.js';
@@ -276,6 +279,8 @@ export class TrophyRoomScene {
   private readonly crestStarGeo: THREE.ExtrudeGeometry;
 
   private models: KartModelManager | null = null;
+  /** Context that lights hero .glb karts with the studio PMREM env (set by GameRenderer). */
+  private studioRenderer: THREE.WebGLRenderer | null = null;
   private readonly view = createShowcaseKartView();
   private lastPoseTime = 0;
   private readonly kartMesh: THREE.Mesh;
@@ -1241,6 +1246,12 @@ export class TrophyRoomScene {
     }
   }
 
+  /** Hero .glb karts on the turntable share the game renderer's kart-only studio env. */
+  setStudioRenderer(renderer: THREE.WebGLRenderer | null): void {
+    this.studioRenderer = renderer;
+    this.models?.setStudioRenderer(renderer, TROPHY_STUDIO_ENV_SCALE);
+  }
+
   update(timeSec: number, selectedCharacter: CharacterDef, aspect: number, style: KartStyle): void {
     // Gentle orbital showroom camera drift framing turntable, 12-pedestal gallery & star plaques
     const camAngle = Math.sin(timeSec * 0.28) * 0.24;
@@ -1308,7 +1319,8 @@ export class TrophyRoomScene {
     this.kartMesh.visible = style === '2d';
     if (style === '3d') {
       if (!this.models) {
-        this.models = new KartModelManager();
+        this.models = new KartModelManager({ label: 'trophy' });
+        this.models.setStudioRenderer(this.studioRenderer, TROPHY_STUDIO_ENV_SCALE);
         this.models.root.position.y = .7;
         this.models.root.scale.setScalar(1.45);
         this.turntableGroup.add(this.models.root);
