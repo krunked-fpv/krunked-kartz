@@ -492,7 +492,7 @@ const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
  * core, a mid ring, and an ordered-dithered outer ring. NearestFilter keeps each
  * texel chunky at roughly 2x the kart sprite pixel size.
  */
-function createContactShadowTexture(): THREE.DataTexture {
+export function createContactShadowTexture(): THREE.DataTexture {
   const w = SHADOW_TEX_W;
   const h = SHADOW_TEX_H;
   const data = new Uint8Array(w * h * 4);
