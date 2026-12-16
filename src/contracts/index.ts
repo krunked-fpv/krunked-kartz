@@ -1065,6 +1065,16 @@ export interface DebugBridge {
   stepTicks: (count: number, inputs?: Partial<InputFrame>[]) => string;
   setPackMode: (mode: AssetPackMode) => Promise<void>;
   setRenderSettings: (patch: Partial<RenderSettings>) => void;
+  /** Kart style chosen / resolved / actually drawn last frame + live GPU resource counts. */
+  getKartRenderInfo: () => {
+    kartStyle: KartStyle;
+    effectiveKartStyle: KartStyle;
+    renderedKartStyle: KartStyle | null;
+    geometries: number;
+    textures: number;
+    calls: number;
+    triangles: number;
+  };
   getInputStatus: () => InputDeviceStatus;
   setControllerSettings: (patch: Partial<ControllerSettings>) => void;
   spawnIncomingThreat: (kind?: 'loconut' | 'pumpking' | 'greenMelon') => boolean;

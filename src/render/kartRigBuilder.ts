@@ -181,7 +181,8 @@ export function getKartDecalAtlas(): THREE.DataTexture {
           if (on(x + ox, y + oy)) return [255, 0, 255];
         }
       }
-      return [255, 0, 0];
+      // Cut-out margin: digits are free-floating stencils over the panel
+      return [0, 0, 0, 0];
     });
   }
 
@@ -742,13 +743,17 @@ interface ChassisResult {
   recline: number;
 }
 
+/**
+ * Rear racing number. Each digit is a square stencil quad (glyph = 10/16 of `h`
+ * tall, cut-out margins) advanced by h/2 so 2-digit numbers sit snug.
+ */
 function numberPlate(b: RigBuilder, num: number, cx: number, cy: number, z: number, h: number, plate: C3): void {
   const digits = String(num);
-  const w = h * 0.62;
-  const total = w * digits.length;
+  const adv = h * 0.5;
+  const first = cx - (adv * (digits.length - 1)) / 2;
   for (let i = 0; i < digits.length; i++) {
-    const x0 = cx - total / 2 + i * w;
-    b.decal(x0, cy - h / 2, x0 + w, cy + h / 2, z, -1, CELL_DIGIT0 + Number(digits[i]), plate);
+    const mx = first + i * adv;
+    b.decal(mx - h / 2, cy - h / 2, mx + h / 2, cy + h / 2, z - i * 0.0015, -1, CELL_DIGIT0 + Number(digits[i]), plate);
   }
 }
 
@@ -812,10 +817,10 @@ function chassisPipeFrame(b: RigBuilder, P: Pal, kit: number, num: number): Chas
   b.ell(-0.24, 0.36, -0.6, 0.12, 0.11, 0.13, P.primary, { gloss: true });
   // Rear bumper hoop + plate with taillights + racing number
   b.tube([[-0.36, 0.24, -0.74], [-0.46, 0.27, -0.9], [0.46, 0.27, -0.9], [0.36, 0.24, -0.74]], 0.045, P.chrome, rail);
-  b.box(0, 0.36, -0.86, 0.3, 0.09, 0.04, P.primary, { gloss: true });
-  numberPlate(b, num, 0, 0.365, -0.904, 0.12, P.primary);
-  taillight(b, P, -0.21, 0.34, -0.905, 0.065, 0.04);
-  taillight(b, P, 0.21, 0.34, -0.905, 0.065, 0.04);
+  b.box(0, 0.36, -0.86, 0.32, 0.1, 0.04, P.primary, { gloss: true });
+  numberPlate(b, num, 0, 0.365, -0.904, 0.24, P.primary);
+  taillight(b, P, -0.235, 0.34, -0.905, 0.07, 0.05);
+  taillight(b, P, 0.235, 0.34, -0.905, 0.07, 0.05);
   if (kit >= 1) {
     b.cap(-0.26, 0.4, -0.78, -0.26, 0.86, -0.82, 0.03, P.metal);
     b.cap(0.26, 0.4, -0.78, 0.26, 0.86, -0.82, 0.03, P.metal);
@@ -871,7 +876,7 @@ function chassisOpenWheel(b: RigBuilder, P: Pal, kit: number, num: number): Chas
   b.slab(0.31, 0.57, [-0.17, 0.17, -0.78, -0.34], [-0.1, 0.1, -0.7, -0.34], P.primary, { gloss: true });
   b.box(0, 0.68, -0.44, 0.1, 0.12, 0.12, P.secondary, { gloss: true });
   b.box(0, 0.7, -0.315, 0.07, 0.06, 0.008, P.dark);
-  numberPlate(b, num, 0, 0.68, -0.563, 0.1, P.secondary);
+  numberPlate(b, num, 0, 0.68, -0.563, 0.2, P.secondary);
   if (kit >= 1) b.slab(0.56, 0.88, [-0.02, 0.02, -0.9, -0.5], [-0.02, 0.02, -0.9, -0.66], P.trim);
   // Big high rear wing
   b.cap(-0.14, 0.44, -0.82, -0.14, 0.94, -0.86, 0.03, P.metal);
@@ -913,7 +918,7 @@ function chassisMonsterBuggy(b: RigBuilder, P: Pal, kit: number, num: number): C
   b.slab(0.47, 0.73, [-0.4, 0.4, -0.5, 0.5], [-0.4, 0.4, -0.64, 0.64], P.primary, { gloss: true });
   b.box(0, 0.732, 0, 0.08, 0.006, 0.6, P.trim);
   b.slab(0.43, 0.5, [-0.3, 0.3, -0.42, 0.44], [-0.3, 0.3, -0.48, 0.52], P.metal);
-  numberPlate(b, num, 0, 0.62, -0.645, 0.13, P.primary);
+  numberPlate(b, num, 0, 0.61, -0.645, 0.24, P.primary);
   // Bull bar + headlights
   b.tube([[-0.3, 0.52, 0.66], [-0.3, 0.84, 0.72], [0.3, 0.84, 0.72], [0.3, 0.52, 0.66]], 0.047, P.chrome, { gloss: true });
   b.cap(-0.3, 0.66, 0.7, 0.3, 0.66, 0.7, 0.04, P.chrome, { gloss: true });
@@ -982,8 +987,8 @@ function chassisWedgeGT(b: RigBuilder, P: Pal, kit: number, num: number): Chassi
   // Full-width taillight bar with the racing number badge in the middle
   taillight(b, P, -0.27, 0.44, -0.905, 0.17, 0.04);
   taillight(b, P, 0.27, 0.44, -0.905, 0.17, 0.04);
-  b.box(0, 0.44, -0.898, 0.09, 0.055, 0.008, P.dark);
-  numberPlate(b, num, 0, 0.44, -0.908, 0.1, P.dark);
+  b.box(0, 0.44, -0.898, 0.11, 0.07, 0.008, P.dark);
+  numberPlate(b, num, 0, 0.44, -0.908, 0.16, P.dark);
   exhaustTip(b, P, -0.3, 0.22, -0.92, 0.048, 0.045);
   exhaustTip(b, P, 0.3, 0.22, -0.92, 0.048, 0.045);
   headlight(b, P, -0.3, 0.27, 0.9, 0.1, 0.026);
@@ -1022,7 +1027,7 @@ function chassisHoverPod(b: RigBuilder, P: Pal, kit: number, num: number): Chass
   // Single wide oval thruster with glowing core
   b.cyl('z', 0, 0.5, -0.92, 0.26, 0.15, 0.07, P.chrome, { gloss: true, cells: [CELL_PLAIN, CELL_PLAIN, CELL_PLAIN] });
   b.decal(-0.24, 0.37, 0.24, 0.63, -0.996, -1, CELL_THRUSTER, P.visor, true);
-  numberPlate(b, num, 0, 0.74, -0.86, 0.11, P.primary);
+  numberPlate(b, num, 0, 0.74, -0.86, 0.2, P.primary);
   return {
     wheels: wheelSet(0.54, 0.2, 0.6, 0.58, 0.22, -0.55),
     front: { r: 0.2, hw: 0.09 },
@@ -1059,7 +1064,7 @@ function chassisHeavyCruiser(b: RigBuilder, P: Pal, kit: number, num: number): C
   b.cap(-0.54, 0.26, -0.96, 0.54, 0.26, -0.96, 0.06, P.chrome, { gloss: true });
   b.spike(0, 0.55, 0.82, 0, 0.67, 0.94, 0.04, P.gold, { gloss: true });
   b.box(0, 0.66, -0.32, 0.36, 0.18, 0.08, P.seat, { cell: CELL_VENT, uvRepeat: [2, 1] });
-  numberPlate(b, num, 0, 0.4, -0.945, 0.12, P.primary);
+  numberPlate(b, num, 0, 0.4, -0.945, 0.22, P.primary);
   const m: ChassisResult = {
     wheels: wheelSet(0.66, 0.33, fz, 0.7, 0.4, rz),
     front: { r: 0.33, hw: 0.15 },

@@ -23,7 +23,10 @@ import {
   GroundType,
   MAX_KARTS,
   TRICK_CONFIG,
+  type AssetPackMode,
   type CharacterDef,
+  type KartStyle,
+  type RenderSettings,
   type DriftDirection,
   type KartState,
   type SimState,
@@ -57,6 +60,18 @@ export function computeFrontWheelSteer(visualSteer: number, driftState: DriftDir
   const sign = driftState === 'right' ? 1 : -1;
   const stick = clamp((v - sign * 0.65) / 0.45, -1, 1);
   return clamp(-sign * 0.3 + stick * 0.2, -0.55, 0.55);
+}
+
+/**
+ * The kart style actually rendered: an active Custom Pack always uses its
+ * 25-angle billboard sheets (LUTs + tire flicker), whatever the setting says.
+ */
+export function resolveEffectiveKartStyle(
+  settings: Pick<RenderSettings, 'kartStyle'>,
+  packMode: AssetPackMode
+): KartStyle {
+  if (packMode === 'custom') return '2d';
+  return settings.kartStyle === '2d' ? '2d' : '3d';
 }
 
 // ============================================================================
@@ -912,7 +927,8 @@ export class KartModelManager {
       grip.z += L.steerPivot[2];
       const pose = this.vA;
       if (wFist > 0.001) {
-        pose.set(sx * 0.17, 0.4 + Math.max(0, Math.sin(t * 18 + side)) * 0.1, 0.07).add(sh);
+        // Big victory V clear of the helmet, pumping on the beat
+        pose.set(sx * 0.3, 0.36 + Math.max(0, Math.sin(t * 18 + side)) * 0.08, 0.06).add(sh);
         grip.lerp(pose, wFist);
       }
       if (wFlail > 0.001) {
@@ -926,7 +942,7 @@ export class KartModelManager {
         grip.lerp(pose, wFlail);
       }
       if (wWave > 0.001 && side === 1) {
-        pose.set(0.2 + 0.1 * Math.sin(t * 10), 0.42, 0.05).add(sh);
+        pose.set(0.28 + 0.1 * Math.sin(t * 10), 0.4, 0.05).add(sh);
         grip.lerp(pose, wWave);
       }
       const up = Math.max(wFist, wFlail, side === 1 ? wWave : 0);

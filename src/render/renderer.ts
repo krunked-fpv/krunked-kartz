@@ -14,6 +14,7 @@ import {
   type CharacterDef,
   type EraId,
   type KartState,
+  type KartStyle,
   type RenderSettings,
   type ResolutionMode,
   type SimState,
@@ -30,6 +31,7 @@ import {
   type SceneGeometryHandle,
 } from './trackMesh.js';
 import { KartSpriteManager } from './kartSprites.js';
+import { KartModelManager, resolveEffectiveKartStyle } from './kartModels.js';
 import { VfxAndEntityPool } from './vfxPool.js';
 import { CameraRig } from './cameraRig.js';
 import { TrophyRoomScene } from './trophyScene.js';
@@ -79,6 +81,9 @@ export class GameRenderer {
 
   private readonly skybox: ProceduralSkybox;
   private readonly kartSprites: KartSpriteManager;
+  private readonly kartModels: KartModelManager;
+  /** Kart style drawn last frame (null until the first race frame) */
+  private activeKartStyle: KartStyle | null = null;
   private readonly vfxPool: VfxAndEntityPool;
   private readonly cameraRig: CameraRig;
   private readonly trophyRoom: TrophyRoomScene;
@@ -152,6 +157,12 @@ export class GameRenderer {
     this.kartSprites = new KartSpriteManager(packManager);
     this.worldScene.add(this.kartSprites.root);
 
+    // 3D Arcade rigs (default) — the 2D billboard manager above stays untouched
+    // and keeps drawing shields / melons / balloons / relics in both styles.
+    this.kartModels = new KartModelManager();
+    this.kartModels.setVisible(false);
+    this.worldScene.add(this.kartModels.root);
+
     this.vfxPool = new VfxAndEntityPool();
     this.worldScene.add(this.vfxPool.root);
 
@@ -197,6 +208,7 @@ export class GameRenderer {
     }
     this.compiledTrack = null;
     this.kartSprites.resetVisualState();
+    this.kartModels.resetVisualState();
     this.vfxPool.reset();
     this.cameraRig.resetAll();
     this.lastShakeTick = -1;
@@ -490,7 +502,21 @@ export class GameRenderer {
     // Update animated world track/arena shaders, live gantry lights & props
     this.activeGeometry?.update(this.elapsedSec, state.colorSwitchPhase, state);
 
-    // Sync karts, attachments & pooled VFX once per frame
+    // Sync karts, attachments & pooled VFX once per frame. Exactly one kart style
+    // is visible; a Custom Pack always renders its 25-angle billboards.
+    const kartStyle = resolveEffectiveKartStyle(settings, this.packManager.getMode());
+    if (kartStyle !== this.activeKartStyle) {
+      // Fresh springs for the style being switched in (no stale pose pop)
+      if (kartStyle === '3d') this.kartModels.resetVisualState();
+      else this.kartSprites.resetVisualState();
+      this.activeKartStyle = kartStyle;
+    }
+    const use3d = kartStyle === '3d';
+    this.kartModels.setVisible(use3d);
+    this.kartSprites.setBillboardsHidden(use3d);
+    if (use3d) {
+      this.kartModels.syncFromState(state, characters, alpha, this.compiledTrack, this.elapsedSec, dt);
+    }
     this.kartSprites.syncFromState(state, characters, alpha, this.compiledTrack, this.elapsedSec, dt);
     this.vfxPool.update(state, dt, alpha, this.elapsedSec);
     this.processCameraEvents(state);
@@ -552,7 +578,7 @@ export class GameRenderer {
       // Orient skybox & every kart billboard for THIS viewport's camera!
       this.skybox.update(this.elapsedSec, cam.position);
       const hideOwnSlot = settings.cameraMode === 'cockpit' && !lookBack ? kart.slot : -1;
-      this.kartSprites.orientForCamera(cam.position, hideOwnSlot);
+      this.orientKarts(cam.position, hideOwnSlot, 0);
 
       this.renderer.setViewport(vx, vy, vw, vh);
       this.renderer.setScissor(vx, vy, vw, vh);
@@ -583,7 +609,7 @@ export class GameRenderer {
 
         this.skybox.update(this.elapsedSec, this.rearMirrorCam.position);
         // Full readability boost: dark 1px rim + lift on every rival in the tiny inset
-        this.kartSprites.orientForCamera(this.rearMirrorCam.position, kart.slot, 1);
+        this.orientKarts(this.rearMirrorCam.position, kart.slot, 1);
 
         this.renderer.setViewport(mx, my, mw, mh);
         this.renderer.setScissor(mx, my, mw, mh);
@@ -621,13 +647,35 @@ export class GameRenderer {
           state.countdownTicks
         );
         this.skybox.update(this.elapsedSec, cam.position);
-        this.kartSprites.orientForCamera(cam.position, -1);
+        this.orientKarts(cam.position, -1, 0);
         this.renderer.setViewport(vx, vp.y, vw, vh);
         this.renderer.setScissor(vx, vp.y, vw, vh);
         this.renderer.clearDepth();
         this.renderer.render(this.worldScene, cam);
       }
     }
+  }
+
+  /** Per-viewport kart facing / visibility for whichever kart style is active. */
+  private orientKarts(camPos: THREE.Vector3, hideKartSlot: number, readBoost: number): void {
+    if (this.activeKartStyle === '3d') this.kartModels.orientForCamera(camPos, hideKartSlot, readBoost);
+    this.kartSprites.orientForCamera(camPos, hideKartSlot, readBoost);
+  }
+
+  /** Kart style drawn on the most recent race frame (null before the first). */
+  getActiveKartStyle(): KartStyle | null {
+    return this.activeKartStyle;
+  }
+
+  /** Live GPU resource counts (QA: style toggles must not leak geometry). */
+  getRenderInfo(): { geometries: number; textures: number; calls: number; triangles: number } {
+    const info = this.renderer.info;
+    return {
+      geometries: info.memory.geometries,
+      textures: info.memory.textures,
+      calls: info.render.calls,
+      triangles: info.render.triangles,
+    };
   }
 
   renderTrophyRoom(
@@ -669,6 +717,7 @@ export class GameRenderer {
     this.clearActiveGeometry();
     this.skybox.dispose();
     this.kartSprites.dispose();
+    this.kartModels.dispose();
     this.vfxPool.dispose();
     this.trophyRoom.dispose();
     this.renderer.dispose();

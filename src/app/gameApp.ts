@@ -54,7 +54,7 @@ import {
   triggerInstantWin,
   type SimWorld,
 } from '../sim/index.js';
-import { GameRenderer } from '../render/index.js';
+import { GameRenderer, resolveEffectiveKartStyle } from '../render/index.js';
 import { AudioEngine } from '../audio/index.js';
 import { getPackManager, type PackManager } from '../assets/packManager.js';
 import { registerBuiltinPack, type BuiltinAssetPack } from '../assets/builtinPack.js';
@@ -886,7 +886,7 @@ export class GameApp {
         godMode: this.godModeEnabled,
         humanCount: state?.humanCount ?? 1,
         kartStyle: renderSettings.kartStyle,
-        effectiveKartStyle: this.packManager.getMode() === 'custom' ? '2d' : renderSettings.kartStyle,
+        effectiveKartStyle: resolveEffectiveKartStyle(renderSettings, this.packManager.getMode()),
       });
     }
 
@@ -1595,6 +1595,15 @@ export class GameApp {
         this.saveManager.updateRenderSettings(patch);
         this.ui.refreshMenus(this.saveManager.getData(), this.packManager.getStatus());
         this.forceRenderNext = true;
+      },
+      getKartRenderInfo: () => {
+        const rs = this.saveManager.getData().renderSettings;
+        return {
+          kartStyle: rs.kartStyle,
+          effectiveKartStyle: resolveEffectiveKartStyle(rs, this.packManager.getMode()),
+          renderedKartStyle: this.renderer.getActiveKartStyle(),
+          ...this.renderer.getRenderInfo(),
+        };
       },
       getInputStatus: () => this.input.getInputStatus(),
       setControllerSettings: (patch: Partial<ControllerSettings>) => {

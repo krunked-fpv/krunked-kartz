@@ -7,7 +7,9 @@ import {
   computeFrontWheelSteer,
   getChassisFxAnchors,
   getKartRigTemplate,
+  resolveEffectiveKartStyle,
 } from '../src/render/kartModels.js';
+import { createDefaultSaveData } from '../src/app/saveManager.js';
 
 describe('3D Arcade kart models', () => {
   it('exposes per-chassis exhaust anchors: single / twin / chimney / thruster at the real pipe tips', () => {
@@ -94,6 +96,15 @@ describe('3D Arcade kart models', () => {
     const champ = bySlot(10).parts.chassis.main.getAttribute('position').count;
     expect(champ).toBeGreaterThan(stock);
     expect(bySlot(20).look.kitLevel).toBe(2);
+  });
+
+  it('renders 25-angle billboards whenever a Custom Pack is active, else honours the Kart Style setting', () => {
+    const rs = createDefaultSaveData().renderSettings;
+    expect(rs.kartStyle).toBe('3d');
+    expect(resolveEffectiveKartStyle(rs, 'builtin')).toBe('3d');
+    expect(resolveEffectiveKartStyle({ ...rs, kartStyle: '2d' }, 'builtin')).toBe('2d');
+    expect(resolveEffectiveKartStyle(rs, 'custom')).toBe('2d');
+    expect(resolveEffectiveKartStyle({ ...rs, kartStyle: '2d' }, 'custom')).toBe('2d');
   });
 
   it('creates a manager with a fixed rig pool (8 racers + ghost) and no per-character meshes until synced', () => {

@@ -654,6 +654,11 @@ export class KartSpriteManager {
 
   private readonly slots: KartRenderSlot[] = [];
   private readonly ghostSlot: KartRenderSlot;
+  /**
+   * True while the 3D Arcade rigs draw the karts: billboards + contact shadows stay
+   * hidden, but shields, melons, balloons, relic crowns and trailing items still sync.
+   */
+  private billboardsHidden = false;
 
   // Scratch vectors (zero per-frame allocations!)
   private readonly tmpUp = new THREE.Vector3(0, 1, 0);
@@ -846,6 +851,20 @@ export class KartSpriteManager {
       orbitMelons,
       balloons,
     };
+  }
+
+  /** Hides kart billboards + shadows (3D Arcade style) while keeping attachments live. */
+  setBillboardsHidden(hidden: boolean): void {
+    if (this.billboardsHidden === hidden) return;
+    this.billboardsHidden = hidden;
+    if (hidden) {
+      for (const slot of this.slots) {
+        slot.billboard.visible = false;
+        slot.shadow.visible = false;
+      }
+      this.ghostSlot.billboard.visible = false;
+      this.ghostSlot.shadow.visible = false;
+    }
   }
 
   /**
@@ -1103,7 +1122,7 @@ export class KartSpriteManager {
           : 0;
 
       slot.baseVisible = true;
-      slot.billboard.visible = true;
+      slot.billboard.visible = !this.billboardsHidden;
       slot.billboard.position.set(wx, iy + extraLiftY, wz);
 
       // Squash & stretch hop bounce + damped landing spring + boost stretch + flattened squish timer
@@ -1197,7 +1216,7 @@ export class KartSpriteManager {
       // Grounded: full-strength tight footprint. Airborne: shrinks and lightens with height.
       const shadowScale = Math.max(0.45, 0.96 - airHeight * 0.09);
       slot.shadowMat.opacity = Math.max(0.38, 1.0 - airHeight * 0.14);
-      slot.shadow.visible = true;
+      slot.shadow.visible = !this.billboardsHidden;
       slot.shadow.position.set(wx, groundY + 0.045, wz);
       slot.shadow.rotation.y = interpYaw;
       slot.shadow.scale.set(shadowScale * scaleX, 1, shadowScale);
@@ -1324,12 +1343,12 @@ export class KartSpriteManager {
       this.ghostSlot.visualLean = 0;
       this.ghostSlot.tireFrame = (Math.floor(timeSec * 12) & 1) as 0 | 1;
       this.ghostSlot.baseVisible = true;
-      this.ghostSlot.billboard.visible = true;
+      this.ghostSlot.billboard.visible = !this.billboardsHidden;
       this.ghostSlot.billboard.position.set(ghost.x, ghost.y, ghost.z);
       this.ghostSlot.billboard.scale.set(1, 1, 1);
       this.ghostSlot.material.uniforms.uAuraMix.value = 0;
       this.ghostSlot.material.uniforms.uTime.value = timeSec;
-      this.ghostSlot.shadow.visible = true;
+      this.ghostSlot.shadow.visible = !this.billboardsHidden;
       this.ghostSlot.shadow.position.set(ghost.x, ghost.y + 0.04, ghost.z);
       this.ghostSlot.shadow.rotation.y = ghost.yaw;
       this.ghostSlot.shadow.scale.set(0.85, 1, 0.85);
@@ -1362,7 +1381,7 @@ export class KartSpriteManager {
     if (!slot.active) return;
 
     const hiddenByCockpit = hideKartSlot >= 0 && slot.slotIndex === hideKartSlot;
-    slot.billboard.visible = slot.baseVisible && !hiddenByCockpit;
+    slot.billboard.visible = slot.baseVisible && !hiddenByCockpit && !this.billboardsHidden;
     if (!slot.billboard.visible) {
       return;
     }
