@@ -21,6 +21,7 @@ import {
   type CompiledTrack,
 } from '../contracts/splineMath.js';
 import { nextRange, type RngHolder } from './prng.js';
+import { GLOVE_ENERGY_COST, GLOVE_RANGE } from './battle.js';
 import type { TrackPadFeature } from './physics.js';
 
 export interface AiKartMemory {
@@ -185,7 +186,7 @@ function decideAiItemUse(
     state.battleMode === 'gloveKO' &&
     kart.heldItem === null &&
     kart.gloveCooldownTicks <= 0 &&
-    kart.gloveEnergy >= 30
+    kart.gloveEnergy >= GLOVE_ENERGY_COST
   ) {
     for (let i = 0; i < state.karts.length; i++) {
       const other = state.karts[i];
@@ -193,9 +194,9 @@ function decideAiItemUse(
       const dx = other.x - kart.x;
       const dz = other.z - kart.z;
       const d = Math.hypot(dx, dz);
-      if (d <= 5.4) {
+      if (d <= GLOVE_RANGE && other.invulnTimer <= 0 && other.goldenTimer <= 0) {
         const err = Math.abs(wrapAngle(yawFromDir(dx, dz) - kart.yaw));
-        if (err < 0.55) {
+        if (err < 0.8) {
           input.useItem = true;
           return;
         }
@@ -207,6 +208,15 @@ function decideAiItemUse(
   if (kart.tomatoAmmoTimer > 0 && kart.tomatoCooldownTicks <= 0) {
     input.useItem = true;
     input.useItemHeld = true;
+    return;
+  }
+
+  // Keep aiming while armed. The generic empty-hand path resets itemHoldTicks.
+  if (state.mode === 'battle' && kart.orbitMelons > 0) {
+    if (++mem.itemHoldTicks >= 16 && !kart.prevUseItemInput) {
+      input.useItem = hasBattleShot(state, kart) || mem.itemHoldTicks > 150;
+      if (input.useItem) mem.itemHoldTicks = 0;
+    }
     return;
   }
 
@@ -315,6 +325,11 @@ function decideAiItemUse(
   }
 
   // greenMelon / pineapple: shoot when lined up ahead, or drop backward if chased
+  if (state.mode === 'battle') {
+    input.useItem = hasBattleShot(state, kart) || mem.itemHoldTicks > 240;
+    if (input.useItem) mem.itemHoldTicks = 0;
+    return;
+  }
   for (let i = 0; i < state.karts.length; i++) {
     const other = state.karts[i];
     if (other.id === kart.id || !other.alive || other.battleEliminated) continue;
@@ -499,6 +514,76 @@ function computeTrackAiInput(
   return input;
 }
 
+// Match the base projectile speeds in weapons.ts. Cap prediction because
+// a rival can change direction well before a long-range shot arrives.
+function battleLeadTime(distance: number, pineapple = false): number {
+  return Math.min(0.6, distance / (pineapple ? 52 : 82));
+}
+
+function hasBattleShot(state: SimState, kart: KartState): boolean {
+  for (const rival of state.karts) {
+    if (rival === kart || !rival.alive || rival.invulnTimer > 0 || rival.goldenTimer > 0) continue;
+    const dx = rival.x - kart.x;
+    const dz = rival.z - kart.z;
+    const distance = Math.hypot(dx, dz);
+    if (distance > 72) continue;
+    const lead = battleLeadTime(distance, kart.heldItem === 'pineapple');
+    const yaw = yawFromDir(dx + rival.vx * lead, dz + rival.vz * lead);
+    if (Math.abs(wrapAngle(yaw - kart.yaw)) < clamp(2.2 / distance, 0.055, 0.4)) return true;
+  }
+  return false;
+}
+
+// Route around the first solid across the sightline. A circular avoidance
+// radius alone can pin a kart to the middle of a long, flat fort wall.
+function steerBattleKart(kart: KartState, arena: ArenaDef, x: number, z: number, input: InputFrame): void {
+  const limit = arena.halfSize - 3;
+  let dx = clamp(x, -limit, limit) - kart.x;
+  let dz = clamp(z, -limit, limit) - kart.z;
+  let nearest = 1;
+  let blocker: ArenaDef['obstacles'][number] | undefined;
+  const dirX = dx || 1e-8;
+  const dirZ = dz || 1e-8;
+  for (const obs of arena.obstacles) {
+    if (obs.isRamp || obs.isBoost) continue;
+    const rx = obs.x - kart.x;
+    const rz = obs.z - kart.z;
+    const tx = (obs.hw + 2) / Math.abs(dirX);
+    const tz = (obs.hd + 2) / Math.abs(dirZ);
+    const cx = rx / dirX;
+    const cz = rz / dirZ;
+    const enter = Math.max(cx - tx, cz - tz, 0);
+    if (enter < nearest && enter < Math.min(cx + tx, cz + tz)) {
+      nearest = enter;
+      blocker = obs;
+    }
+  }
+  if (blocker) {
+    const rx = kart.x - blocker.x;
+    const rz = kart.z - blocker.z;
+    const hw = blocker.hw + 5;
+    const hd = blocker.hd + 5;
+    // Head for a visible corner on the shorter side of the detour.
+    if (Math.abs(rx) - blocker.hw > Math.abs(rz) - blocker.hd) {
+      dx = Math.sign(rx) * hw - rx;
+      dz = Math.sign(2 * rz + dz || 1) * hd - rz;
+    } else {
+      dx = Math.sign(2 * rx + dx || 1) * hw - rx;
+      dz = Math.sign(rz) * hd - rz;
+    }
+  }
+  const err = wrapAngle(yawFromDir(dx, dz) - kart.yaw);
+  input.steer = clamp(-err * 3.2, -1, 1);
+  // Partial throttle still accelerates. Brake into tight turns so the
+  // turning circle fits inside the remaining distance to a box or rival.
+  const turnSpeed = Math.max(9, Math.hypot(dx, dz) * 1.25);
+  if (Math.abs(err) > 0.6 && kart.forwardSpeed > (Math.abs(err) > 1.3 ? 10 : turnSpeed)) {
+    input.brake = 1;
+  } else {
+    input.throttle = 1;
+  }
+}
+
 function computeArenaAiInput(
   state: SimState,
   kart: KartState,
@@ -519,22 +604,32 @@ function computeArenaAiInput(
   let targetX = 0;
   let targetZ = 0;
   let hasTarget = false;
+  const battle = state.mode === 'battle';
+  const armed = battle && (kart.orbitMelons > 0 || kart.tomatoAmmoTimer > 0 || kart.goldenTimer > 0);
+  const needsBox = !armed && kart.heldItem === null && kart.rouletteTimer <= 0;
 
   // 1. Relic mode priorities
-  if (state.battleMode === 'relic') {
+  if (battle && state.battleMode === 'relic') {
     if (kart.hasRelic) {
-      // Evade nearest pursuer around mid-ring
-      mem.roamAngle += 0.9 * (1 / 60);
-      const orbitR = arena.halfSize * 0.62;
-      targetX = Math.cos(mem.roamAngle) * orbitR;
-      targetZ = Math.sin(mem.roamAngle) * orbitR;
+      // Look ahead along the outer ring at the holder's actual pace.
+      const angle = Math.atan2(kart.z, kart.x) + 0.5;
+      const orbitR = arena.halfSize * 0.86;
+      targetX = Math.cos(angle) * orbitR;
+      targetZ = Math.sin(angle) * orbitR;
       hasTarget = true;
     } else {
       // Check if someone holds relic
       const holder = state.karts.find((k) => k.alive && !k.battleEliminated && k.hasRelic);
       if (holder) {
-        targetX = holder.x;
-        targetZ = holder.z;
+        // Closest rival tackles. Others cover passing lanes to either side
+        // and intercept the carrier if they break away.
+        const distance = Math.hypot(holder.x - kart.x, holder.z - kart.z);
+        const closest = !state.karts.some(k => k !== holder && k !== kart && k.alive &&
+          Math.hypot(holder.x - k.x, holder.z - k.z) < distance);
+        const lead = battleLeadTime(distance);
+        const flank = closest ? 0 : (kart.slot % 2 ? 1 : -1) * (10 + kart.aiSkillTier * 2);
+        targetX = holder.x + holder.vx * lead + Math.cos(holder.yaw) * flank;
+        targetZ = holder.z + holder.vz * lead - Math.sin(holder.yaw) * flank;
         hasTarget = true;
       } else {
         // Go grab relic pickup on arena floor
@@ -549,7 +644,7 @@ function computeArenaAiInput(
   }
 
   // 2. If unarmed (and not gloveKO), hunt nearest active item box
-  if (!hasTarget && kart.heldItem === null && kart.rouletteTimer <= 0 && state.battleMode !== 'gloveKO') {
+  if (!hasTarget && needsBox && state.battleMode !== 'gloveKO') {
     let bestD = Infinity;
     for (let i = 0; i < state.pickups.length; i++) {
       const pk = state.pickups[i];
@@ -575,6 +670,11 @@ function computeArenaAiInput(
         bestD = d;
         targetX = other.x;
         targetZ = other.z;
+        if (battle) {
+          const lead = battleLeadTime(d, kart.heldItem === 'pineapple');
+          targetX += other.vx * lead;
+          targetZ += other.vz * lead;
+        }
         hasTarget = true;
       }
     }
@@ -584,6 +684,12 @@ function computeArenaAiInput(
     mem.roamAngle += 0.02;
     targetX = Math.cos(mem.roamAngle) * arena.halfSize * 0.5;
     targetZ = Math.sin(mem.roamAngle) * arena.halfSize * 0.5;
+  }
+
+  if (battle) {
+    steerBattleKart(kart, arena, targetX, targetZ, input);
+    decideAiItemUse(state, kart, mem, null, input);
+    return input;
   }
 
   // Add wall & solid obstacle repulsion vector so arena AI navigates smoothly

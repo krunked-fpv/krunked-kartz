@@ -185,7 +185,8 @@ describe('Core Kart Physics & Kinematics', () => {
         expect(seenGears.has(g)).toBe(true);
       }
       expect(k.speedToMove).toBeCloseTo(expectedSpeedToMove, 1);
-      expect(k.forwardSpeed).toBeCloseTo(expectedSpeedToMove * spec.speedMultiplier, 0);
+      const battleScale = spec.id === 0 ? 0.70 : 0.65;
+      expect(k.forwardSpeed).toBeCloseTo(expectedSpeedToMove * spec.speedMultiplier * battleScale, 0);
       terminalSpeeds.push(k.forwardSpeed);
     }
 

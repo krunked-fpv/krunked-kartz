@@ -15,7 +15,8 @@ function makeSymmetricalSpawns(radius: number): Array<{ x: number; y: number; z:
   return spawns;
 }
 
-export const ARENAS: readonly ArenaDef[] = [
+// Missions use the original coordinates, including scripted boss and pickup paths.
+const layouts: readonly ArenaDef[] = [
   // ==========================================================================
   // ULTRA 3D ARENAS (3) — Grounded 3D forts, multi-ramp plazas & speed stars
   // ==========================================================================
@@ -1759,10 +1760,40 @@ export const ARENAS: readonly ArenaDef[] = [
   },
 ] as const;
 
+// Expand the footprint only. Keep jump heights, ground offsets and headings intact.
+const scale = 1.75;
+function expandPoint<T extends { x: number; z: number }>(p: T): T {
+  return { ...p, x: p.x * scale, z: p.z * scale };
+}
+
+export const ARENAS: readonly ArenaDef[] = layouts.map(layout => ({
+  ...layout,
+  halfSize: layout.halfSize * scale,
+  spawnPoints: layout.spawnPoints.map(expandPoint),
+  itemPadCoords: layout.itemPadCoords.map(expandPoint),
+  obstacles: layout.obstacles.map(obs => ({
+    ...expandPoint(obs), hw: obs.hw * scale, hd: obs.hd * scale,
+  })),
+}));
+
 export const ARENA_BY_ID: Record<string, ArenaDef> = Object.fromEntries(
   ARENAS.map((arena) => [arena.id, arena])
 );
 
+// The game passes the same launch object to the world, renderer and minimap.
+// Only launch copies may be resized. Never mutate the catalog or custom arenas.
+const launchCopies = new WeakSet<ArenaDef>();
+
 export function getArenaDef(id: string): ArenaDef {
-  return ARENA_BY_ID[id] ?? ARENAS[0];
+  const arena = { ...(ARENA_BY_ID[id] ?? ARENAS[0]) };
+  launchCopies.add(arena);
+  return arena;
+}
+
+export function resolveArenaLayout(arena: ArenaDef, mission: boolean): ArenaDef {
+  const battle = ARENA_BY_ID[arena.id];
+  if (!battle || (arena !== battle && !launchCopies.has(arena))) return arena;
+  const layout = mission ? layouts.find(a => a.id === arena.id)! : battle;
+  if (launchCopies.has(arena)) Object.assign(arena, layout);
+  return layout;
 }

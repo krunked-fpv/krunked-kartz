@@ -536,7 +536,16 @@ export function stepKartPhysics(
     state.speedClass,
     state.events
   );
-  kart.yaw = wrapAngle(kart.yaw + driftRes.yawDelta);
+  const battle = state.mode === 'battle';
+  let yawDelta = driftRes.yawDelta;
+  if (battle) {
+    // Preserve steering direction (including reverse) and character handling.
+    // Tighten drift arcs separately, since drift already scales with speed.
+    const speed = Math.abs(kart.forwardSpeed);
+    const lowSpeed = clamp(1 - speed / 36, 0, 1);
+    yawDelta *= kart.driftState !== 'none' ? 2.7 : 1.45 + 0.55 * lowSpeed;
+  }
+  kart.yaw = wrapAngle(kart.yaw + yawDelta);
 
   // 4. Current surface lookup BEFORE acceleration
   let proj: SplineProjection | null = compiledTrack
@@ -703,7 +712,9 @@ export function stepKartPhysics(
   const canDrive = kart.spinoutTimer <= 0 && kart.startRevStallTicks <= 0;
   // Clear 5-star acceleration spread (1★ = 0.78x .. 5★ = 1.30x)
   const accelStarMult = 0.78 + (character.stats.accel - 1) * 0.13;
-  const baseInc = era === 'ultra64' ? gearSpec.ultraSpeedIncBy : gearSpec.speedIncBy;
+  let baseInc = era === 'ultra64' ? gearSpec.ultraSpeedIncBy : gearSpec.speedIncBy;
+  // Recover quickly after a dogfight turn, even in the long upper gears.
+  if (battle) baseInc = Math.max(135, baseInc * 1.65);
   const boostAccelMult =
     kart.boostTimer > 0 || kart.goldenTimer > 0
       ? HANDLING_CONFIG.boostAccelMultiplier
@@ -712,8 +723,14 @@ export function stepKartPhysics(
   const throttle = clamp(input.throttle, 0, 1);
   const brake = clamp(input.brake, 0, 1);
 
+  const battleBrake = battle && brake > 0.05;
   if (canDrive) {
-    if (throttle > 0.05 || kart.boostTimer > 0 || kart.goldenTimer > 0) {
+    if (battleBrake) {
+      // Brake wins over gas and pad auto-throttle. Hold through zero to reverse.
+      kart.speedToMove = kart.speedToMove > 0
+        ? Math.max(0, kart.speedToMove - 760 * brake * SIM_DT)
+        : Math.max(-120, kart.speedToMove - 320 * brake * SIM_DT);
+    } else if (throttle > 0.05 || kart.boostTimer > 0 || kart.goldenTimer > 0) {
       const effectiveThrottle = kart.boostTimer > 0 || kart.goldenTimer > 0 ? Math.max(throttle, 0.85) : throttle;
       if (kart.speedToMove < effectiveMaxSpeedToMove) {
         kart.speedToMove = Math.min(
@@ -771,7 +788,15 @@ export function stepKartPhysics(
     boostSpeedBonus = Math.max(boostSpeedBonus, spec.boostForce[2] * 0.85);
   }
 
-  const targetForwardSpeed = kart.speedToMove * spec.speedMultiplier + boostSpeedBonus;
+  let targetForwardSpeed = kart.speedToMove * spec.speedMultiplier + (battleBrake ? 0 : boostSpeedBonus);
+  if (battle) {
+    // Keep all eight gears. Limit the final drive to 65–70% of race pace, with
+    // a tighter ceiling on short courts so fast karts still have room to react.
+    const raceSpeed = baseMaxSpeedToMove * spec.speedMultiplier;
+    const pace = 1 + (state.speedClass - 2) * 0.04 + (character.stats.topSpeed - 3) * 0.012;
+    const courtSpeed = arena ? (2 * arena.halfSize / 6.5) * pace : Infinity;
+    targetForwardSpeed *= Math.min(state.speedClass === 0 ? 0.70 : 0.65, courtSpeed / raceSpeed);
+  }
 
   // 6. Horizontal Velocity Integration (with surface grip, Ice slip & powerslide)
   const fwd = forwardFromYaw(kart.yaw);
@@ -788,7 +813,8 @@ export function stepKartPhysics(
   const baseAlignRate = kart.grounded ? 11.5 * gripFactor * (1 - slipDrag * 0.45) : 1.6;
   // A drift hop keeps traction. Ordinary jumps and ramp tricks retain air control.
   const carving = kart.driftState !== 'none' && (kart.grounded || kart.hopActive);
-  const alignRate = carving ? 22 * (kart.hopActive ? 1 : gripFactor) : baseAlignRate;
+  const alignRate = carving ? 22 * (kart.hopActive ? 1 : gripFactor)
+    : battle && kart.grounded ? 18 : baseAlignRate;
   const alignAlpha = clamp(alignRate * SIM_DT, 0.03, 0.92);
 
   if (kart.spinoutTimer > 0) {

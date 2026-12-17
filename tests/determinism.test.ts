@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { InputFrame } from '../src/contracts/index.js';
+import { START_REV_CONFIG, type InputFrame } from '../src/contracts/index.js';
 import { ARENAS, ARENA_BY_ID, CHARACTERS, MISSIONS, TRACKS } from '../src/data/index.js';
 import {
   createSimWorld,
@@ -44,6 +44,30 @@ function runReplayDigest(
 
 describe('Bit-for-Bit FNV-1a Replay Determinism', () => {
   const tape = makeDeterministicInputTape(600);
+
+  it('preserves the pre-expansion 900-tick verify:sim digests from 8049428', () => {
+    const frames = Array.from({ length: 900 }, (_, t) => {
+      const racing = t >= START_REV_CONFIG.countdownTotalTicks;
+      return {
+        throttle: t >= 85 ? 1 : 0,
+        steer: racing ? Math.sin(t * 0.04) * 0.6 : 0,
+        hopDrift: racing && t % 150 >= 30 && t % 150 <= 95,
+        useItem: racing && t % 75 === 10,
+      };
+    });
+    const race = { characters: CHARACTERS, humanCount: 1, totalKarts: 8, track: TRACKS[0] };
+    const mission = MISSIONS.find(m => m.missionType === 'bossFight')!;
+    expect(runReplayDigest({
+      ...race, mode: 'grandPrix', seed: 91001, speedClass: 3,
+    }, frames).finalHash).toBe('3a3b085d7424340d');
+    expect(runReplayDigest({
+      ...race, mode: 'quickRace', seed: 91002, speedClass: 2, mirror: true,
+    }, frames).finalHash).toBe('85350fc1d49da121');
+    expect(runReplayDigest({
+      mode: 'mission', seed: 91004, mission, arena: ARENA_BY_ID[mission.arenaId!],
+      humanCount: 1, characters: CHARACTERS, selectedCharacterIds: [mission.characterId],
+    }, frames).finalHash).toBe('1e098d35b1f19481');
+  });
 
   it('produces identical FNV-1a hashes across repeated Normal Race runs', () => {
     const cfg: SimInitConfig = {

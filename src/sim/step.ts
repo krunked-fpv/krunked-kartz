@@ -32,6 +32,7 @@ import {
   splinePointWorldPos,
   type CompiledTrack,
 } from '../contracts/splineMath.js';
+import { resolveArenaLayout } from '../data/arenas.js';
 import {
   computeAiInput,
   computeAiSpeedFactor,
@@ -331,7 +332,7 @@ export function createSimWorld(config: SimInitConfig): SimWorld {
   const track = config.track ?? null;
   const compiledTrack =
     config.compiledTrack ?? (track ? compileTrackSpline(track, mirror) : null);
-  const arena = config.arena ?? null;
+  const arena = config.arena ? resolveArenaLayout(config.arena, mode === 'mission') : null;
   const mission = config.mission ?? null;
   const battleMode: BattleModeType | null =
     mode === 'battle' ? (config.battleMode ?? 'elimination') : null;
