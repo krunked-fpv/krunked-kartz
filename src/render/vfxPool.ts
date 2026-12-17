@@ -15,7 +15,7 @@
 //    charge stars, ember streaks and banded glow discs. Billboarding happens in
 //    the vertex shader, so every split-screen viewport & the rear mirror get
 //    correctly camera-facing sprites with zero per-viewport CPU work.
-//  - Chunky voxel dust/debris pool (384 instances): landing puffs, off-road
+//  - Round cel dust/debris puff pool (384 instances): landing puffs, off-road
 //    grass/sand/snow kick-up, explosion debris & smoke.
 // All pools are struct-of-arrays Float32Arrays allocated once in the constructor.
 // ============================================================================
@@ -29,7 +29,6 @@ import {
   type PowerupEntity,
   type SimState,
 } from '../contracts/index.js';
-import { createItemBoxTexture } from '../assets/proceduralArt.js';
 import { SkidMarkPool } from './skidMarks.js';
 import { CEL_INK_HEX } from './kartGlbLoader.js';
 import {
@@ -59,6 +58,7 @@ const HOT_FLAME = 2;
 const HOT_FLASH = 3;
 const HOT_DRIFT = 4;
 const HOT_BURST = 5; // inked comic impact starburst (hollows into a spiky ring as it cools)
+const HOT_SMOKE = 6; // wispy soft-edged tyre smoke puff (the only translucent, non-glowing shape)
 // Struct-of-arrays layout (one Float32Array, fixed stride)
 const H_X = 0;
 const H_Y = 1;
@@ -86,7 +86,7 @@ const H_RVX = 20;
 const H_RVZ = 21;
 const H_STRIDE = 22;
 
-// --- Chunky voxel dust / debris pool ---
+// --- Round cel dust / debris puff pool ---
 const MAX_DUST = 384;
 const D_X = 0;
 const D_Y = 1;
@@ -113,22 +113,31 @@ const MAX_FX_KARTS = 16;
 // Kart-local emitter anchors (x = right, y = up, z = forward) live in kartFxAnchors.ts:
 // legacy 2D billboard values, or real per-chassis pipe tips / rear tyres for 3D rigs.
 
-// Drift spark tier palettes (display-space RGB): the same cyan -> green -> orange ladder
-// as the kart aura rim and the skid plasma ribbons, so a tier reads identically everywhere.
-const TIER_SPARK_RGB: readonly (readonly [number, number, number])[] = [
-  [1.0, 0.78, 0.36], // T0 warm charge specks
-  [0.04, 0.9, 1.0], // T1 electric cyan
-  [0.2, 1.0, 0.3], // T2 arcade green
-  [1.0, 0.44, 0.05], // T3 blazing orange (alternates with gold below)
+/**
+ * Drift spark ladder (display-space RGB), index = drift tier. Stage 0 is the instant tyre
+ * bite the moment a drift starts; the kart aura rim (kartModels) and the skid plasma ribbons
+ * (remapped in CEL_SKID_VERT) follow the same ladder, so a tier reads identically everywhere.
+ */
+export const DRIFT_SPARK_RGB: readonly (readonly [number, number, number])[] = [
+  [1.0, 0.96, 0.86], // T0 warm white: tyres bite
+  [0.08, 0.72, 1.0], // T1 electric cyan-blue
+  [1.0, 0.54, 0.06], // T2 blazing orange-gold
+  [1.0, 0.16, 0.9], // T3 neon magenta-purple
 ];
-const TIER3_GOLD_RGB: readonly [number, number, number] = [1.0, 0.86, 0.24];
+/** Second paint of each stage (every other spark): light blue, bright cyan, gold, purple. */
+export const DRIFT_SPARK_ALT_RGB: readonly (readonly [number, number, number])[] = [
+  [0.66, 0.88, 1.0],
+  [0.4, 0.96, 1.0],
+  [1.0, 0.84, 0.22],
+  [0.66, 0.3, 1.0],
+];
 
 // Cel flame palettes, 3 hard-stepped paint layers each: jacket rgb, mid rgb, core rgb.
-// Boost tier 1 cyan / tier 2 orange / tier 3 hot pink, plus Golden Invincibility gold.
+// Boost tier 1 cyan / tier 2 orange / tier 3 magenta-purple, plus Golden Invincibility gold.
 const FLAME_RGB: readonly (readonly number[])[] = [
   [0.05, 0.55, 1.0, 0.25, 0.92, 1.0, 0.9, 1.0, 1.0],
   [1.0, 0.34, 0.04, 1.0, 0.74, 0.12, 1.0, 0.98, 0.74],
-  [1.0, 0.14, 0.58, 1.0, 0.55, 0.85, 1.0, 0.93, 0.98],
+  [0.92, 0.12, 0.9, 0.9, 0.5, 1.0, 1.0, 0.93, 1.0],
   [1.0, 0.58, 0.04, 1.0, 0.86, 0.22, 1.0, 1.0, 0.82],
 ];
 const FLAME_GOLDEN = 3;
@@ -188,7 +197,9 @@ void main() {
     vec3 tangent = d - dot(d, eye) * eye;
     float span = length(tangent);
     vec3 axis = span > .0001 ? tangent / span : vec3(0., 1., 0.);
-    float reach = max(span, w * 3.6);
+    // Never thinner than ~1.3 px (fov 48 at 720p), so distant needles do not shimmer
+    w = max(w, -c.z * 0.0016);
+    float reach = max(span, w * 5.);
     p = c.xyz + d + axis * ((position.x - 1.) * reach) + cross(axis, eye) * position.y * w;
     vParams.y *= smoothstep(.45, 2.6, -c.z);
   } else if (shape < 0.5 || (shape > 1.5 && shape < 2.5)) {
@@ -241,7 +252,16 @@ void main() {
   // Sprites pop out instead of soft-fading; only the far / near clamps ease the coverage
   float cover = smoothstep(0.0, 0.5, inten);
   vec3 col;
-  if (shape > 4.5) {
+  if (shape > 5.5) {
+    // Wispy tyre smoke: a pale two-tone puff with a soft edge. Mostly transparent, never
+    // glowing, so it reads as smoke curling off the rubber and never hides the kart.
+    float r = length(vUv);
+    if (r > 1.0) discard;
+    float a = (1.0 - smoothstep(0.35, 1.0, r)) * inten * 0.3;
+    float lobe = step(0.0, vUv.y + 0.22 * sin(vUv.x * 4.0 + vParams.w));
+    col = vTint * mix(0.8, 1.0, lobe);
+    gl_FragColor = vec4(col * a, a);
+  } else if (shape > 4.5) {
     // Comic impact starburst: 8 alternating long / short spikes. It is born solid
     // (white core, tint jacket, ink keyline) and hollows into a spiky ring as it cools.
     float r = length(vUv);
@@ -258,18 +278,18 @@ void main() {
     col = mix(col, INK, ink);
     gl_FragColor = vec4(col * cover, cover);
   } else if (shape > 3.5) {
-    // A pointed lightning shard: stepped kink, ink keyline, saturated
-    // jacket and white filament. Hard coverage keeps the tip off the road.
+    // Razor spark needle, tail (0) -> head (1): a long taper out of a pin-thin tail into a
+    // short pointed head. White-hot filament inside a saturated jacket with a thin additive
+    // fringe; no keyline and no kink, so a stream of them reads as a directional spark
+    // cone off the tyre instead of confetti.
     float t = vUv.x * .5 + .5;
-    float kink = (.18 * step(.32, t) - .32 * step(.53, t) + .14 * step(.7, t));
-    float edge = min(.07 + 1.14 * t, (1. - t) * 3.1);
-    float y = abs(vUv.y - kink);
+    float y = abs(vUv.y);
+    float edge = clamp(min(t * 1.2, (1. - t) * 8.), 0., 1.);
     if (y > edge) discard;
-    float jacket = step(y, edge * .78);
-    float core = step(y, edge * .34) * step(.22, t);
-    vec3 fire = mix(vTint, vec3(1.), core * (.64 + .36 * heat));
-    float coverage = smoothstep(.0, .62, inten);
-    gl_FragColor = vec4(mix(INK, fire, jacket) * coverage, coverage);
+    float core = step(y, edge * .44) * step(.28, t);
+    vec3 fire = mix(vTint, vec3(1.), core * (.6 + .4 * heat));
+    float coverage = smoothstep(.0, .5, inten) * smoothstep(.0, .22, t);
+    gl_FragColor = vec4(fire * coverage, step(y, edge * .8) * coverage * .85);
   } else if (shape < 0.5) {
     // Ember streak: tapered tail (0) -> blunt head (1), white-hot head core. Mostly
     // paint, a little glow, no keyline (too thin to carry one).
@@ -333,6 +353,15 @@ varying float vViewZ;
 void main() {
   vUv = uv;
   vColorAlpha = aColorAlpha;
+  // Drift tier ladder: SkidMarkPool still emits its legacy cyan / emerald / orange drift
+  // ribbons; repaint exactly those three to cyan-blue / orange-gold / magenta-purple so the
+  // ribbons match the spark cones and the kart aura.
+  if (aStyle > 0.5 && aStyle < 1.5) {
+    vec3 tint = aColorAlpha.rgb;
+    if (abs(tint.r - 0.18) < 0.02 && abs(tint.b - 0.42) < 0.02) vColorAlpha.rgb = vec3(1.0, 0.58, 0.08);
+    else if (abs(tint.g - 0.46) < 0.02 && abs(tint.b - 0.08) < 0.02) vColorAlpha.rgb = vec3(1.0, 0.18, 0.9);
+    else if (abs(tint.r - 0.08) < 0.015 && abs(tint.g - 0.95) < 0.015) vColorAlpha.rgb = vec3(0.1, 0.74, 1.0);
+  }
   vStyle = aStyle;
   // Room for the keyline: plasma ribbons widen 45 %, the rest 20 % (painted core width kept)
   vec3 p = position;
@@ -436,6 +465,927 @@ interface ShockwaveSlot {
   b: number;
 }
 
+// ============================================================================
+// STYLIZED PROP KIT — cel-shaded, ink-outlined pickups, fruit and balloons.
+// Every prop is ONE merged, vertex-painted geometry that already contains its
+// own inverted ink hull, so an InstancedMesh draws paint + outline in a single
+// call. Geometry is built once in the constructor; frames only write matrices.
+// Paint triples are display-space sRGB (the shader writes them out unconverted).
+// ============================================================================
+
+type Rgb = readonly [number, number, number];
+type PropPaint = Rgb | ((cx: number, cy: number, cz: number, face: number) => Rgb);
+
+interface PropPart {
+  geo: THREE.BufferGeometry;
+  paint: PropPaint;
+  /** 0..1 size + strength of the hard white highlight patch */
+  gloss?: number;
+  /** Unlit paint (glowing emblems, jack-o'-lantern faces, eyes) */
+  glow?: boolean;
+  /** Faceted: per-face normals */
+  flat?: boolean;
+  /** Contributes to the inverted ink hull (default true) */
+  ink?: boolean;
+  /** Open sheets (cut faces): emit both windings */
+  twoSided?: boolean;
+}
+
+const PROP_INK: Rgb = [
+  ((CEL_INK_HEX >> 16) & 255) / 255,
+  ((CEL_INK_HEX >> 8) & 255) / 255,
+  (CEL_INK_HEX & 255) / 255,
+];
+const PROP_FX_INK = 1;
+const PROP_FX_GLOW = 2;
+
+/** Merges painted parts (+ a position-welded inverted ink hull) into one non-indexed geometry. */
+function buildPropGeometry(parts: readonly PropPart[], inkWidth: number): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const col: number[] = [];
+  const fx: number[] = [];
+  for (const part of parts) {
+    const src = part.geo.index ? part.geo.toNonIndexed() : part.geo;
+    if (part.flat || !src.attributes.normal) src.computeVertexNormals();
+    const p = src.attributes.position;
+    const n = src.attributes.normal;
+    const gloss = part.gloss ?? 0.5;
+    const mode = part.glow ? PROP_FX_GLOW : 0;
+    const tris = Math.floor(p.count / 3);
+    for (let t = 0; t < tris; t++) {
+      const a = t * 3;
+      const cx = (p.getX(a) + p.getX(a + 1) + p.getX(a + 2)) / 3;
+      const cy = (p.getY(a) + p.getY(a + 1) + p.getY(a + 2)) / 3;
+      const cz = (p.getZ(a) + p.getZ(a + 1) + p.getZ(a + 2)) / 3;
+      const c = typeof part.paint === 'function' ? part.paint(cx, cy, cz, t) : part.paint;
+      for (let v = 0; v < 3; v++) {
+        const i = a + v;
+        pos.push(p.getX(i), p.getY(i), p.getZ(i));
+        nrm.push(n.getX(i), n.getY(i), n.getZ(i));
+        col.push(c[0], c[1], c[2]);
+        fx.push(gloss, mode);
+      }
+      if (part.twoSided) {
+        for (let v = 0; v < 3; v++) {
+          const i = a + (v === 0 ? 0 : 3 - v);
+          pos.push(p.getX(i), p.getY(i), p.getZ(i));
+          nrm.push(-n.getX(i), -n.getY(i), -n.getZ(i));
+          col.push(c[0], c[1], c[2]);
+          fx.push(gloss, mode);
+        }
+      }
+    }
+    if (part.ink !== false && inkWidth > 0) {
+      // Smooth hull normals welded by position, so faceted parts never crack open
+      const weld = new Map<string, number[]>();
+      const key = (i: number): string =>
+        `${Math.round(p.getX(i) * 2000)}|${Math.round(p.getY(i) * 2000)}|${Math.round(p.getZ(i) * 2000)}`;
+      for (let t = 0; t < tris; t++) {
+        const a = t * 3;
+        const ux = p.getX(a + 1) - p.getX(a);
+        const uy = p.getY(a + 1) - p.getY(a);
+        const uz = p.getZ(a + 1) - p.getZ(a);
+        const vx = p.getX(a + 2) - p.getX(a);
+        const vy = p.getY(a + 2) - p.getY(a);
+        const vz = p.getZ(a + 2) - p.getZ(a);
+        const fnx = uy * vz - uz * vy;
+        const fny = uz * vx - ux * vz;
+        const fnz = ux * vy - uy * vx;
+        for (let v = 0; v < 3; v++) {
+          const k = key(a + v);
+          let acc = weld.get(k);
+          if (!acc) {
+            acc = [0, 0, 0];
+            weld.set(k, acc);
+          }
+          acc[0] += fnx;
+          acc[1] += fny;
+          acc[2] += fnz;
+        }
+      }
+      for (let t = 0; t < tris; t++) {
+        const a = t * 3;
+        for (let v = 0; v < 3; v++) {
+          const i = a + (v === 0 ? 0 : 3 - v);
+          const acc = weld.get(key(i)) ?? [0, 1, 0];
+          const len = Math.hypot(acc[0], acc[1], acc[2]) || 1;
+          const nx = acc[0] / len;
+          const ny = acc[1] / len;
+          const nz = acc[2] / len;
+          pos.push(p.getX(i) + nx * inkWidth, p.getY(i) + ny * inkWidth, p.getZ(i) + nz * inkWidth);
+          nrm.push(-nx, -ny, -nz);
+          col.push(PROP_INK[0], PROP_INK[1], PROP_INK[2]);
+          fx.push(0, PROP_FX_INK);
+        }
+      }
+    }
+    if (src !== part.geo) src.dispose();
+    part.geo.dispose();
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute('aFx', new THREE.Float32BufferAttribute(fx, 2));
+  g.computeBoundingSphere();
+  return g;
+}
+
+/** Flips the winding (and normals) of a geometry whose faces point inward. Returns it. */
+function faceOutward(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  if (g !== geo) geo.dispose();
+  const p = g.attributes.position;
+  let mx = 0;
+  let my = 0;
+  let mz = 0;
+  for (let i = 0; i < p.count; i++) {
+    mx += p.getX(i);
+    my += p.getY(i);
+    mz += p.getZ(i);
+  }
+  mx /= p.count || 1;
+  my /= p.count || 1;
+  mz /= p.count || 1;
+  let vol = 0;
+  for (let i = 0; i + 2 < p.count; i += 3) {
+    const ax = p.getX(i) - mx;
+    const ay = p.getY(i) - my;
+    const az = p.getZ(i) - mz;
+    const bx = p.getX(i + 1) - mx;
+    const by = p.getY(i + 1) - my;
+    const bz = p.getZ(i + 1) - mz;
+    const cx = p.getX(i + 2) - mx;
+    const cy = p.getY(i + 2) - my;
+    const cz = p.getZ(i + 2) - mz;
+    vol += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+  }
+  const n = g.attributes.normal;
+  if (vol < 0) {
+    const uv = g.attributes.uv;
+    for (let i = 0; i + 2 < p.count; i += 3) {
+      for (const attr of [p, n, uv]) {
+        if (!attr) continue;
+        for (let c = 0; c < attr.itemSize; c++) {
+          const tmp = attr.getComponent(i + 1, c);
+          attr.setComponent(i + 1, c, attr.getComponent(i + 2, c));
+          attr.setComponent(i + 2, c, tmp);
+        }
+      }
+    }
+  }
+  // Shading normals must agree with the (possibly flipped) winding
+  if (n) {
+    for (let i = 0; i + 2 < p.count; i += 3) {
+      const ux = p.getX(i + 1) - p.getX(i);
+      const uy = p.getY(i + 1) - p.getY(i);
+      const uz = p.getZ(i + 1) - p.getZ(i);
+      const vx = p.getX(i + 2) - p.getX(i);
+      const vy = p.getY(i + 2) - p.getY(i);
+      const vz = p.getZ(i + 2) - p.getZ(i);
+      const fx = uy * vz - uz * vy;
+      const fy = uz * vx - ux * vz;
+      const fz = ux * vy - uy * vx;
+      for (let v = i; v < i + 3; v++) {
+        if (n.getX(v) * fx + n.getY(v) * fy + n.getZ(v) * fz < 0) n.setXYZ(v, -n.getX(v), -n.getY(v), -n.getZ(v));
+      }
+    }
+  }
+  return g;
+}
+
+function propLathe(profile: readonly (readonly [number, number])[], segments: number): THREE.BufferGeometry {
+  return faceOutward(
+    new THREE.LatheGeometry(
+      profile.map(([r, y]) => new THREE.Vector2(Math.max(0.0001, r), y)),
+      segments
+    )
+  );
+}
+
+/** Scale -> rotate (XYZ euler) -> translate a part in place. Returns it. */
+function propXf(
+  geo: THREE.BufferGeometry,
+  t: Rgb = [0, 0, 0],
+  r: Rgb = [0, 0, 0],
+  s: Rgb = [1, 1, 1]
+): THREE.BufferGeometry {
+  const m = new THREE.Matrix4().compose(
+    new THREE.Vector3(t[0], t[1], t[2]),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(r[0], r[1], r[2])),
+    new THREE.Vector3(s[0], s[1], s[2])
+  );
+  geo.applyMatrix4(m);
+  return geo;
+}
+
+/** Round paint spot hugging an ellipsoid dome (centre 0,y0,0; radii R,H,R) around direction (theta, elev). */
+function propDomeSpot(y0: number, R: number, H: number, theta: number, elev: number, radius: number): THREE.BufferGeometry {
+  const lift = 1.022;
+  const onDome = (x: number, y: number, z: number, out: number[]): void => {
+    const dy = y - y0;
+    const s = lift / Math.sqrt((x * x + z * z) / (R * R) + (dy * dy) / (H * H));
+    const px = x * s;
+    const py = dy * s;
+    const pz = z * s;
+    const nx = px / (R * R);
+    const ny = py / (H * H);
+    const nz = pz / (R * R);
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    out.push(px, y0 + py, pz, nx / nl, ny / nl, nz / nl);
+  };
+  const cx = R * Math.cos(elev) * Math.cos(theta);
+  const cy = y0 + H * Math.sin(elev);
+  const cz = R * Math.cos(elev) * Math.sin(theta);
+  const n = new THREE.Vector3(cx / (R * R), (cy - y0) / (H * H), cz / (R * R)).normalize();
+  const t1 = new THREE.Vector3(0, 1, 0).cross(n);
+  if (t1.lengthSq() < 1e-4) t1.set(1, 0, 0);
+  t1.normalize();
+  const t2 = new THREE.Vector3().crossVectors(n, t1);
+  const SEG = 14;
+  const rings: number[][] = [[], [], []];
+  onDome(cx, cy, cz, rings[0]);
+  for (let ring = 1; ring <= 2; ring++) {
+    const rr = radius * (ring === 1 ? 0.55 : 1);
+    for (let i = 0; i < SEG; i++) {
+      const a = (i / SEG) * Math.PI * 2;
+      // Slightly lumpy rim so the spots read hand-painted, not stamped
+      const wob = ring === 2 ? 1 + 0.07 * Math.sin(a * 3 + theta * 5) : 1;
+      onDome(
+        cx + (t1.x * Math.cos(a) + t2.x * Math.sin(a)) * rr * wob,
+        cy + (t1.y * Math.cos(a) + t2.y * Math.sin(a)) * rr * wob,
+        cz + (t1.z * Math.cos(a) + t2.z * Math.sin(a)) * rr * wob,
+        rings[ring]
+      );
+    }
+  }
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const put = (arr: number[], i: number): void => {
+    pos.push(arr[i * 6], arr[i * 6 + 1], arr[i * 6 + 2]);
+    nrm.push(arr[i * 6 + 3], arr[i * 6 + 4], arr[i * 6 + 5]);
+  };
+  for (let i = 0; i < SEG; i++) {
+    const j = (i + 1) % SEG;
+    put(rings[0], 0);
+    put(rings[1], i);
+    put(rings[1], j);
+    put(rings[1], i);
+    put(rings[2], i);
+    put(rings[2], j);
+    put(rings[1], i);
+    put(rings[2], j);
+    put(rings[1], j);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  // Wind every triangle to face along the dome normal
+  const p = g.attributes.position;
+  for (let i = 0; i + 2 < p.count; i += 3) {
+    const ux = p.getX(i + 1) - p.getX(i);
+    const uy = p.getY(i + 1) - p.getY(i);
+    const uz = p.getZ(i + 1) - p.getZ(i);
+    const vx = p.getX(i + 2) - p.getX(i);
+    const vy = p.getY(i + 2) - p.getY(i);
+    const vz = p.getZ(i + 2) - p.getZ(i);
+    const d = (uy * vz - uz * vy) * n.x + (uz * vx - ux * vz) * n.y + (ux * vy - uy * vx) * n.z;
+    if (d < 0) {
+      for (const attr of [p, g.attributes.normal]) {
+        for (let c = 0; c < 3; c++) {
+          const tmp = attr.getComponent(i + 1, c);
+          attr.setComponent(i + 1, c, attr.getComponent(i + 2, c));
+          attr.setComponent(i + 2, c, tmp);
+        }
+      }
+    }
+  }
+  return g;
+}
+
+/** Half-annulus sheet in the plane spanned by +Y and the horizontal direction (dx, dz). */
+function propHalfDisc(dx: number, dz: number, r0: number, r1: number): THREE.BufferGeometry {
+  const SEG = 14;
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const at = (rho: number, i: number): void => {
+    const th = (i / SEG) * Math.PI;
+    pos.push(dx * rho * Math.sin(th), rho * Math.cos(th), dz * rho * Math.sin(th));
+    nrm.push(-dz, 0, dx);
+  };
+  for (let i = 0; i < SEG; i++) {
+    at(r0, i);
+    at(r1, i);
+    at(r1, i + 1);
+    at(r0, i);
+    at(r1, i + 1);
+    at(r0, i + 1);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  return g;
+}
+
+/** Longitude 0..2PI of a point in THREE.SphereGeometry's phi convention. */
+function spherePhi(x: number, z: number): number {
+  const phi = Math.atan2(z, -x);
+  return phi < 0 ? phi + Math.PI * 2 : phi;
+}
+
+const PROP_VERT = /* glsl */ `
+attribute vec3 aColor;
+attribute vec2 aFx;
+varying vec3 vColor;
+varying vec3 vNormalW;
+varying vec3 vViewDir;
+varying vec2 vFx;
+#include <common>
+#include <fog_pars_vertex>
+void main() {
+  mat4 m = modelMatrix;
+  #ifdef USE_INSTANCING
+    m = modelMatrix * instanceMatrix;
+  #endif
+  vec4 wp = m * vec4(position, 1.0);
+  vNormalW = mat3(m) * normal;
+  vec3 tint = vec3(1.0);
+  #ifdef USE_INSTANCING_COLOR
+    tint = pow(max(instanceColor, vec3(0.0)), vec3(1.0 / 2.2));
+  #endif
+  // Ink keeps its own colour; paint and glow take the per-instance tint
+  float isInk = step(0.5, aFx.y) * step(aFx.y, 1.5);
+  vColor = aColor * mix(tint, vec3(1.0), isInk);
+  vFx = aFx;
+  vViewDir = cameraPosition - wp.xyz;
+  vec4 mvPosition = viewMatrix * wp;
+  gl_Position = projectionMatrix * mvPosition;
+  #include <fog_vertex>
+}
+`;
+
+const PROP_FRAG = /* glsl */ `
+varying vec3 vColor;
+varying vec3 vNormalW;
+varying vec3 vViewDir;
+varying vec2 vFx;
+#include <common>
+#include <fog_pars_fragment>
+void main() {
+  vec3 col = vColor;
+  if (vFx.y < 0.5) {
+    vec3 n = normalize(vNormalW);
+    vec3 v = normalize(vViewDir);
+    vec3 L = normalize(vec3(0.36, 0.86, 0.36));
+    float nl = dot(n, L);
+    // Three hard paint bands (lit / mid / cool shade) with a hair of anti-aliasing
+    float lit = smoothstep(0.24, 0.29, nl);
+    float mid = smoothstep(-0.3, -0.25, nl);
+    vec3 shade = mix(vec3(0.5, 0.46, 0.68), vec3(0.8, 0.78, 0.88), mid);
+    shade = mix(shade, vec3(1.0), lit);
+    col *= shade;
+    // Bounce rim on the lit side keeps silhouettes juicy against dark roads
+    float rim = 1.0 - max(dot(n, v), 0.0);
+    col += vColor * smoothstep(0.66, 0.72, rim) * 0.2 * mid;
+    // Hard white highlight patch: glossy candy / balloon latex
+    float sp = dot(n, normalize(L + v));
+    float th = 0.965 - 0.055 * vFx.x;
+    float gl = smoothstep(th, th + 0.012, sp) * min(1.0, vFx.x * 2.0);
+    col = mix(col, vec3(1.0), gl * 0.94);
+  }
+  gl_FragColor = vec4(col, 1.0);
+  #include <fog_fragment>
+}
+`;
+
+function createPropMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog]),
+    vertexShader: PROP_VERT,
+    fragmentShader: PROP_FRAG,
+    fog: true,
+  });
+}
+
+// Translucent iridescent Item Cube shell (premultiplied; drawn over its glowing '?' emblem)
+const CUBE_VERT = /* glsl */ `
+varying vec3 vLocal;
+varying vec3 vNormalW;
+varying vec3 vViewDir;
+varying float vPhase;
+#include <common>
+#include <fog_pars_vertex>
+void main() {
+  mat4 m = modelMatrix;
+  #ifdef USE_INSTANCING
+    m = modelMatrix * instanceMatrix;
+  #endif
+  vec4 wp = m * vec4(position, 1.0);
+  vLocal = position;
+  vNormalW = mat3(m) * normal;
+  vViewDir = cameraPosition - wp.xyz;
+  vPhase = fract(dot(m[3].xyz, vec3(0.131, 0.071, 0.113)));
+  vec4 mvPosition = viewMatrix * wp;
+  gl_Position = projectionMatrix * mvPosition;
+  #include <fog_vertex>
+}
+`;
+
+const CUBE_FRAG = /* glsl */ `
+uniform float uTime;
+uniform float uHalf;
+varying vec3 vLocal;
+varying vec3 vNormalW;
+varying vec3 vViewDir;
+varying float vPhase;
+#include <common>
+#include <fog_pars_fragment>
+void main() {
+  vec3 n = normalize(vNormalW);
+  vec3 v = normalize(vViewDir);
+  float facing = gl_FrontFacing ? 1.0 : 0.0;
+  if (facing < 0.5) n = -n;
+  float fres = pow(1.0 - abs(dot(n, v)), 1.6);
+  // Soap-film hue: slides with view angle, across each face and over time
+  float hue = fres * 0.85 + dot(vLocal, vec3(0.29, 0.41, 0.23)) / uHalf * 0.5 + uTime * 0.2 + vPhase;
+  vec3 irid = 0.56 + 0.44 * cos(6.28318 * (hue + vec3(0.0, 0.33, 0.67)));
+  // Bright bevel frame along the twelve cube edges
+  vec3 a = abs(vLocal) / uHalf;
+  float mx = max(a.x, max(a.y, a.z));
+  float mn = min(a.x, min(a.y, a.z));
+  float md = a.x + a.y + a.z - mx - mn;
+  float edge = smoothstep(0.8, 0.9, md);
+  // Hard diagonal glass glint on the faces turned to the light
+  float glint = smoothstep(0.972, 0.984, dot(n, normalize(normalize(vec3(0.36, 0.86, 0.36)) + v))) * facing;
+  float sheen = smoothstep(0.06, 0.0, abs(fract((a.x + a.y + a.z) * 0.5 - uTime * 0.35 + vPhase) - 0.5) - 0.02) * 0.22 * facing;
+  vec3 col = mix(irid, vec3(1.0), clamp(edge * 0.7 + glint + sheen, 0.0, 1.0));
+  float alpha = clamp(0.16 + fres * 0.5 + edge * 0.62 + glint + sheen, 0.0, 0.96);
+  alpha *= mix(0.55, 1.0, facing);
+  gl_FragColor = vec4(col * alpha, alpha);
+  #ifdef USE_FOG
+    #ifdef FOG_EXP2
+      float fogFactor = 1.0 - exp(-fogDensity * fogDensity * vFogDepth * vFogDepth);
+    #else
+      float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
+    #endif
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor * alpha, fogFactor);
+  #endif
+}
+`;
+
+// Camera-facing glowing '?' emblem floating inside each Item Cube
+const EMBLEM_VERT = /* glsl */ `
+varying vec2 vUv;
+#include <common>
+#include <fog_pars_vertex>
+void main() {
+  mat4 m = modelMatrix;
+  #ifdef USE_INSTANCING
+    m = modelMatrix * instanceMatrix;
+  #endif
+  vUv = uv;
+  vec4 mvPosition = viewMatrix * vec4(m[3].xyz, 1.0);
+  mvPosition.xy += position.xy * length(m[0].xyz);
+  gl_Position = projectionMatrix * mvPosition;
+  #include <fog_vertex>
+}
+`;
+
+const EMBLEM_FRAG = /* glsl */ `
+uniform sampler2D uMap;
+uniform float uTime;
+varying vec2 vUv;
+#include <common>
+#include <fog_pars_fragment>
+void main() {
+  vec4 t = texture2D(uMap, vUv);
+  if (t.a < 0.02) discard;
+  float pulse = 0.92 + 0.08 * sin(uTime * 6.0);
+  gl_FragColor = vec4(t.rgb * pulse, t.a);
+  #include <fog_fragment>
+}
+`;
+
+/** Crisp inked '?' with a warm halo, drawn once on a canvas. */
+function createQuestionEmblemTexture(): THREE.CanvasTexture {
+  const S = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const halo = ctx.createRadialGradient(S / 2, S / 2, 4, S / 2, S / 2, S / 2);
+    halo.addColorStop(0, 'rgba(255,250,200,0.85)');
+    halo.addColorStop(0.45, 'rgba(255,214,90,0.38)');
+    halo.addColorStop(1, 'rgba(255,190,60,0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(0, 0, S, S);
+    ctx.font = '900 104px "Arial Black", "Segoe UI Black", Impact, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 15;
+    ctx.strokeStyle = '#1b1030';
+    ctx.strokeText('?', S / 2, S / 2 + 6);
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#ff9d1c';
+    ctx.strokeText('?', S / 2, S / 2 + 6);
+    const fill = ctx.createLinearGradient(0, 18, 0, S - 14);
+    fill.addColorStop(0, '#ffffff');
+    fill.addColorStop(0.55, '#fff6b8');
+    fill.addColorStop(1, '#ffd23c');
+    ctx.fillStyle = fill;
+    ctx.fillText('?', S / 2, S / 2 + 6);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Rounded cube (half-size `h`, corner radius `r`) with smooth corner normals. */
+function createRoundedCubeGeometry(h: number, r: number): THREE.BufferGeometry {
+  const g = new THREE.BoxGeometry(h * 2, h * 2, h * 2, 5, 5, 5);
+  const p = g.attributes.position;
+  const n = g.attributes.normal;
+  const inner = h - r;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i);
+    const y = p.getY(i);
+    const z = p.getZ(i);
+    const ix = Math.max(-inner, Math.min(inner, x));
+    const iy = Math.max(-inner, Math.min(inner, y));
+    const iz = Math.max(-inner, Math.min(inner, z));
+    let dx = x - ix;
+    let dy = y - iy;
+    let dz = z - iz;
+    const len = Math.hypot(dx, dy, dz);
+    if (len > 1e-6) {
+      dx /= len;
+      dy /= len;
+      dz /= len;
+      p.setXYZ(i, ix + dx * r, iy + dy * r, iz + dz * r);
+      n.setXYZ(i, dx, dy, dz);
+    }
+  }
+  g.computeBoundingSphere();
+  return g;
+}
+
+// ---- Pickup + fruit models -------------------------------------------------
+
+/** Golden Shroom: flared spotted cap, curled lip, tapered stem, two beady eyes. Base at y = 0. */
+function createShroomGeometry(): THREE.BufferGeometry {
+  const CAP: Rgb = [1.0, 0.7, 0.08];
+  const SPOT: Rgb = [1.0, 0.98, 0.9];
+  const STEM: Rgb = [1.0, 0.94, 0.8];
+  const GILL: Rgb = [0.95, 0.78, 0.52];
+  const y0 = 0.86;
+  const R = 0.95;
+  const H = 0.62;
+  const dome: [number, number][] = [];
+  for (let i = 0; i <= 9; i++) {
+    const e = (i / 9) * Math.PI * 0.5;
+    dome.push([R * Math.cos(e), y0 + H * Math.sin(e)]);
+  }
+  const parts: PropPart[] = [
+    {
+      geo: propLathe(
+        [
+          [0, 0],
+          [0.3, 0.0],
+          [0.41, 0.07],
+          [0.44, 0.24],
+          [0.39, 0.46],
+          [0.33, 0.66],
+          [0.31, 0.8],
+        ],
+        16
+      ),
+      paint: STEM,
+      gloss: 0.35,
+    },
+    // Underside gills + curled lip + dome in one closed profile
+    {
+      geo: propLathe(
+        [
+          [0.3, 0.8],
+          [0.62, 0.74],
+          [0.86, 0.73],
+          [0.95, 0.78],
+          ...dome,
+        ],
+        20
+      ),
+      paint: (_x, y) => (y < 0.765 ? GILL : CAP),
+      gloss: 1,
+    },
+    { geo: propDomeSpot(y0, R, H, 0, Math.PI * 0.5, 0.3), paint: SPOT, gloss: 0.8, ink: false },
+  ];
+  for (let i = 0; i < 5; i++) {
+    parts.push({
+      geo: propDomeSpot(y0, R, H, (i / 5) * Math.PI * 2 + 0.3, 0.5, i % 2 === 0 ? 0.25 : 0.2),
+      paint: SPOT,
+      gloss: 0.8,
+      ink: false,
+    });
+  }
+  for (const side of [-1, 1]) {
+    parts.push({
+      geo: propXf(new THREE.SphereGeometry(0.07, 8, 6), [side * 0.13, 0.36, 0.4], [0, 0, 0], [0.75, 1.75, 0.5]),
+      paint: PROP_INK,
+      glow: true,
+      ink: false,
+    });
+  }
+  return buildPropGeometry(parts, 0.035);
+}
+
+/** Beveled gold ring: hexagonal cross-section, so every bevel catches the light as it spins. */
+function createRingGeometry(): THREE.BufferGeometry {
+  const GOLD: Rgb = [1.0, 0.8, 0.12];
+  const DEEP: Rgb = [0.96, 0.58, 0.05];
+  const PALE: Rgb = [1.0, 0.93, 0.5];
+  return buildPropGeometry(
+    [
+      {
+        geo: propXf(new THREE.TorusGeometry(0.86, 0.22, 6, 30), [0, 0, 0], [0, 0, 0], [1, 1, 0.78]),
+        paint: (x, y, z) => {
+          const rad = Math.hypot(x, y);
+          if (rad < 0.76) return DEEP;
+          return Math.abs(z) > 0.12 ? PALE : GOLD;
+        },
+        gloss: 0.9,
+        flat: true,
+      },
+    ],
+    0.04
+  );
+}
+
+/** Striped watermelon with a wedge cut out: red flesh, pale rind line, dark seeds. */
+function createMelonGeometry(): THREE.BufferGeometry {
+  const r = 0.6;
+  const cut = 1.15;
+  const span = Math.PI * 2 - cut;
+  const BANDS = 18;
+  const LIGHT: Rgb = [0.38, 0.82, 0.26];
+  const DARK: Rgb = [0.08, 0.42, 0.16];
+  const FLESH: Rgb = [0.98, 0.2, 0.27];
+  const RIND: Rgb = [0.88, 0.97, 0.7];
+  const parts: PropPart[] = [
+    {
+      geo: new THREE.SphereGeometry(r, BANDS, 10, 0, span),
+      paint: (x, _y, z) => (Math.floor(spherePhi(x, z) / (span / BANDS)) % 3 === 1 ? DARK : LIGHT),
+      gloss: 0.8,
+    },
+  ];
+  for (const phi of [0, span]) {
+    const dx = -Math.cos(phi);
+    const dz = Math.sin(phi);
+    parts.push({ geo: propHalfDisc(dx, dz, 0, r * 0.86), paint: FLESH, gloss: 0, twoSided: true, ink: false });
+    parts.push({ geo: propHalfDisc(dx, dz, r * 0.86, r), paint: RIND, gloss: 0, twoSided: true, ink: false });
+    // Seeds sit a hair proud of the flesh, inside the wedge gap
+    const off = phi === 0 ? 0.012 : -0.012;
+    for (let s = 0; s < 4; s++) {
+      const th = 0.5 + s * 0.72;
+      const rho = r * (s % 2 === 0 ? 0.52 : 0.4);
+      parts.push({
+        geo: propXf(
+          new THREE.SphereGeometry(0.045, 6, 4),
+          [dx * rho * Math.sin(th) + dz * off, rho * Math.cos(th), dz * rho * Math.sin(th) + dx * off],
+          [0, 0, 0],
+          [0.8, 1.3, 0.8]
+        ),
+        paint: PROP_INK,
+        glow: true,
+        ink: false,
+      });
+    }
+  }
+  return buildPropGeometry(parts, 0.035);
+}
+
+/** Pineapple: faceted diamond-plated body under a two-tier leafy crown. */
+function createPineappleGeometry(): THREE.BufferGeometry {
+  const A: Rgb = [1.0, 0.78, 0.12];
+  const B: Rgb = [0.94, 0.54, 0.05];
+  const LEAF_A: Rgb = [0.14, 0.6, 0.22];
+  const LEAF_B: Rgb = [0.34, 0.8, 0.26];
+  const ry = 0.56;
+  const parts: PropPart[] = [
+    {
+      geo: propXf(new THREE.SphereGeometry(0.44, 10, 8), [0, -0.12, 0], [0, 0, 0], [1, ry / 0.44, 1]),
+      paint: (x, y, z) => {
+        const colIdx = Math.floor(spherePhi(x, z) / ((Math.PI * 2) / 10));
+        const rowIdx = Math.floor(Math.acos(Math.max(-1, Math.min(1, (y + 0.12) / ry))) / (Math.PI / 8));
+        return (colIdx + rowIdx) % 2 === 0 ? A : B;
+      },
+      gloss: 0.45,
+      flat: true,
+    },
+  ];
+  for (let tier = 0; tier < 2; tier++) {
+    const count = tier === 0 ? 7 : 4;
+    const tilt = tier === 0 ? 0.72 : 0.26;
+    const len = tier === 0 ? 0.56 : 0.7;
+    for (let i = 0; i < count; i++) {
+      const yaw = (i / count) * Math.PI * 2 + tier * 0.45;
+      const leaf = propXf(new THREE.ConeGeometry(0.13, len, 4), [0, len * 0.5, 0], [0, 0, 0], [1, 1, 0.34]);
+      propXf(leaf, [0, 0, 0], [tilt, 0, 0]);
+      propXf(leaf, [0, 0.38, 0], [0, yaw, 0]);
+      parts.push({ geo: leaf, paint: (i + tier) % 2 === 0 ? LEAF_A : LEAF_B, gloss: 0.2, flat: true });
+    }
+  }
+  return buildPropGeometry(parts, 0.032);
+}
+
+/** Loconut: hairy two-tone coconut with its three dark eyes. */
+function createCoconutGeometry(): THREE.BufferGeometry {
+  const A: Rgb = [0.56, 0.32, 0.14];
+  const B: Rgb = [0.42, 0.22, 0.09];
+  const parts: PropPart[] = [
+    {
+      geo: new THREE.SphereGeometry(0.57, 14, 9),
+      paint: (x, _y, z) => (Math.floor(spherePhi(x, z) / ((Math.PI * 2) / 14)) % 2 === 0 ? A : B),
+      gloss: 0.3,
+    },
+  ];
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + 0.5;
+    const eye = propXf(new THREE.SphereGeometry(0.085, 8, 5), [0, 0, 0], [0, 0, 0], [1, 0.4, 1]);
+    propXf(eye, [Math.cos(a) * 0.17, 0.545, Math.sin(a) * 0.17]);
+    parts.push({ geo: eye, paint: PROP_INK, glow: true, ink: false });
+  }
+  return buildPropGeometry(parts, 0.035);
+}
+
+/** Pumpking: ribbed jack-o'-lantern with a glowing carved grin and a curled stalk. */
+function createPumpkinGeometry(): THREE.BufferGeometry {
+  const A: Rgb = [1.0, 0.52, 0.06];
+  const B: Rgb = [0.9, 0.34, 0.03];
+  const GLOW: Rgb = [1.0, 0.95, 0.36];
+  const lobe = (x: number, z: number): number => 0.9 + 0.1 * Math.abs(Math.sin(spherePhi(x, z) * 4));
+  const squash = 0.8;
+  const R = 0.62;
+  const body = new THREE.SphereGeometry(R, 24, 10);
+  const bp = body.attributes.position;
+  for (let i = 0; i < bp.count; i++) {
+    const s = lobe(bp.getX(i), bp.getZ(i));
+    bp.setXYZ(i, bp.getX(i) * s, bp.getY(i) * squash, bp.getZ(i) * s);
+  }
+  body.computeVertexNormals();
+  const parts: PropPart[] = [
+    { geo: body, paint: (x, _y, z) => (Math.abs(Math.sin(spherePhi(x, z) * 4)) < 0.42 ? B : A), gloss: 0.6 },
+    {
+      geo: propXf(new THREE.CylinderGeometry(0.06, 0.1, 0.24, 6), [0.03, R * squash + 0.06, 0], [0, 0, 0.3]),
+      paint: [0.3, 0.52, 0.16],
+      gloss: 0.2,
+      flat: true,
+    },
+  ];
+  // Carved face: flat glowing polygons wrapped onto the +Z side of the shell
+  const onShell = (u: number, v: number): [number, number, number] => {
+    const len = Math.hypot(u, v, 1);
+    const x = (u / len) * R;
+    const z = (1 / len) * R;
+    return [x * 1.035, (v / len) * R * squash * 1.035, z * 1.035];
+  };
+  const face: [number, number][][] = [
+    [[-0.5, 0.36], [-0.14, 0.3], [-0.34, 0.02]],
+    [[0.5, 0.36], [0.34, 0.02], [0.14, 0.3]],
+    [[-0.52, -0.2], [-0.3, -0.5], [-0.2, -0.26]],
+    [[-0.2, -0.26], [-0.3, -0.5], [0, -0.44]],
+    [[-0.2, -0.26], [0, -0.44], [0.2, -0.26]],
+    [[0.2, -0.26], [0, -0.44], [0.3, -0.5]],
+    [[0.2, -0.26], [0.3, -0.5], [0.52, -0.2]],
+  ];
+  const fpos: number[] = [];
+  for (const tri of face) for (const [u, v] of tri) fpos.push(...onShell(u, v));
+  const faceGeo = new THREE.BufferGeometry();
+  faceGeo.setAttribute('position', new THREE.Float32BufferAttribute(fpos, 3));
+  faceGeo.computeVertexNormals();
+  parts.push({ geo: faceGeo, paint: GLOW, glow: true, ink: false, twoSided: true });
+  return buildPropGeometry(parts, 0.035);
+}
+
+/** Tomato: glossy squashed globe with a five-point leafy calyx. */
+function createTomatoGeometry(): THREE.BufferGeometry {
+  const parts: PropPart[] = [
+    {
+      geo: propXf(new THREE.SphereGeometry(0.56, 16, 10), [0, 0, 0], [0, 0, 0], [1, 0.86, 1]),
+      paint: [0.97, 0.13, 0.15],
+      gloss: 1,
+    },
+    {
+      geo: propXf(new THREE.CylinderGeometry(0.035, 0.05, 0.16, 5), [0, 0.55, 0]),
+      paint: [0.2, 0.5, 0.16],
+      gloss: 0.1,
+      flat: true,
+    },
+  ];
+  for (let i = 0; i < 5; i++) {
+    const leaf = propXf(new THREE.ConeGeometry(0.1, 0.34, 4), [0, 0.17, 0], [0, 0, 0], [1, 1, 0.3]);
+    propXf(leaf, [0, 0, 0], [1.32, 0, 0]);
+    propXf(leaf, [0, 0.475, 0], [0, (i / 5) * Math.PI * 2, 0]);
+    parts.push({ geo: leaf, paint: i % 2 === 0 ? [0.18, 0.62, 0.2] : [0.3, 0.76, 0.24], gloss: 0.1, flat: true });
+  }
+  return buildPropGeometry(parts, 0.035);
+}
+
+/** Gelato: waffle cone, two scoops, a cherry on top. */
+function createGelatoGeometry(): THREE.BufferGeometry {
+  const W_A: Rgb = [0.96, 0.74, 0.4];
+  const W_B: Rgb = [0.84, 0.56, 0.24];
+  const cone = propXf(new THREE.ConeGeometry(0.36, 0.86, 10, 3), [0, -0.43, 0], [Math.PI, 0, 0]);
+  return buildPropGeometry(
+    [
+      {
+        geo: cone,
+        paint: (x, y, z) =>
+          (Math.floor(spherePhi(x, z) / ((Math.PI * 2) / 10)) + Math.floor((y + 0.86) / 0.29)) % 2 === 0 ? W_A : W_B,
+        gloss: 0.15,
+        flat: true,
+      },
+      { geo: propXf(new THREE.SphereGeometry(0.39, 12, 8), [0, 0.12, 0], [0, 0, 0], [1, 0.82, 1]), paint: [1.0, 0.5, 0.74], gloss: 0.8 },
+      { geo: propXf(new THREE.SphereGeometry(0.3, 12, 8), [0.03, 0.5, 0], [0, 0, 0], [1, 0.85, 1]), paint: [0.62, 0.96, 0.84], gloss: 0.8 },
+      { geo: propXf(new THREE.SphereGeometry(0.11, 8, 6), [0.05, 0.8, 0]), paint: [0.92, 0.08, 0.16], gloss: 1 },
+    ],
+    0.032
+  );
+}
+
+/** Faceted two-tone gem / orb (jewels, relic, mission enemies). */
+function createFacetGeometry(src: THREE.BufferGeometry, a: Rgb, b: Rgb, ink: number): THREE.BufferGeometry {
+  return buildPropGeometry([{ geo: src, paint: (_x, _y, _z, face) => (face % 2 === 0 ? a : b), gloss: 1, flat: true }], ink);
+}
+
+/**
+ * Battle balloon: glossy teardrop + tied rubber knot. Origin at the balloon's centre, knot
+ * tip at y = BALLOON_KNOT_Y. Paint is white so the per-instance tint is the latex colour.
+ */
+const BALLOON_KNOT_Y = -0.56;
+function createBalloonGeometry(): THREE.BufferGeometry {
+  const R = 0.37;
+  const cy = 0.12;
+  const body: [number, number][] = [];
+  // Taper up from the neck, then a round crown
+  body.push([0.035, -0.46], [0.07, -0.4], [0.15, -0.3], [0.25, -0.16]);
+  for (let i = 0; i <= 9; i++) {
+    const a = (1 - i / 9) * 1.98;
+    body.push([R * Math.sin(a), cy + R * Math.cos(a)]);
+  }
+  return buildPropGeometry(
+    [
+      { geo: propLathe(body, 16), paint: [1, 1, 1], gloss: 1 },
+      {
+        geo: propLathe(
+          [
+            [0, BALLOON_KNOT_Y + 0.01],
+            [0.075, BALLOON_KNOT_Y],
+            [0.085, BALLOON_KNOT_Y + 0.035],
+            [0.035, BALLOON_KNOT_Y + 0.1],
+          ],
+          10
+        ),
+        paint: [0.72, 0.72, 0.72],
+        gloss: 0.2,
+      },
+    ],
+    0.03
+  );
+}
+
+const BALLOONS_PER_KART = 5;
+const BALLOON_STRING_SEGS = 5;
+const BALLOON_SCALE = 0.76;
+const BALLOON_STRING_LEN = 1.96;
+/** Latex colours by balloon slot: red, cyan, yellow, green, violet (matches the HUD pips). */
+const BALLOON_RGB: readonly Rgb[] = [
+  [1.0, 0.18, 0.33],
+  [0.16, 0.85, 1.0],
+  [1.0, 0.88, 0.2],
+  [0.22, 0.9, 0.41],
+  [0.78, 0.29, 1.0],
+];
+
+/** Linear-space copies for instanceColor (the prop shader converts them back to display). */
+const BALLOON_LIN: readonly Rgb[] = BALLOON_RGB.map(
+  (c) => [Math.pow(c[0], 2.2), Math.pow(c[1], 2.2), Math.pow(c[2], 2.2)] as const
+);
+const BALLOON_UP = new THREE.Vector3(0, 1, 0);
+
+const FRUIT_MELON = 0;
+const FRUIT_PINEAPPLE = 1;
+const FRUIT_COCONUT = 2;
+const FRUIT_PUMPKIN = 3;
+const FRUIT_TOMATO = 4;
+const FRUIT_GELATO = 5;
+const FRUIT_KINDS = 6;
+
 export class VfxAndEntityPool {
   readonly root = new THREE.Group();
 
@@ -470,10 +1420,10 @@ export class VfxAndEntityPool {
   private readonly hotMat: THREE.ShaderMaterial;
   private readonly hotMesh: THREE.InstancedMesh;
 
-  // Chunky voxel dust / debris pool
+  // Round cel dust / debris puff pool
   private readonly dust = new Float32Array(MAX_DUST * D_STRIDE);
   private dustCursor = 0;
-  private readonly dustGeo: THREE.BoxGeometry;
+  private readonly dustGeo: THREE.IcosahedronGeometry;
   private readonly dustMat: THREE.MeshBasicMaterial;
   private readonly dustMesh: THREE.InstancedMesh;
 
@@ -497,38 +1447,47 @@ export class VfxAndEntityPool {
   private tintG = 1;
   private tintB = 1;
 
-  // World Pickups (InstancedMeshes)
-  private readonly itemBoxTex: THREE.CanvasTexture;
-  private readonly itemBoxGeo: THREE.BoxGeometry;
-  private readonly itemBoxMat: THREE.MeshBasicMaterial;
+  // World Pickups (InstancedMeshes): cel + ink prop kit, one draw call per prop type
+  private readonly propMat: THREE.ShaderMaterial;
+  private readonly itemEmblemTex: THREE.CanvasTexture;
+  private readonly itemEmblemGeo: THREE.PlaneGeometry;
+  private readonly itemEmblemMat: THREE.ShaderMaterial;
+  private readonly itemEmblemMesh: THREE.InstancedMesh;
+  private readonly itemBoxGeo: THREE.BufferGeometry;
+  private readonly itemBoxMat: THREE.ShaderMaterial;
   private readonly itemBoxMesh: THREE.InstancedMesh;
 
-  private readonly ringGeo: THREE.TorusGeometry;
-  private readonly ringMat: THREE.MeshLambertMaterial;
+  private readonly ringGeo: THREE.BufferGeometry;
   private readonly ringMesh: THREE.InstancedMesh;
 
-  private readonly shroomCapGeo: THREE.SphereGeometry;
-  private readonly shroomCapMat: THREE.MeshLambertMaterial;
-  private readonly shroomCapMesh: THREE.InstancedMesh;
-  private readonly shroomStemGeo: THREE.CylinderGeometry;
-  private readonly shroomStemMat: THREE.MeshLambertMaterial;
-  private readonly shroomStemMesh: THREE.InstancedMesh;
+  private readonly shroomGeo: THREE.BufferGeometry;
+  private readonly shroomMesh: THREE.InstancedMesh;
 
-  private readonly jewelGeo: THREE.OctahedronGeometry;
-  private readonly jewelMat: THREE.MeshBasicMaterial;
+  private readonly jewelGeo: THREE.BufferGeometry;
   private readonly jewelMesh: THREE.InstancedMesh;
 
-  private readonly gateGeo: THREE.TorusGeometry;
-  private readonly gateMat: THREE.MeshBasicMaterial;
+  private readonly gateGeo: THREE.BufferGeometry;
   private readonly gateMesh: THREE.InstancedMesh;
 
-  private readonly enemyGeo: THREE.IcosahedronGeometry;
-  private readonly enemyMat: THREE.MeshLambertMaterial;
+  private readonly enemyGeo: THREE.BufferGeometry;
   private readonly enemyMesh: THREE.InstancedMesh;
 
-  private readonly relicGeo: THREE.OctahedronGeometry;
-  private readonly relicMat: THREE.MeshBasicMaterial;
+  private readonly relicGeo: THREE.BufferGeometry;
   private readonly relicMesh: THREE.Mesh;
+
+  // Battle balloons: glossy teardrops on swaying tether strings (spring-lagged per balloon)
+  private readonly balloonGeo: THREE.BufferGeometry;
+  private readonly balloonMesh: THREE.InstancedMesh;
+  private readonly balloonLinePos = new Float32Array(MAX_FX_KARTS * BALLOONS_PER_KART * BALLOON_STRING_SEGS * 6);
+  private readonly balloonLineAttr: THREE.BufferAttribute;
+  private readonly balloonLineGeo: THREE.BufferGeometry;
+  private readonly balloonLineMat: THREE.LineBasicMaterial;
+  private readonly balloonLines: THREE.LineSegments;
+  private readonly balloonPos = new Float32Array(MAX_FX_KARTS * BALLOONS_PER_KART * 3);
+  private readonly balloonVel = new Float32Array(MAX_FX_KARTS * BALLOONS_PER_KART * 3);
+  private readonly balloonLive = new Uint8Array(MAX_FX_KARTS * BALLOONS_PER_KART);
+  private readonly balloonPrevHp = new Int8Array(MAX_FX_KARTS);
+  private readonly balloonAxis = new THREE.Vector3();
 
   // Mission Boss visual
   private readonly bossGroup = new THREE.Group();
@@ -540,7 +1499,11 @@ export class VfxAndEntityPool {
   private prevBossHp = -1;
   private bossFlashTimer = 0;
 
-  // Projectiles (colored InstancedMesh spheres + shard cones)
+  // Projectiles: sculpted fruit (one InstancedMesh per kind) + energy orbs + shard cones
+  private readonly projFruitGeos: THREE.BufferGeometry[] = [];
+  private readonly projFruitMeshes: THREE.InstancedMesh[] = [];
+  private readonly projFruitCounts = new Int32Array(FRUIT_KINDS);
+  private readonly projOrbTex: THREE.CanvasTexture;
   private readonly projOrbGeo: THREE.SphereGeometry;
   private readonly projOrbMat: THREE.MeshLambertMaterial;
   private readonly projOrbMesh: THREE.InstancedMesh;
@@ -562,10 +1525,13 @@ export class VfxAndEntityPool {
   /** Scratch: anchors of the kart last loaded by setKartFrame */
   private readonly fa = createResolvedFxAnchors();
   private anchorProvider: KartAnchorProvider | null = null;
+  private slipProvider: ((kartId: number) => number) | null = null;
   private frameAlpha = 1;
   private rng = 0x9e3779b9;
   /** Pool offset of the hot particle spawned last (see delayLastHot) */
   private lastHotOffset = 0;
+  /** Alternates which rear tyre leads each spark emission step */
+  private sparkFlip = 0;
 
   constructor() {
     // 0. Pooled 3D Skidmarks & Boost Plasma Ribbons, restyled once into hard-stepped
@@ -689,18 +1655,21 @@ export class VfxAndEntityPool {
     this.hotMesh.renderOrder = 6;
     this.root.add(this.hotMesh);
 
-    // 2c. Chunky voxel dust / debris pool (baked per-face shading for a crisp pixel-block look)
-    this.dustGeo = new THREE.BoxGeometry(1, 1, 1);
+    // 2c. Dust / debris pool: faceted round cel puffs (lit crown, mid band, shaded belly
+    //     baked per face). Round clods of turf, sand and snow instead of tumbling cubes.
+    this.dustGeo = new THREE.IcosahedronGeometry(0.58, 1);
     {
-      const faceShade = [0.82, 0.7, 1.0, 0.5, 0.9, 0.62]; // +x, -x, +y, -y, +z, -z
-      const vCount = this.dustGeo.attributes.position.count;
-      const shade = new Float32Array(vCount * 3);
-      for (let v = 0; v < vCount; v++) {
-        // Vertex colours are linear; pre-linearize so the face contrast survives sRGB output
-        const s = Math.pow(faceShade[Math.min(5, Math.floor(v / 4))], 2.2);
-        shade[v * 3] = s;
-        shade[v * 3 + 1] = s;
-        shade[v * 3 + 2] = s;
+      const pos = this.dustGeo.attributes.position;
+      const shade = new Float32Array(pos.count * 3);
+      for (let f = 0; f + 2 < pos.count; f += 3) {
+        const ny = (pos.getY(f) + pos.getY(f + 1) + pos.getY(f + 2)) / (3 * 0.58);
+        // Vertex colours are linear; pre-linearize so the band contrast survives sRGB output
+        const band = Math.pow(ny > 0.3 ? 1.0 : ny > -0.35 ? 0.82 : 0.6, 2.2);
+        for (let v = f; v < f + 3; v++) {
+          shade[v * 3] = band;
+          shade[v * 3 + 1] = band;
+          shade[v * 3 + 2] = band;
+        }
       }
       this.dustGeo.setAttribute('color', new THREE.BufferAttribute(shade, 3));
     }
@@ -711,88 +1680,102 @@ export class VfxAndEntityPool {
     this.dustMesh.frustumCulled = false;
     this.root.add(this.dustMesh);
 
-    // 3. Rainbow '?' Item Boxes
-    this.itemBoxTex = createItemBoxTexture();
-    this.itemBoxGeo = new THREE.BoxGeometry(1.55, 1.55, 1.55);
-    this.itemBoxMat = new THREE.MeshBasicMaterial({ map: this.itemBoxTex });
+    // 3. Item Cubes: a glowing '?' emblem floating inside a translucent iridescent shell
+    this.propMat = createPropMaterial();
+    const fogUniforms = (): { [name: string]: THREE.IUniform } => THREE.UniformsUtils.merge([THREE.UniformsLib.fog]);
+    this.itemEmblemTex = createQuestionEmblemTexture();
+    this.itemEmblemGeo = new THREE.PlaneGeometry(1.2, 1.2);
+    this.itemEmblemMat = new THREE.ShaderMaterial({
+      uniforms: fogUniforms(),
+      vertexShader: EMBLEM_VERT,
+      fragmentShader: EMBLEM_FRAG,
+      transparent: true,
+      depthWrite: false,
+      fog: true,
+    });
+    this.itemEmblemMat.uniforms.uMap = { value: this.itemEmblemTex };
+    this.itemEmblemMat.uniforms.uTime = { value: 0 };
+    this.itemEmblemMesh = new THREE.InstancedMesh(this.itemEmblemGeo, this.itemEmblemMat, MAX_ITEM_BOXES);
+    this.itemEmblemMesh.count = 0;
+    this.itemEmblemMesh.frustumCulled = false;
+    this.itemEmblemMesh.renderOrder = 3;
+    this.root.add(this.itemEmblemMesh);
+
+    this.itemBoxGeo = createRoundedCubeGeometry(0.775, 0.15);
+    this.itemBoxMat = new THREE.ShaderMaterial({
+      uniforms: fogUniforms(),
+      vertexShader: CUBE_VERT,
+      fragmentShader: CUBE_FRAG,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      fog: true,
+    });
+    this.itemBoxMat.uniforms.uTime = { value: 0 };
+    this.itemBoxMat.uniforms.uHalf = { value: 0.775 };
     this.itemBoxMesh = new THREE.InstancedMesh(this.itemBoxGeo, this.itemBoxMat, MAX_ITEM_BOXES);
     this.itemBoxMesh.count = 0;
     this.itemBoxMesh.frustumCulled = false;
+    this.itemBoxMesh.renderOrder = 4;
     this.root.add(this.itemBoxMesh);
 
-    // 4. Spinning Golden Rings
-    this.ringGeo = new THREE.TorusGeometry(0.88, 0.22, 8, 16);
-    this.ringMat = new THREE.MeshLambertMaterial({
-      color: '#ffd624',
-      emissive: new THREE.Color('#ff9d00'),
-      emissiveIntensity: 0.58,
-    });
-    this.ringMesh = new THREE.InstancedMesh(this.ringGeo, this.ringMat, MAX_RINGS);
-    this.ringMesh.count = 0;
-    this.ringMesh.frustumCulled = false;
-    this.root.add(this.ringMesh);
+    const addProp = (geo: THREE.BufferGeometry, max: number, dynamic = false): THREE.InstancedMesh => {
+      const mesh = new THREE.InstancedMesh(geo, this.propMat, max);
+      if (dynamic) mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      mesh.count = 0;
+      mesh.frustumCulled = false;
+      // Pre-initialize instanceColor once so WebGL never recompiles shaders mid-race
+      mesh.setColorAt(0, new THREE.Color(1, 1, 1));
+      this.root.add(mesh);
+      return mesh;
+    };
 
-    // 5. Golden Shrooms
-    this.shroomCapGeo = new THREE.SphereGeometry(0.75, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55);
-    this.shroomCapMat = new THREE.MeshLambertMaterial({
-      color: '#ffe142',
-      emissive: new THREE.Color('#ffaa00'),
-      emissiveIntensity: 0.52,
-    });
-    this.shroomCapMesh = new THREE.InstancedMesh(
-      this.shroomCapGeo,
-      this.shroomCapMat,
-      MAX_SHROOMS
-    );
-    this.shroomCapMesh.count = 0;
-    this.shroomCapMesh.frustumCulled = false;
-    this.root.add(this.shroomCapMesh);
+    // 4. Spinning beveled Golden Rings
+    this.ringGeo = createRingGeometry();
+    this.ringMesh = addProp(this.ringGeo, MAX_RINGS);
 
-    this.shroomStemGeo = new THREE.CylinderGeometry(0.32, 0.42, 0.72, 8);
-    this.shroomStemMat = new THREE.MeshLambertMaterial({ color: '#fff3cc' });
-    this.shroomStemMesh = new THREE.InstancedMesh(
-      this.shroomStemGeo,
-      this.shroomStemMat,
-      MAX_SHROOMS
-    );
-    this.shroomStemMesh.count = 0;
-    this.shroomStemMesh.frustumCulled = false;
-    this.root.add(this.shroomStemMesh);
+    // 5. Golden Shrooms (flared spotted cap + tapered stem, one merged mesh)
+    this.shroomGeo = createShroomGeometry();
+    this.shroomMesh = addProp(this.shroomGeo, MAX_SHROOMS);
 
     // 6. Mission Jewels
-    this.jewelGeo = new THREE.OctahedronGeometry(0.85, 0);
-    this.jewelMat = new THREE.MeshBasicMaterial({ color: '#42ffea' });
-    this.jewelMesh = new THREE.InstancedMesh(this.jewelGeo, this.jewelMat, MAX_JEWELS);
-    this.jewelMesh.count = 0;
-    this.jewelMesh.frustumCulled = false;
-    this.root.add(this.jewelMesh);
+    this.jewelGeo = createFacetGeometry(new THREE.OctahedronGeometry(0.85, 0), [0.26, 1.0, 0.92], [0.08, 0.8, 0.88], 0.045);
+    this.jewelMesh = addProp(this.jewelGeo, MAX_JEWELS);
 
-    // 7. Mission Gates / Drift Gates
-    this.gateGeo = new THREE.TorusGeometry(3.8, 0.34, 8, 20, Math.PI);
-    this.gateMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
-    this.gateMesh = new THREE.InstancedMesh(this.gateGeo, this.gateMat, MAX_GATES);
-    this.gateMesh.count = 0;
-    this.gateMesh.frustumCulled = false;
-    this.root.add(this.gateMesh);
+    // 7. Mission Gates / Drift Gates (white paint, tinted per instance)
+    this.gateGeo = buildPropGeometry(
+      [{ geo: new THREE.TorusGeometry(3.8, 0.34, 8, 24, Math.PI), paint: [1, 1, 1], gloss: 0.7 }],
+      0.07
+    );
+    this.gateMesh = addProp(this.gateGeo, MAX_GATES);
 
     // 8. Mission Enemies
-    this.enemyGeo = new THREE.IcosahedronGeometry(1.1, 0);
-    this.enemyMat = new THREE.MeshLambertMaterial({
-      color: '#e62249',
-      emissive: new THREE.Color('#660018'),
-      emissiveIntensity: 0.6,
-    });
-    this.enemyMesh = new THREE.InstancedMesh(this.enemyGeo, this.enemyMat, MAX_ENEMIES);
-    this.enemyMesh.count = 0;
-    this.enemyMesh.frustumCulled = false;
-    this.root.add(this.enemyMesh);
+    this.enemyGeo = createFacetGeometry(new THREE.IcosahedronGeometry(1.1, 0), [0.95, 0.14, 0.3], [0.74, 0.06, 0.2], 0.055);
+    this.enemyMesh = addProp(this.enemyGeo, MAX_ENEMIES);
 
     // 9. Battle Relic Pickup
-    this.relicGeo = new THREE.OctahedronGeometry(1.05, 0);
-    this.relicMat = new THREE.MeshBasicMaterial({ color: '#ffe442' });
-    this.relicMesh = new THREE.Mesh(this.relicGeo, this.relicMat);
+    this.relicGeo = createFacetGeometry(new THREE.OctahedronGeometry(1.05, 0), [1.0, 0.9, 0.28], [1.0, 0.68, 0.08], 0.055);
+    this.relicMesh = new THREE.Mesh(this.relicGeo, this.propMat);
     this.relicMesh.visible = false;
     this.root.add(this.relicMesh);
+
+    // 9b. Battle balloons + tether strings
+    this.balloonGeo = createBalloonGeometry();
+    this.balloonMesh = addProp(this.balloonGeo, MAX_FX_KARTS * BALLOONS_PER_KART, true);
+    if (this.balloonMesh.instanceColor) this.balloonMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    this.balloonLineAttr = new THREE.BufferAttribute(this.balloonLinePos, 3);
+    this.balloonLineAttr.setUsage(THREE.DynamicDrawUsage);
+    this.balloonLineGeo = new THREE.BufferGeometry();
+    this.balloonLineGeo.setAttribute('position', this.balloonLineAttr);
+    this.balloonLineGeo.setDrawRange(0, 0);
+    this.balloonLineMat = new THREE.LineBasicMaterial({ color: CEL_INK_HEX });
+    this.balloonLines = new THREE.LineSegments(this.balloonLineGeo, this.balloonLineMat);
+    this.balloonLines.frustumCulled = false;
+    this.balloonLines.visible = false;
+    this.root.add(this.balloonLines);
 
     // 10. Boss Entity Visual
     this.bossCoreGeo = new THREE.IcosahedronGeometry(3.2, 1);
@@ -829,6 +1812,18 @@ export class VfxAndEntityPool {
     projOrbTex.minFilter = THREE.NearestFilter;
     projOrbTex.generateMipmaps = false;
     projOrbTex.needsUpdate = true;
+    this.projOrbTex = projOrbTex;
+
+    // Sculpted fruit projectiles, indexed by FRUIT_*
+    this.projFruitGeos.push(
+      createMelonGeometry(),
+      createPineappleGeometry(),
+      createCoconutGeometry(),
+      createPumpkinGeometry(),
+      createTomatoGeometry(),
+      createGelatoGeometry()
+    );
+    for (const geo of this.projFruitGeos) this.projFruitMeshes.push(addProp(geo, MAX_PROJECTILES, true));
 
     this.projOrbGeo = new THREE.SphereGeometry(0.58, 10, 8);
     this.projOrbMat = new THREE.MeshLambertMaterial({ color: '#ffffff', map: projOrbTex });
@@ -856,9 +1851,6 @@ export class VfxAndEntityPool {
     this.shockwaveMesh.setColorAt(0, white);
     this.dustMesh.setColorAt(0, white);
     if (this.dustMesh.instanceColor) this.dustMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
-    this.itemBoxMesh.setColorAt(0, white);
-    this.ringMesh.setColorAt(0, white);
-    this.gateMesh.setColorAt(0, white);
     this.projOrbMesh.setColorAt(0, white);
     this.projShardMesh.setColorAt(0, white);
   }
@@ -1049,7 +2041,7 @@ export class VfxAndEntityPool {
     if (delay > 0) this.delayLastHot(delay);
   }
 
-  /** Spawns one chunky voxel dust / debris block. `floorY` stops it sinking into the ground. */
+  /** Spawns one round cel dust / debris puff. `floorY` stops it sinking into the ground. */
   private spawnDust(
     x: number,
     y: number,
@@ -1106,7 +2098,10 @@ export class VfxAndEntityPool {
     let dYaw = k.yaw - k.prevYaw;
     if (dYaw > Math.PI) dYaw -= Math.PI * 2;
     else if (dYaw < -Math.PI) dYaw += Math.PI * 2;
-    const yaw = k.prevYaw + dYaw * alpha + k.driftAngleOffset;
+    // 3D rigs are drawn with their own (snappier, deeper) power-slide slip: follow it so the
+    // rear-tyre and exhaust anchors stay on the slid-out tail
+    const slip = this.slipProvider ? this.slipProvider(k.id) : Number.NaN;
+    const yaw = k.prevYaw + dYaw * alpha + (Number.isFinite(slip) ? slip : k.driftAngleOffset);
     this.fkFwdX = Math.sin(yaw);
     this.fkFwdZ = Math.cos(yaw);
     this.fkRightX = -this.fkFwdZ;
@@ -1121,6 +2116,14 @@ export class VfxAndEntityPool {
   setKartAnchorProvider(provider: KartAnchorProvider | null): void {
     this.anchorProvider = provider;
     this.skidMarks.setAnchorProvider(provider);
+  }
+
+  /**
+   * Installs (3D Arcade) or clears (2D Retro: sim `driftAngleOffset`) the look-up for the yaw
+   * slip each kart is drawn with; it returns NaN for karts without a 3D rig.
+   */
+  setKartSlipProvider(provider: ((kartId: number) => number) | null): void {
+    this.slipProvider = provider;
   }
 
   /** Writes a surface-tinted dust colour (with per-chunk variation) into tintR/G/B. */
@@ -1168,7 +2171,7 @@ export class VfxAndEntityPool {
       return;
     }
     // A short drift hop lands directly in the chase sightline. Use the
-    // wheel emitters here too so a voxel puff never obscures the charge.
+    // wheel emitters here too so a dust puff never obscures the charge.
     if (k.driftState !== 'none' && airTime < .45) {
       this.emitDriftSparks(k);
       return;
@@ -1228,165 +2231,119 @@ export class VfxAndEntityPool {
   }
 
   /**
-   * Inked lightning-shard drift sparks from both rear-wheel contact patches.
-   * Each tier is unmistakable: T1 cyan shards -> T2 bigger green shards + sparkles ->
-   * T3 fat orange / gold shards, sparkles and rising embers (the attached wheel
-   * charge stars in writeDriftCharge grow with the same ladder).
+   * Rear-tyre spark cone: razor needles thrown back, up and to the outside of the turn from
+   * both rear contact patches. They keep most of the kart's speed, so the cone stays
+   * anchored to the tyres instead of smearing down the road, and every drift stage has its
+   * own unmistakable paint (see DRIFT_SPARK_RGB) plus a wisp of tyre smoke. The attached
+   * per-frame cone in writeDriftCones carries the same ladder.
    */
   private emitDriftSparks(k: KartState): void {
     const tier = Math.max(0, Math.min(3, k.driftTier | 0));
-    if (tier === 0 && this.rand() < 0.5) return;
-    const count = tier === 0 ? 1 : tier + 1;
+    const c0 = DRIFT_SPARK_RGB[tier];
+    const c1 = DRIFT_SPARK_ALT_RGB[tier];
     const outSign = k.driftState === 'left' ? 1 : -1; // spray to the outside of the turn
-    const speedScale = 1 + tier * 0.18;
-    const size = 0.046 + tier * 0.021;
-    const starChance = tier < 2 ? tier * 0.03 : tier * 0.07;
+    const count = 2 + tier;
+    this.sparkFlip ^= 1;
     for (let s = 0; s < count; s++) {
-      const side = s % 2 === 0 ? -1 : 1;
+      const side = (s + this.sparkFlip) % 2 === 0 ? -1 : 1;
       const wx = this.fkX + this.fkRightX * this.fa.rearX * side + this.fkFwdX * this.fa.rearZ;
-      const wy = this.fkY + this.fa.rearY;
+      const wy = this.fkY + this.fa.rearY + 0.03;
       const wz = this.fkZ + this.fkRightZ * this.fa.rearX * side + this.fkFwdZ * this.fa.rearZ;
-      let c = TIER_SPARK_RGB[tier];
-      if (tier === 3 && s >= 2) c = TIER3_GOLD_RGB;
-      const back = (4.2 + this.rand() * 4.5) * speedScale;
-      const lat = side * (1.8 + this.rand() * 3.6) + outSign * (1.2 + tier * .52);
+      const c = this.rand() < 0.38 ? c1 : c0;
+      const back = 4.5 + this.rand() * 5.5 + tier * 0.9;
+      const lat = outSign * (0.8 + this.rand() * 2.6) + side * this.rand() * 1.1;
       this.spawnHot(
         wx,
         wy,
         wz,
-        k.vx * 0.45 - this.fkFwdX * back + this.fkRightX * lat,
-        1.6 + this.rand() * (2.6 + tier * 0.9),
-        k.vz * 0.45 - this.fkFwdZ * back + this.fkRightZ * lat,
-        0.13 + this.rand() * 0.06 + tier * 0.028,
-        size,
+        k.vx * 0.82 - this.fkFwdX * back + this.fkRightX * lat,
+        1.1 + this.rand() * (2.7 + tier * 0.6),
+        k.vz * 0.82 - this.fkFwdZ * back + this.fkRightZ * lat,
+        0.09 + this.rand() * 0.08 + tier * 0.012,
+        0.017 + tier * 0.004 + this.rand() * 0.006,
         c[0],
         c[1],
         c[2],
-        tier === 0 ? 0.55 : 1.0,
+        1.0,
         HOT_DRIFT,
-        -15,
-        1.4,
-        0.054 + tier * 0.016,
-        0.45,
+        -11,
+        1.2,
+        0.075 + tier * 0.008,
+        0.6,
         0,
         k.vx,
         k.vz
       );
-      if (this.rand() < starChance) {
-        this.spawnHot(
-          wx + (this.rand() - 0.5) * 0.3,
-          wy + 0.12 + this.rand() * 0.25,
-          wz + (this.rand() - 0.5) * 0.3,
-          k.vx * 0.72 - this.fkFwdX * 1.5,
-          0.9 + this.rand() * 1.4,
-          k.vz * 0.72 - this.fkFwdZ * 1.5,
-          0.14 + this.rand() * 0.1,
-          0.1 + tier * 0.035,
-          c[0],
-          c[1],
-          c[2],
-          1.0,
-          HOT_STAR,
-          -3,
-          2,
-          0,
-          0.6,
-          (this.rand() - 0.5) * 14
-        );
-      }
     }
-    // T3 only: white-hot embers lifting off the tyres (the "about to blow" tell)
-    if (tier === 3 && this.rand() < 0.55) {
+    // Wispy tyre smoke curling off one rear tyre: pale, a breath of the stage colour
+    if (this.rand() < 0.3) {
       const side = this.rand() > 0.5 ? 1 : -1;
+      const g = 0.8 + this.rand() * 0.14;
       this.spawnHot(
-        this.fkX + this.fkRightX * this.fa.rearX * side + this.fkFwdX * this.fa.rearZ,
-        this.fkY + this.fa.rearY + 0.1,
-        this.fkZ + this.fkRightZ * this.fa.rearX * side + this.fkFwdZ * this.fa.rearZ,
-        k.vx * 0.8 + (this.rand() - 0.5) * 2.2,
-        3.2 + this.rand() * 2.6,
-        k.vz * 0.8 + (this.rand() - 0.5) * 2.2,
-        0.22 + this.rand() * 0.12,
-        0.07,
-        TIER3_GOLD_RGB[0],
-        TIER3_GOLD_RGB[1],
-        TIER3_GOLD_RGB[2],
-        1,
-        HOT_STREAK,
-        2.5,
-        1.8,
-        0.05,
-        0.4,
+        this.fkX + this.fkRightX * this.fa.rearX * side + this.fkFwdX * (this.fa.rearZ - 0.18),
+        this.fkY + this.fa.rearY + 0.12,
+        this.fkZ + this.fkRightZ * this.fa.rearX * side + this.fkFwdZ * (this.fa.rearZ - 0.18),
+        k.vx * 0.32 + this.fkRightX * outSign * 0.9,
+        0.5 + this.rand() * 0.6,
+        k.vz * 0.32 + this.fkRightZ * outSign * 0.9,
+        0.4 + this.rand() * 0.22,
+        0.15 + this.rand() * 0.08,
+        g + (c0[0] - g) * 0.14,
+        g + (c0[1] - g) * 0.14,
+        Math.min(1, g + 0.06 + (c0[2] - g) * 0.14),
         0,
-        k.vx,
-        k.vz
+        HOT_SMOKE,
+        0.7,
+        1.7,
+        0,
+        3.3,
+        (this.rand() - 0.5) * 2.4
       );
     }
   }
 
-  /** Tier-up pop at both rear wheels: inked impact burst, flash core, radial shard ring & sparkles. */
+  /**
+   * Tier-up pop at both rear tyres: a tight flash, one sparkle and a fan of needles in the
+   * new stage colour, thrown back and up. Nothing here is larger than the kart.
+   */
   private emitDriftTierUpBurst(k: KartState, tier: 1 | 2 | 3): void {
-    const c0 = TIER_SPARK_RGB[tier];
-    const ringCount = 10 + tier * 5;
+    const c0 = DRIFT_SPARK_RGB[tier];
+    const c1 = DRIFT_SPARK_ALT_RGB[tier];
+    const fan = 8 + tier * 3;
     for (let side = -1; side <= 1; side += 2) {
       const wx = this.fkX + this.fkRightX * this.fa.rearX * side + this.fkFwdX * this.fa.rearZ;
-      const wy = this.fkY + this.fa.rearY + 0.2;
+      const wy = this.fkY + this.fa.rearY + 0.1;
       const wz = this.fkZ + this.fkRightZ * this.fa.rearX * side + this.fkFwdZ * this.fa.rearZ;
-      // Flash core, then the inked comic pop on top of it (bigger + longer every tier)
-      this.spawnHot(wx, wy, wz, k.vx * 0.8, 0, k.vz * 0.8, 0.15 + tier * 0.02, 0.5 + tier * 0.16, c0[0], c0[1], c0[2], 1, HOT_FLASH, 0, 0, 0, 1.6);
-      this.spawnImpactBurst(wx, wy, wz, k.vx, 0, k.vz, 0.2 + tier * 0.03, 0.22 + tier * 0.09, 2.1, c0[0], c0[1], c0[2], side * 3.2);
-      if (tier === 3) {
-        // T3 double pop: a gold echo a beat later
-        this.spawnImpactBurst(wx, wy + 0.1, wz, k.vx, 0, k.vz, 0.2, 0.26, 2.3, TIER3_GOLD_RGB[0], TIER3_GOLD_RGB[1], TIER3_GOLD_RGB[2], -side * 3.2, 0.07);
-      }
-      // Radial streak ring
-      for (let s = 0; s < ringCount; s++) {
-        const ang = (s / ringCount) * Math.PI * 2 + (this.rand() - 0.5) * 0.3;
-        const spd = 5 + this.rand() * (4 + tier * 2);
-        const c = tier === 3 && s % 2 === 1 ? TIER3_GOLD_RGB : c0;
+      this.spawnHot(wx, wy, wz, k.vx, 0, k.vz, 0.13 + tier * 0.015, 0.26 + tier * 0.07, c0[0], c0[1], c0[2], 1, HOT_FLASH, 0, 0, 0, 1.5);
+      this.spawnHot(wx, wy + 0.12, wz, k.vx, 0.6, k.vz, 0.2 + tier * 0.02, 0.2 + tier * 0.06, c1[0], c1[1], c1[2], 1, HOT_STAR, 0, 0, 0, 0.5, side * 7);
+      for (let s = 0; s < fan; s++) {
+        // Half-disc fan behind the tyre (never forward into the bodywork)
+        const ang = (s / (fan - 1) - 0.5) * Math.PI * 1.1 + (this.rand() - 0.5) * 0.2;
+        const spd = 6 + this.rand() * (4 + tier * 1.5);
+        const lat = Math.sin(ang) * spd;
+        const back = Math.cos(ang) * spd;
+        const c = s % 3 === 2 ? c1 : c0;
         this.spawnHot(
           wx,
           wy,
           wz,
-          k.vx * 0.6 + Math.cos(ang) * spd,
-          2.5 + this.rand() * (3 + tier),
-          k.vz * 0.6 + Math.sin(ang) * spd,
-          0.2 + this.rand() * 0.12 + tier * 0.03,
-          0.052 + tier * 0.018,
+          k.vx * 0.86 - this.fkFwdX * back + this.fkRightX * lat,
+          2.2 + this.rand() * (3 + tier),
+          k.vz * 0.86 - this.fkFwdZ * back + this.fkRightZ * lat,
+          0.16 + this.rand() * 0.1 + tier * 0.02,
+          0.022 + tier * 0.005,
           c[0],
           c[1],
           c[2],
           1,
           HOT_DRIFT,
-          -13,
-          1.6,
-          0.05 + tier * 0.008,
-          0.4,
+          -12,
+          1.5,
+          0.07 + tier * 0.006,
+          0.5,
           0,
           k.vx,
           k.vz
-        );
-      }
-      // Sparkles
-      for (let s = 0; s < 1 + tier; s++) {
-        this.spawnHot(
-          wx + (this.rand() - 0.5) * 0.8,
-          wy + this.rand() * 0.6,
-          wz + (this.rand() - 0.5) * 0.8,
-          k.vx * 0.8,
-          1 + this.rand() * 2,
-          k.vz * 0.8,
-          0.2 + this.rand() * 0.12,
-          0.24 + tier * 0.09,
-          c0[0],
-          c0[1],
-          c0[2],
-          1,
-          HOT_STAR,
-          -2,
-          1.5,
-          0,
-          0.45,
-          (this.rand() - 0.5) * 10
         );
       }
     }
@@ -1404,7 +2361,7 @@ export class VfxAndEntityPool {
       const ez = this.fkZ + this.fkRightZ * fa.exX * side + this.fkFwdZ * fa.exZ;
       const hx = this.fkRightX * fa.dirR * side + this.fkFwdX * fa.dirF;
       const hz = this.fkRightZ * fa.dirR * side + this.fkFwdZ * fa.dirF;
-      this.spawnHot(ex, ey, ez, k.vx * 0.9, 0, k.vz * 0.9, 0.13, 0.46 * fa.plumeWidth, r, g, b, 1, HOT_FLASH, 0, 0, 0, 1.6);
+      this.spawnHot(ex, ey, ez, k.vx * 0.9, 0, k.vz * 0.9, 0.11, 0.26 * fa.plumeWidth, r, g, b, 1, HOT_FLASH, 0, 0, 0, 1.6);
       for (let e = 0; e < count; e++) {
         const back = 9 + this.rand() * 10;
         const spread = (this.rand() - 0.5) * 2.6;
@@ -1417,7 +2374,7 @@ export class VfxAndEntityPool {
           0.4 + this.rand() * 1.6 + up * back,
           k.vz * 0.5 + hz * back + this.fkRightZ * spread,
           0.16 + this.rand() * 0.14,
-          0.09 + this.rand() * 0.05,
+          0.04 + this.rand() * 0.025,
           hotCore ? 1.0 : r,
           hotCore ? 0.94 : g,
           hotCore ? 0.7 : b,
@@ -1435,7 +2392,7 @@ export class VfxAndEntityPool {
     }
   }
 
-  /** Weapon explosion: flash cores, crisp shock rings, hot debris streaks, voxel debris & smoke. */
+  /** Weapon explosion: flash cores, crisp shock rings, hot debris streaks, debris puffs & smoke. */
   private emitExplosionBurst(x: number, y: number, z: number, radius: number): void {
     const rad = Math.max(4.5, radius);
     const cy = y + 0.8;
@@ -1492,7 +2449,7 @@ export class VfxAndEntityPool {
         (this.rand() - 0.5) * 8
       );
     }
-    // Chunky voxel debris (charred + glowing chunks)
+    // Debris puffs (charred + glowing chunks)
     for (let c = 0; c < 12; c++) {
       const ang = this.rand() * Math.PI * 2;
       const spd = 4 + this.rand() * 7;
@@ -1706,8 +2663,11 @@ export class VfxAndEntityPool {
   }
 
   /**
-   * Fires dramatic vertical/tilted forward-facing sonic boom ring(s) + twin
-   * streaming afterburner ember ribbons from the kart's dual exhaust pipes!
+   * Boost / Mini-Turbo kick. Deliberately small and behind the kart: a thin flat rim pulse on
+   * the ground that rides with the kart, a few speed-streak needles down both flanks and the
+   * exhaust plasma burst (the attached plumes in writeFlamePlumes do the rest). There is no
+   * expanding ring or shell here: anything left standing in the world is flown through by
+   * the chase camera 7 m behind, which is what used to fill the screen with a cyan dome.
    */
   private emitBoostSonicAndAfterburners(
     k: KartState,
@@ -1718,50 +2678,50 @@ export class VfxAndEntityPool {
     doubleRing: boolean,
     emberCount: number
   ): void {
-    const fwdX = Math.sin(k.yaw);
-    const fwdZ = Math.cos(k.yaw);
+    this.setKartFrame(k, this.frameAlpha);
+    const fa = this.fa;
+    const ax = this.fkX + this.fkFwdX * fa.rearZ * 0.6;
+    const az = this.fkZ + this.fkFwdZ * fa.rearZ * 0.6;
 
-    // Primary forward-facing tilted sonic boom ring (kart blasts right through it!)
-    this.spawnShockwave(
-      k.x - fwdX * 0.45,
-      k.y + 0.95,
-      k.z - fwdZ * 0.45,
-      ringRadius,
-      r,
-      g,
-      b,
-      0.34,
-      1,
-      k.yaw,
-      0.16,
-      fwdX * 3.5,
-      0.35,
-      fwdZ * 3.5,
-      0.65
-    );
-
+    // Clean rim pulse: tyre-height, kart-sized, gone in a fifth of a second
+    const rim = Math.min(1.85, 0.95 + ringRadius * 0.2);
+    this.spawnShockwave(ax, this.fkY + 0.09, az, rim, r, g, b, 0.2, 0, 0, 0, k.vx, 0, k.vz, 0.5);
     if (doubleRing) {
-      this.spawnShockwave(
-        k.x - fwdX * 1.15,
-        k.y + 0.9,
-        k.z - fwdZ * 1.15,
-        ringRadius * 0.72,
-        1.0,
-        0.96,
-        0.82,
-        0.26,
+      this.spawnShockwave(ax, this.fkY + 0.11, az, rim * 0.66, 1.0, 0.97, 0.88, 0.15, 0, 0, 0, k.vx, 0, k.vz, 0.35);
+    }
+
+    // Speed-streak flashes: thin needles rushing back past both flanks, low and behind the axle
+    const streaks = Math.min(10, 3 + Math.floor(emberCount / 3));
+    for (let s = 0; s < streaks; s++) {
+      const side = s % 2 === 0 ? -1 : 1;
+      const lat = side * (fa.rearX + 0.1 + this.rand() * 0.5);
+      const along = fa.rearZ + this.rand() * 1.1;
+      const white = s % 3 === 0;
+      this.spawnHot(
+        this.fkX + this.fkRightX * lat + this.fkFwdX * along,
+        this.fkY + 0.14 + this.rand() * 0.5,
+        this.fkZ + this.fkRightZ * lat + this.fkFwdZ * along,
+        k.vx * 0.5 - this.fkFwdX * (3 + this.rand() * 4),
+        0.2 + this.rand() * 0.5,
+        k.vz * 0.5 - this.fkFwdZ * (3 + this.rand() * 4),
+        0.14 + this.rand() * 0.1,
+        0.02 + this.rand() * 0.012,
+        white ? 1.0 : r,
+        white ? 0.98 : g,
+        white ? 0.92 : b,
         1,
-        k.yaw,
-        0.12,
-        fwdX * 1.5,
-        0.2,
-        fwdZ * 1.5,
-        0.48
+        HOT_DRIFT,
+        0,
+        0.6,
+        0.05,
+        0.7,
+        0,
+        k.vx,
+        k.vz
       );
     }
 
     // Twin hot afterburner streak bursts + nozzle flashes from the exhaust pipes
-    this.setKartFrame(k, this.frameAlpha);
     this.emitExhaustBurst(k, Math.max(2, Math.floor(emberCount / 2)), r, g, b);
   }
 
@@ -1848,6 +2808,10 @@ export class VfxAndEntityPool {
     this.skidMarks.reset();
     this.lastProcessedTick = -1;
     this.emitAccum = 0;
+    this.balloonLive.fill(0);
+    this.balloonPrevHp.fill(0);
+    this.balloonMesh.count = 0;
+    this.balloonLines.visible = false;
     this.pickupsSeeded = false;
     this.prevPickupIds.fill(-1);
     this.prevPickupLive.fill(0);
@@ -2034,8 +2998,8 @@ export class VfxAndEntityPool {
             gt === GroundType.Sand ||
             gt === GroundType.Snow
           ) {
-            // Chunky voxel off-road kick-up from both rear wheels, tinted by surface
-            const chunks = this.rand() < (isDrifting ? 0.4 : 0.75) ? 1 : 0;
+            // Off-road clod kick-up from both rear wheels, tinted by surface
+            const chunks = !isDrifting && this.rand() < 0.75 ? 1 : 0;
             const speedK = Math.min(1.4, absSpd / 22);
             for (let c = 0; c < chunks; c++) {
               const side = this.rand() > 0.5 ? -1 : 1;
@@ -2050,7 +3014,7 @@ export class VfxAndEntityPool {
                 1.4 + this.rand() * 2.2,
                 k.vz * 0.35 - fwdZ * back + rightZ * lat,
                 0.3 + this.rand() * 0.22,
-                (0.16 + this.rand() * 0.16) * (isDrifting ? .42 : 1),
+                0.16 + this.rand() * 0.16,
                 this.tintR,
                 this.tintG,
                 this.tintB,
@@ -2117,24 +3081,24 @@ export class VfxAndEntityPool {
             const k = this.findKartById(state, ev.kartId);
             if (!k) break;
             this.setKartFrame(k, alpha);
-            const c = TIER_SPARK_RGB[ev.tier];
+            const c = DRIFT_SPARK_RGB[ev.tier];
 
-            // Compact shockwave ring around rear tires so each tier pops!
+            // Thin rim pulse on the ground at the rear axle (rides with the kart)
             this.spawnShockwave(
               this.fkX + this.fkFwdX * this.fa.rearZ,
-              this.fkY + 0.22,
+              this.fkY + 0.1,
               this.fkZ + this.fkFwdZ * this.fa.rearZ,
-              1.85 + ev.tier * 0.52,
+              1.15 + ev.tier * 0.2,
               c[0],
               c[1],
               c[2],
-              0.26,
+              0.2,
               0,
               0,
               0,
-              k.vx * 0.8,
+              k.vx,
               0,
-              k.vz * 0.8,
+              k.vz,
               0.4
             );
             this.emitDriftTierUpBurst(k, ev.tier);
@@ -2143,11 +3107,11 @@ export class VfxAndEntityPool {
 
           case 'kart_trick': {
             // Snappy mid-air trick burst: golden-cyan starburst sparkles + rising trick ring!
-            this.spawnShockwave(ev.x, ev.y + 0.85, ev.z, 3.6, 1.0, 0.88, 0.22, 0.36, 2);
             {
               // Inked "ba-ba-bam" triple pop riding with the kart (gold -> cyan -> hot pink),
               // each hollowing into a spiky ring so the trick pose stays readable inside it
               const tk = this.findKartById(state, ev.kartId);
+              this.spawnShockwave(ev.x, ev.y + 0.85, ev.z, 2.6, 1.0, 0.88, 0.22, 0.3, 2, 0, 0, tk ? tk.vx : 0, 1.5, tk ? tk.vz : 0);
               const tvx = tk ? tk.vx : 0;
               const tvy = tk ? tk.vy * 0.7 : 0;
               const tvz = tk ? tk.vz : 0;
@@ -2243,12 +3207,9 @@ export class VfxAndEntityPool {
             if (kIdx >= 0 && kIdx < MAX_FX_KARTS) {
               this.flameKick[kIdx] = Math.max(this.flameKick[kIdx], 0.6 + ev.tier * 0.22);
             }
-            if (ev.tier === 1) {
-              this.emitBoostSonicAndAfterburners(k, 0.12, 0.95, 1.0, 2.7, false, 12);
-            } else if (ev.tier === 2) {
-              this.emitBoostSonicAndAfterburners(k, 0.22, 1.0, 0.44, 3.3, true, 16);
-            } else {
-              this.emitBoostSonicAndAfterburners(k, 1.0, 0.44, 0.12, 4.0, true, 22);
+            {
+              const c = DRIFT_SPARK_RGB[Math.max(1, Math.min(3, ev.tier | 0))];
+              this.emitBoostSonicAndAfterburners(k, c[0], c[1], c[2], 2.4 + ev.tier * 0.5, ev.tier >= 2, 10 + ev.tier * 4);
             }
             break;
           }
@@ -2781,9 +3742,9 @@ export class VfxAndEntityPool {
               1,
               k.yaw,
               0.08,
-              fwdX * 5.0,
+              k.vx + fwdX * 5.0,
               0,
-              fwdZ * 5.0,
+              k.vz + fwdZ * 5.0,
               0.6
             );
             for (let s = 0; s < 14; s++) {
@@ -2836,6 +3797,9 @@ export class VfxAndEntityPool {
 
     // 3. Sync Pickups (detect Item Box shatter + gate/jewel/enemy bursts & animate!)
     this.syncPickups(state.pickups, timeSec);
+
+    // 3b. Battle balloons: spring-lagged glossy teardrops on tether strings
+    this.syncBalloons(state, safeDt, alpha, timeSec);
 
     // 4. Sync Mission Boss (angry breathing pulse + white/crimson damage flash!)
     this.syncBoss(state, safeDt, timeSec);
@@ -2950,7 +3914,7 @@ export class VfxAndEntityPool {
 
     // 8. Hot additive FX (sparks / stars / flashes) + attached turbo flame plumes
     let hotCount = this.integrateHot(safeDt);
-    hotCount = this.writeDriftCharge(state, alpha, timeSec, hotCount);
+    hotCount = this.writeDriftCones(state, alpha, timeSec, hotCount);
     hotCount = this.writeFlamePlumes(state, alpha, timeSec, hotCount);
     this.hotMesh.count = hotCount;
     if (hotCount > 0) {
@@ -2960,7 +3924,7 @@ export class VfxAndEntityPool {
       this.hotParamsAttr.needsUpdate = true;
     }
 
-    // 9. Chunky voxel dust / debris
+    // 9. Dust / debris puffs
     this.integrateDust(safeDt);
   }
 
@@ -3048,6 +4012,9 @@ export class VfxAndEntityPool {
         inten = 1 - t * t;
         if (Math.sin(age * 42 + d[o + H_SEED] * 3) < 0) width *= 0.74;
         if (t > 0.78) width *= 0.6;
+      } else if (shape === HOT_SMOKE) {
+        // Wisp: breathes in over the first sixth of its life, then thins out as it spreads
+        inten = Math.min(1, t * 6) * (1 - t);
       } else if (shape === HOT_BURST) {
         // Impact burst: ease-out pop, solid for the first beat, then hollows to nothing
         const e = 1 - (1 - t) * (1 - t);
@@ -3079,47 +4046,56 @@ export class VfxAndEntityPool {
   }
 
   /**
-   * Attached drift charge stars: one inked, spinning spark star behind each rear tyre
-   * while a mini-turbo tier is banked. Size, colour and flicker escalate with the tier
-   * (T1 small cyan, T2 green, T3 big orange strobing gold), so the charge level reads
-   * at a glance. Written straight into the instance buffers (never lags the kart).
+   * Attached rear-tyre spark cones: a fan of razor needles pinned to each rear contact patch
+   * for as long as the kart is sliding, written straight into the instance buffers so the
+   * cone never lags the tyre at any frame rate. Needle count, reach and paint escalate with
+   * the drift stage (warm white bite -> cyan-blue -> orange-gold -> magenta-purple); the
+   * fan re-rolls 30 times a second from a hash of time, so it crackles without any state.
    */
-  private writeDriftCharge(state: SimState, alpha: number, timeSec: number, start: number): number {
+  private writeDriftCones(state: SimState, alpha: number, timeSec: number, start: number): number {
     let n = start;
-    // Hand-animated on twos: scale + rotation step at 12 fps instead of tweening
-    const beat = Math.floor(timeSec * 12);
+    const beat = Math.floor(timeSec * 30);
     for (let i = 0; i < state.karts.length && i < MAX_FX_KARTS; i++) {
       const k = state.karts[i];
       if (!k.alive || k.battleEliminated || k.respawnTimer > 0) continue;
+      if (k.driftState === 'none' || !k.grounded || Math.abs(k.forwardSpeed) <= 6) continue;
       const tier = Math.max(0, Math.min(3, k.driftTier | 0));
-      if (tier === 0 || k.driftState === 'none' || !k.grounded || Math.abs(k.forwardSpeed) <= 6) continue;
-      if (n + 2 > MAX_HOT) break;
+      const needles = 3 + tier;
+      if (n + (needles + 1) * 2 > MAX_HOT) break;
 
       this.setKartFrame(k, alpha);
       const fa = this.fa;
+      const outSign = k.driftState === 'left' ? 1 : -1;
+      const c0 = DRIFT_SPARK_RGB[tier];
+      const c1 = DRIFT_SPARK_ALT_RGB[tier];
+      const reach = 0.34 + tier * 0.15;
+      const width = 0.02 + tier * 0.005;
       for (let side = -1; side <= 1; side += 2) {
-        const odd = (beat + i + (side > 0 ? 1 : 0)) % 2 === 1;
-        const c = tier === 3 && odd ? TIER3_GOLD_RGB : TIER_SPARK_RGB[tier];
-        const size = (0.13 + tier * 0.06) * (odd ? 1 : 0.8);
-        // Just behind the contact patch so the tyre never swallows it
-        const back = fa.rearZ - 0.2;
-        this.writeHotInstance(
-          n++,
-          this.fkX + this.fkRightX * fa.rearX * side + this.fkFwdX * back,
-          this.fkY + fa.rearY + 0.14,
-          this.fkZ + this.fkRightZ * fa.rearX * side + this.fkFwdZ * back,
-          0,
-          0,
-          0,
-          size,
-          c[0],
-          c[1],
-          c[2],
-          1,
-          1,
-          HOT_BURST,
-          beat * 0.55 * side + i
-        );
+        const px = this.fkX + this.fkRightX * fa.rearX * side + this.fkFwdX * fa.rearZ;
+        const py = this.fkY + fa.rearY + 0.03;
+        const pz = this.fkZ + this.fkRightZ * fa.rearX * side + this.fkFwdZ * fa.rearZ;
+        for (let j = 0; j < needles; j++) {
+          // Cheap integer hash -> three stable 0..1 rolls per needle per beat
+          let h = (beat * 73856093) ^ ((i * 2 + (side > 0 ? 1 : 0)) * 19349663) ^ (j * 83492791);
+          h = Math.imul(h ^ (h >>> 13), 1274126177);
+          const r0 = ((h >>> 0) & 1023) / 1023;
+          const r1 = ((h >>> 10) & 1023) / 1023;
+          const r2 = ((h >>> 20) & 1023) / 1023;
+          const back = 0.72 + 0.28 * r0;
+          const up = 0.14 + 0.5 * r1;
+          const lat = outSign * (0.18 + 0.55 * r2) + side * 0.08;
+          const inv = 1 / Math.sqrt(back * back + up * up + lat * lat);
+          const half = reach * (0.55 + 0.75 * r0) * 0.5;
+          const dx = (-this.fkFwdX * back + this.fkRightX * lat) * inv * half;
+          const dy = up * inv * half;
+          const dz = (-this.fkFwdZ * back + this.fkRightZ * lat) * inv * half;
+          const c = j % 3 === 1 ? c1 : c0;
+          // Tail pinned on the contact patch, head out along the cone
+          this.writeHotInstance(n++, px + dx, py + dy, pz + dz, dx, dy, dz, width * (0.8 + 0.4 * r1), c[0], c[1], c[2], 1, 1, HOT_DRIFT, 0);
+        }
+        // White-hot bite where rubber meets road
+        const flick = (beat + i + (side > 0 ? 1 : 0)) % 2 === 0 ? 1 : 0.78;
+        this.writeHotInstance(n++, px, py + 0.04, pz, 0, 0, 0, (0.085 + tier * 0.028) * flick, c0[0], c0[1], c0[2], 1, 0.9, HOT_FLASH, beat * 0.9 * side);
       }
     }
     return n;
@@ -3144,11 +4120,13 @@ export class VfxAndEntityPool {
 
       this.setKartFrame(k, alpha);
       const tier = Math.max(1, Math.min(3, k.boostTier | 0));
-      const tierScale = golden ? 1.45 : tier === 3 ? 1.6 : tier === 2 ? 1.28 : 1.0;
+      const tierScale = golden ? 1.3 : tier === 3 ? 1.36 : tier === 2 ? 1.18 : 1.0;
       const remain = golden ? 1 : Math.min(1, k.boostTimer / 0.9);
       const trick = this.flameTrick[i];
-      const baseLen = 1.12 * tierScale * (0.3 + 0.7 * remain) + kick * 1.0;
-      const baseWidth = (0.19 + 0.035 * tier) * (1 + kick * 0.35);
+      // Kept short and slim: the chase camera sits right behind the pipes, so a long fat plume
+      // would paint over the kart itself
+      const baseLen = 0.7 * tierScale * (0.35 + 0.65 * remain) + kick * 0.34;
+      const baseWidth = (0.115 + 0.016 * tier) * (1 + kick * 0.18);
 
       // Paint: tier palette, washed toward white-gold while a trick landing burns off
       const fc = FLAME_RGB[golden ? FLAME_GOLDEN : tier - 1];
@@ -3198,7 +4176,7 @@ export class VfxAndEntityPool {
           0,
           0,
           0,
-          plumeWidth * (1.5 + 0.25 * f3) * (1 + kick * 0.4),
+          plumeWidth * (1.25 + 0.2 * f3) * (1 + kick * 0.2),
           mr,
           mg,
           mb,
@@ -3219,10 +4197,9 @@ export class VfxAndEntityPool {
     return n;
   }
 
-  /** Integrates chunky voxel dust / debris and writes the InstancedMesh. */
+  /** Integrates dust / debris puffs and writes the InstancedMesh. */
   private integrateDust(dt: number): void {
     const d = this.dust;
-    const stepRot = Math.PI / 8;
     let n = 0;
     this.dummy.rotation.order = 'YXZ';
     for (let i = 0; i < MAX_DUST; i++) {
@@ -3256,17 +4233,14 @@ export class VfxAndEntityPool {
       }
 
       const t = age / life;
-      // Quick pop-in, then shrink in 4 hard pixel steps (no soft blob fade)
+      // Quick pop-in, a breath of growth, then the puff shrinks away (it never tumbles:
+      // the baked lit crown stays on top, so it reads as a soft clod and not a block)
       const pop = t < 0.12 ? 0.6 + (0.4 * t) / 0.12 : 1;
-      const stepped = Math.ceil((1 - t) * 4) / 4;
-      const sc = d[o + D_SIZE] * pop * stepped;
-      // Snappy quantized tumble (22.5 degree increments)
-      const yaw = Math.round((d[o + D_ROT] + d[o + D_TUMBLE] * age) / stepRot) * stepRot;
-      const pitch = Math.round((d[o + D_TUMBLE] * age * 0.6) / stepRot) * stepRot;
+      const sc = d[o + D_SIZE] * pop * (1 + 0.35 * t) * (1 - t * t);
 
-      this.dummy.position.set(d[o + D_X], d[o + D_Y] + sc * 0.5, d[o + D_Z]);
-      this.dummy.rotation.set(pitch, yaw, 0);
-      this.dummy.scale.set(sc, sc, sc);
+      this.dummy.position.set(d[o + D_X], d[o + D_Y] + sc * 0.42, d[o + D_Z]);
+      this.dummy.rotation.set(0, d[o + D_ROT] + d[o + D_TUMBLE] * age * 0.15, 0);
+      this.dummy.scale.set(sc, sc * 0.8, sc);
       this.dummy.updateMatrix();
       this.dustMesh.setMatrixAt(n, this.dummy.matrix);
       // Tints are authored in display space; convert so the sRGB output matches exactly
@@ -3440,9 +4414,8 @@ export class VfxAndEntityPool {
           this.dummy.scale.setScalar(boxPulse);
           this.dummy.updateMatrix();
           this.itemBoxMesh.setMatrixAt(boxCount, this.dummy.matrix);
-          // Subtle pastel-rainbow iridescent hue shimmer preserving crystal-clear '?' legibility
-          this.tmpCol.setHSL((timeSec * 0.28 + pk.id * 0.19) % 1.0, 0.32, 0.94);
-          this.itemBoxMesh.setColorAt(boxCount, this.tmpCol);
+          // The emblem shader only reads translation + scale: it always faces the camera
+          this.itemEmblemMesh.setMatrixAt(boxCount, this.dummy.matrix);
           boxCount++;
           break;
         }
@@ -3469,16 +4442,11 @@ export class VfxAndEntityPool {
           const phase = timeSec * 4.2 + pk.id;
           const bob = Math.sin(phase) * 0.18;
           const sq = 1.0 + Math.cos(phase * 2.0) * 0.07;
-          this.dummy.position.set(pk.x, pk.y + 0.92 + bob, pk.z);
-          this.dummy.rotation.set(0, timeSec * 2.4 + pk.id, 0);
-          this.dummy.scale.set(1.0 / Math.sqrt(sq), sq, 1.0 / Math.sqrt(sq));
+          this.dummy.position.set(pk.x, pk.y + 0.24 + bob, pk.z);
+          this.dummy.rotation.set(0.1, timeSec * 2.4 + pk.id, 0);
+          this.dummy.scale.set(0.92 / Math.sqrt(sq), 0.92 * sq, 0.92 / Math.sqrt(sq));
           this.dummy.updateMatrix();
-          this.shroomCapMesh.setMatrixAt(shroomCount, this.dummy.matrix);
-
-          this.dummy.position.set(pk.x, pk.y + 0.56 + bob, pk.z);
-          this.dummy.scale.setScalar(1.0);
-          this.dummy.updateMatrix();
-          this.shroomStemMesh.setMatrixAt(shroomCount, this.dummy.matrix);
+          this.shroomMesh.setMatrixAt(shroomCount, this.dummy.matrix);
           shroomCount++;
           break;
         }
@@ -3536,16 +4504,17 @@ export class VfxAndEntityPool {
 
     this.itemBoxMesh.count = boxCount;
     this.itemBoxMesh.instanceMatrix.needsUpdate = true;
-    if (this.itemBoxMesh.instanceColor) this.itemBoxMesh.instanceColor.needsUpdate = true;
+    this.itemEmblemMesh.count = boxCount;
+    this.itemEmblemMesh.instanceMatrix.needsUpdate = true;
+    this.itemBoxMat.uniforms.uTime.value = timeSec;
+    this.itemEmblemMat.uniforms.uTime.value = timeSec;
 
     this.ringMesh.count = ringCount;
     this.ringMesh.instanceMatrix.needsUpdate = true;
     if (this.ringMesh.instanceColor) this.ringMesh.instanceColor.needsUpdate = true;
 
-    this.shroomCapMesh.count = shroomCount;
-    this.shroomCapMesh.instanceMatrix.needsUpdate = true;
-    this.shroomStemMesh.count = shroomCount;
-    this.shroomStemMesh.instanceMatrix.needsUpdate = true;
+    this.shroomMesh.count = shroomCount;
+    this.shroomMesh.instanceMatrix.needsUpdate = true;
 
     this.jewelMesh.count = jewelCount;
     this.jewelMesh.instanceMatrix.needsUpdate = true;
@@ -3562,6 +4531,181 @@ export class VfxAndEntityPool {
     }
   }
 
+  /** Latex shreds + a snap flash where a balloon just burst. */
+  private emitBalloonPop(x: number, y: number, z: number, slot: number, vx: number, vz: number): void {
+    const c = BALLOON_RGB[slot % BALLOON_RGB.length];
+    this.spawnHot(x, y, z, vx, 0, vz, 0.12, 0.42, 1.0, 1.0, 1.0, 1, HOT_FLASH, 0, 0, 0, 1.4);
+    this.spawnHot(x, y, z, vx, 0, vz, 0.2, 0.5, c[0], c[1], c[2], 0.4, HOT_BURST, 0, 0, 0, 1.2, 0.6);
+    for (let s = 0; s < 9; s++) {
+      const ang = (s / 9) * Math.PI * 2 + this.rand();
+      const spd = 2.4 + this.rand() * 2.6;
+      this.spawnParticle(
+        x,
+        y,
+        z,
+        vx * 0.6 + Math.cos(ang) * spd,
+        1.2 + this.rand() * 2.8,
+        vz * 0.6 + Math.sin(ang) * spd,
+        0.34 + this.rand() * 0.18,
+        0.5,
+        c[0],
+        c[1],
+        c[2],
+        -11,
+        1.5,
+        0.35,
+        1.8
+      );
+    }
+  }
+
+  /**
+   * Battle HP balloons. Each balloon is a damped spring chasing its fanned-out rest pose above
+   * the rear bumper, so the cluster lags, swings through corners and settles; the tether is a
+   * short curve from the bumper to the knot. State lives in flat typed arrays (no allocations).
+   */
+  private syncBalloons(state: SimState, dt: number, alpha: number, timeSec: number): void {
+    let count = 0;
+    let verts = 0;
+    const battle = state.mode === 'battle';
+    const P = this.balloonPos;
+    const V = this.balloonVel;
+    const lp = this.balloonLinePos;
+    const S = BALLOON_SCALE;
+    for (let i = 0; i < state.karts.length && i < MAX_FX_KARTS; i++) {
+      const k = state.karts[i];
+      const live = battle && k.alive && !k.battleEliminated;
+      const hp = live ? Math.min(BALLOONS_PER_KART, Math.max(0, k.hp | 0)) : 0;
+      const prevHp = this.balloonPrevHp[i];
+      if (hp === 0 && prevHp === 0) continue;
+
+      // Every balloon just lost pops where it was floating
+      for (let b = hp; b < prevHp; b++) {
+        const slot = i * BALLOONS_PER_KART + b;
+        if (this.balloonLive[slot] === 1) {
+          this.emitBalloonPop(P[slot * 3], P[slot * 3 + 1], P[slot * 3 + 2], b, k.vx, k.vz);
+        }
+        this.balloonLive[slot] = 0;
+      }
+      this.balloonPrevHp[i] = hp;
+      if (hp === 0) continue;
+
+      this.setKartFrame(k, alpha);
+      const fa = this.fa;
+      const back = fa.rearZ - 0.1;
+      const ax = this.fkX + this.fkFwdX * back;
+      const ay = this.fkY + fa.rearY + 0.5;
+      const az = this.fkZ + this.fkFwdZ * back;
+      // Strings tip forward over the seat at rest and stand upright at speed, so the cluster
+      // never drifts back into the rear-view mirror camera
+      const lean = 0.12 - Math.min(0.12, Math.abs(k.forwardSpeed) * 0.005);
+
+      for (let b = 0; b < hp; b++) {
+        const slot = i * BALLOONS_PER_KART + b;
+        const o = slot * 3;
+        const spread = (b - (hp - 1) * 0.5) * 0.44;
+        const phase = timeSec * 2.7 + b * 1.35 + k.id * 0.7;
+        // Rest pose: fanned above the bumper, leaning back with speed, bobbing gently
+        const lat = spread + Math.cos(phase * 0.75) * 0.07;
+        const dx = this.fkRightX * lat + this.fkFwdX * lean;
+        const dz = this.fkRightZ * lat + this.fkFwdZ * lean;
+        const len = (BALLOON_STRING_LEN + Math.sin(phase) * 0.06 - Math.abs(spread) * 0.14) / Math.hypot(dx, 1, dz);
+        const tx = ax + dx * len;
+        const ty = ay + len;
+        const tz = az + dz * len;
+
+        const ox = P[o] - tx;
+        const oy = P[o + 1] - ty;
+        const oz = P[o + 2] - tz;
+        if (this.balloonLive[slot] === 0 || ox * ox + oy * oy + oz * oz > 36) {
+          // First frame / respawn teleport: start at rest, moving with the kart
+          P[o] = tx;
+          P[o + 1] = ty;
+          P[o + 2] = tz;
+          V[o] = k.vx;
+          V[o + 1] = 0;
+          V[o + 2] = k.vz;
+          this.balloonLive[slot] = 1;
+        } else {
+          V[o] += (-ox * 90 - (V[o] - k.vx) * 10) * dt;
+          V[o + 1] += (-oy * 90 - V[o + 1] * 10) * dt;
+          V[o + 2] += (-oz * 90 - (V[o + 2] - k.vz) * 10) * dt;
+          P[o] += V[o] * dt;
+          P[o + 1] += V[o + 1] * dt;
+          P[o + 2] += V[o + 2] * dt;
+        }
+        // The string stays taut: never further from the bumper than its length
+        let ex = P[o] - ax;
+        let ey = Math.max(0.7, P[o + 1] - ay);
+        let ez = P[o + 2] - az;
+        let el = Math.hypot(ex, ey, ez);
+        const maxLen = BALLOON_STRING_LEN * 1.06;
+        if (el > maxLen) {
+          const s = maxLen / el;
+          ex *= s;
+          ey *= s;
+          ez *= s;
+          el = maxLen;
+        }
+        P[o] = ax + ex;
+        P[o + 1] = ay + ey;
+        P[o + 2] = az + ez;
+
+        // Teardrop points away from the bumper along its string
+        this.balloonAxis.set(ex / el, ey / el, ez / el);
+        const sq = Math.sin(phase * 2.3) * 0.035;
+        this.dummy.position.set(P[o], P[o + 1], P[o + 2]);
+        this.dummy.quaternion.setFromUnitVectors(BALLOON_UP, this.balloonAxis);
+        this.dummy.scale.set(S * (1 - sq * 0.5), S * (1 + sq), S * (1 - sq * 0.5));
+        this.dummy.updateMatrix();
+        this.balloonMesh.setMatrixAt(count, this.dummy.matrix);
+        const c = BALLOON_LIN[b % BALLOON_LIN.length];
+        this.tmpCol.setRGB(c[0], c[1], c[2]);
+        this.balloonMesh.setColorAt(count, this.tmpCol);
+        count++;
+
+        // Tether: bumper -> knot, bowed by the swing so it never reads as a rigid stick
+        const knot = BALLOON_KNOT_Y * S * (1 + sq);
+        const kx = P[o] + this.balloonAxis.x * knot;
+        const ky = P[o + 1] + this.balloonAxis.y * knot;
+        const kz = P[o + 2] + this.balloonAxis.z * knot;
+        const bow = Math.sin(phase * 1.3) * 0.07;
+        const cx = (ax + kx) * 0.5 + this.fkRightX * bow - (V[o] - k.vx) * 0.035;
+        const cy = (ay + ky) * 0.5 - 0.05;
+        const cz = (az + kz) * 0.5 + this.fkRightZ * bow - (V[o + 2] - k.vz) * 0.035;
+        let px = ax;
+        let py = ay;
+        let pz = az;
+        for (let sgm = 1; sgm <= BALLOON_STRING_SEGS; sgm++) {
+          const t = sgm / BALLOON_STRING_SEGS;
+          const u = 1 - t;
+          const qx = u * u * ax + 2 * u * t * cx + t * t * kx;
+          const qy = u * u * ay + 2 * u * t * cy + t * t * ky;
+          const qz = u * u * az + 2 * u * t * cz + t * t * kz;
+          lp[verts * 3] = px;
+          lp[verts * 3 + 1] = py;
+          lp[verts * 3 + 2] = pz;
+          lp[verts * 3 + 3] = qx;
+          lp[verts * 3 + 4] = qy;
+          lp[verts * 3 + 5] = qz;
+          verts += 2;
+          px = qx;
+          py = qy;
+          pz = qz;
+        }
+      }
+    }
+    this.dummy.rotation.set(0, 0, 0);
+    this.balloonMesh.count = count;
+    this.balloonLines.visible = verts > 0;
+    if (count > 0) {
+      this.balloonMesh.instanceMatrix.needsUpdate = true;
+      if (this.balloonMesh.instanceColor) this.balloonMesh.instanceColor.needsUpdate = true;
+      this.balloonLineGeo.setDrawRange(0, verts);
+      this.balloonLineAttr.needsUpdate = true;
+    }
+  }
+
   private syncProjectiles(
     projectiles: readonly PowerupEntity[],
     alpha: number,
@@ -3570,6 +4714,7 @@ export class VfxAndEntityPool {
   ): void {
     let orbCount = 0;
     let shardCount = 0;
+    this.projFruitCounts.fill(0);
     this.dummy.rotation.order = 'XYZ';
 
     for (let i = 0; i < projectiles.length; i++) {
@@ -3729,15 +4874,49 @@ export class VfxAndEntityPool {
         }
       }
 
-      if (pr.kind === 'shard' || pr.kind === 'bossHazard' || pr.kind === 'gelato') {
+      const fruit =
+        pr.kind === 'greenMelon'
+          ? FRUIT_MELON
+          : pr.kind === 'pineapple'
+            ? FRUIT_PINEAPPLE
+            : pr.kind === 'loconut'
+              ? FRUIT_COCONUT
+              : pr.kind === 'pumpking'
+                ? FRUIT_PUMPKIN
+                : pr.kind === 'tomato'
+                  ? FRUIT_TOMATO
+                  : pr.kind === 'gelato'
+                    ? FRUIT_GELATO
+                    : -1;
+      if (fruit >= 0) {
+        const fc = this.projFruitCounts[fruit];
+        if (fc >= MAX_PROJECTILES) continue;
+        if (fruit === FRUIT_GELATO) {
+          // Stays upright (it is a cone of ice cream): a happy wobble instead of a tumble
+          this.dummy.position.set(x, y + 1.0, z);
+          this.dummy.rotation.set(Math.sin(timeSec * 7 + i) * 0.16, pr.yaw + timeSec * 3, Math.cos(timeSec * 6 + i) * 0.16);
+          this.dummy.scale.setScalar(sc * 0.82);
+        } else if (fruit === FRUIT_PINEAPPLE || fruit === FRUIT_PUMPKIN) {
+          // Crown / carved face stay readable: spin about the vertical with a lean
+          this.dummy.position.set(x, y + 0.7, z);
+          this.dummy.rotation.set(0.28, pr.yaw + timeSec * 5, 0);
+          this.dummy.scale.setScalar(sc);
+        } else {
+          this.dummy.position.set(x, y + 0.65, z);
+          this.dummy.rotation.set(timeSec * 6, pr.yaw + timeSec * 4, 0);
+          this.dummy.scale.setScalar(sc);
+        }
+        this.dummy.updateMatrix();
+        this.projFruitMeshes[fruit].setMatrixAt(fc, this.dummy.matrix);
+        this.projFruitCounts[fruit] = fc + 1;
+      } else if (pr.kind === 'shard' || pr.kind === 'bossHazard') {
         if (shardCount >= MAX_PROJECTILES) continue;
         this.dummy.position.set(x, y + 0.65, z);
-        this.dummy.rotation.set(pr.kind === 'gelato' ? 0 : timeSec * 4, pr.yaw + timeSec * 3, 0);
+        this.dummy.rotation.set(timeSec * 4, pr.yaw + timeSec * 3, 0);
         this.dummy.scale.setScalar(sc);
         this.dummy.updateMatrix();
         this.projShardMesh.setMatrixAt(shardCount, this.dummy.matrix);
-        if (pr.kind === 'gelato') this.tmpCol.set('#ff80c4');
-        else if (pr.kind === 'bossHazard') this.tmpCol.set('#ff1c4a');
+        if (pr.kind === 'bossHazard') this.tmpCol.set('#ff1c4a');
         else this.tmpCol.set('#c44bff');
         this.projShardMesh.setColorAt(shardCount, this.tmpCol);
         shardCount++;
@@ -3749,32 +4928,17 @@ export class VfxAndEntityPool {
         this.dummy.updateMatrix();
         this.projOrbMesh.setMatrixAt(orbCount, this.dummy.matrix);
 
-        switch (pr.kind) {
-          case 'greenMelon':
-            this.tmpCol.set('#28cf52');
-            break;
-          case 'pineapple':
-            this.tmpCol.set('#ffc119');
-            break;
-          case 'loconut':
-            this.tmpCol.set('#8f4c22');
-            break;
-          case 'pumpking':
-            this.tmpCol.set('#ff6f0f');
-            break;
-          case 'tomato':
-            this.tmpCol.set('#f21b2e');
-            break;
-          case 'shockwave':
-            this.tmpCol.set('#40f0ff');
-            break;
-          default:
-            this.tmpCol.set('#ffffff');
-            break;
-        }
+        if (pr.kind === 'shockwave') this.tmpCol.set('#40f0ff');
+        else this.tmpCol.set('#ffffff');
         this.projOrbMesh.setColorAt(orbCount, this.tmpCol);
         orbCount++;
       }
+    }
+
+    for (let f = 0; f < FRUIT_KINDS; f++) {
+      const mesh = this.projFruitMeshes[f];
+      mesh.count = this.projFruitCounts[f];
+      mesh.instanceMatrix.needsUpdate = true;
     }
 
     this.projOrbMesh.count = orbCount;
@@ -3796,23 +4960,23 @@ export class VfxAndEntityPool {
     this.hotMat.dispose();
     this.dustGeo.dispose();
     this.dustMat.dispose();
-    this.itemBoxTex.dispose();
+    this.propMat.dispose();
+    this.itemEmblemTex.dispose();
+    this.itemEmblemGeo.dispose();
+    this.itemEmblemMat.dispose();
     this.itemBoxGeo.dispose();
     this.itemBoxMat.dispose();
     this.ringGeo.dispose();
-    this.ringMat.dispose();
-    this.shroomCapGeo.dispose();
-    this.shroomCapMat.dispose();
-    this.shroomStemGeo.dispose();
-    this.shroomStemMat.dispose();
+    this.shroomGeo.dispose();
     this.jewelGeo.dispose();
-    this.jewelMat.dispose();
     this.gateGeo.dispose();
-    this.gateMat.dispose();
     this.enemyGeo.dispose();
-    this.enemyMat.dispose();
     this.relicGeo.dispose();
-    this.relicMat.dispose();
+    this.balloonGeo.dispose();
+    this.balloonLineGeo.dispose();
+    this.balloonLineMat.dispose();
+    for (const geo of this.projFruitGeos) geo.dispose();
+    this.projOrbTex.dispose();
     this.bossCoreGeo.dispose();
     this.bossCoreMat.dispose();
     this.bossRingGeo.dispose();

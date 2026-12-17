@@ -117,6 +117,11 @@ export class GameRenderer {
   private activeKartStyle: KartStyle | null = null;
   /** VFX anchor look-up into the 3D rigs (installed only while 3D Arcade draws) */
   private readonly kartAnchorProvider = (kartId: number) => this.kartModels.getAnchorsForKartId(kartId);
+  /** Drawn power-slide slip look-up for the VFX (same lifetime as the anchor provider) */
+  /** KartSpriteManager's plain sphere HP balloons, superseded by the VFX pool's tethered ones */
+  private readonly legacyBalloons: THREE.Object3D[] = [];
+  private legacyBalloonScan = -1;
+  private readonly kartSlipProvider = (kartId: number) => this.kartModels.getDriftSlipForKartId(kartId);
   private readonly vfxPool: VfxAndEntityPool;
   private readonly cameraRig: CameraRig;
   private readonly trophyRoom: TrophyRoomScene;
@@ -570,6 +575,9 @@ export class GameRenderer {
       this.activeKartStyle = kartStyle;
     }
     const use3d = kartStyle === '3d';
+    // 3D Arcade: painted hi-res sky + distant 3D landmarks. 2D Retro: classic pixel sky.
+    this.skybox.setPainted(use3d);
+    this.activeGeometry?.setVistaStyle?.(use3d);
     this.kartModels.setVisible(use3d);
     this.kartSprites.setBillboardsHidden(use3d);
     if (use3d) {
@@ -577,7 +585,9 @@ export class GameRenderer {
     }
     // Flames / sparks / kick-up / skids leave the real pipe tips + rear tyres of each 3D rig
     this.vfxPool.setKartAnchorProvider(use3d ? this.kartAnchorProvider : null);
+    this.vfxPool.setKartSlipProvider(use3d ? this.kartSlipProvider : null);
     this.kartSprites.syncFromState(state, characters, alpha, this.compiledTrack, this.elapsedSec, dt);
+    this.hideLegacyBalloons();
     this.vfxPool.update(state, dt, alpha, this.elapsedSec);
     this.processCameraEvents(state);
     // Trick-landing boost is handed to the camera explicitly from sim state, so it still
@@ -782,6 +792,33 @@ export class GameRenderer {
 
   getCanvas(): HTMLCanvasElement {
     return this.canvas;
+  }
+
+  /**
+   * Battle HP balloons are drawn by the VFX pool (glossy teardrops on tether strings). The
+   * sprite manager still positions its old flat sphere pips every frame, so they are found
+   * once (re-scanned only when its child list changes) and kept hidden: no per-frame garbage.
+   */
+  private hideLegacyBalloons(): void {
+    const kids = this.kartSprites.root.children;
+    if (kids.length !== this.legacyBalloonScan) {
+      this.legacyBalloonScan = kids.length;
+      this.legacyBalloons.length = 0;
+      for (let i = 0; i < kids.length; i++) {
+        const mesh = kids[i] as THREE.Mesh;
+        const geo = mesh.geometry as THREE.SphereGeometry | undefined;
+        if (
+          mesh.isMesh &&
+          geo?.type === 'SphereGeometry' &&
+          geo.parameters.radius === 0.24 &&
+          geo.parameters.widthSegments === 8 &&
+          geo.parameters.heightSegments === 6
+        ) {
+          this.legacyBalloons.push(mesh);
+        }
+      }
+    }
+    for (let i = 0; i < this.legacyBalloons.length; i++) this.legacyBalloons[i].visible = false;
   }
 
   dispose(): void {

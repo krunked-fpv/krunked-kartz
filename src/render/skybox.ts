@@ -59,6 +59,7 @@ uniform vec3 uRimHaze;
 uniform vec3 uInk;
 uniform float uTime;
 uniform float uEraMode;
+uniform float uPainted;
 
 varying vec3 vWorldDir;
 
@@ -141,7 +142,409 @@ float advSkylineH(float az) {
   return h + step(0.5, fract((az + 3.14159) * 42.0)) * 0.008;
 }
 
+// ============================================================================
+// PAINTED SKY (3D Arcade): the same four era backdrops as smooth, anti-aliased
+// cel paint. No pixel snapping, no dithering, no stair-stepped silhouettes:
+// soft-edged flat gradient bands, puffy 3-tone cumulus wrapped seamlessly
+// around the horizon, and far hazy silhouette layers that sit behind the real
+// 3D landmark meshes. Everything hard-edged is resolved with screen-space
+// derivatives so it stays clean from 720p to 4K. Classic pixel path: main().
+// ============================================================================
+const float TAU = 6.2831853;
+
+// Anti-aliased step: 0 -> 1 across one screen pixel where d crosses 0
+float aaStep(float d) {
+  return clamp(d / max(fwidth(d), 1e-5) + 0.5, 0.0, 1.0);
+}
+// Anti-aliased contour of ~2*px screen pixels centred on d = 0
+float aaLine(float d, float px) {
+  return clamp(px + 0.5 - abs(d) / max(fwidth(d), 1e-5), 0.0, 1.0);
+}
+// n flat bands over t = 0..1 whose boundaries ease across 'soft' of a band
+float celBands(float t, float n, float soft) {
+  float f = clamp(t, 0.0, 1.0) * n;
+  float b = floor(f);
+  return min(n, b + smoothstep(1.0 - soft, 1.0, f - b)) / n;
+}
+// Value noise that tiles every 'period' cells in x (seamless around the horizon)
+float valueNoiseWrap(vec2 p, float period) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float x0 = mod(i.x, period);
+  float x1 = mod(i.x + 1.0, period);
+  float a = hash12(vec2(x0, i.y));
+  float b = hash12(vec2(x1, i.y));
+  float c = hash12(vec2(x0, i.y + 1.0));
+  float d = hash12(vec2(x1, i.y + 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float fbmWrap(vec2 p, float period) {
+  float s = 0.0;
+  float a = 0.5;
+  for (int k = 0; k < 3; k++) {
+    s += a * valueNoiseWrap(p, period);
+    p = vec2(p.x * 2.0, p.y * 2.0 + 7.31);
+    period *= 2.0;
+    a *= 0.5;
+  }
+  return s / 0.875;
+}
+// Ridged (peaky) 1D noise around the horizon: u = 0..period
+float ridgeWrap(float u, float period, float seed) {
+  float s = 0.0;
+  float a = 0.5;
+  for (int k = 0; k < 3; k++) {
+    float n = valueNoiseWrap(vec2(u, seed), period);
+    s += a * (1.0 - abs(2.0 * n - 1.0));
+    u *= 2.0;
+    period *= 2.0;
+    seed += 11.7;
+    a *= 0.5;
+  }
+  return s / 0.875;
+}
+
+// One cel cloud layer wrapped around the horizon: rgb = paint, a = coverage.
+// shaded > 0.5 adds a second sample for the sunlit crest / shaded underside.
+vec4 paintCloudLayer(
+  float az, float y, float period, float fy, float drift, float seed,
+  float lo, float hi, float thresh, vec3 under, vec3 body, vec3 crest, float shaded
+) {
+  vec2 p = vec2((az / TAU + 0.5) * period + drift, y * fy + seed);
+  float env = smoothstep(lo, lo + 0.05, y) * (1.0 - smoothstep(hi - 0.2, hi, y));
+  float d = fbmWrap(p, period) * env;
+  float m = aaStep(d - thresh);
+  vec3 c = body;
+  if (shaded > 0.5) {
+    // Density change toward the sun / zenith: falling = lit crest, rising = underside
+    float g = d - fbmWrap(p + vec2(0.1, 0.3), period) * env;
+    c = mix(c, crest, smoothstep(0.03, 0.045, g));
+    c = mix(c, under, smoothstep(0.022, 0.037, -g));
+  } else {
+    c = mix(crest, body, smoothstep(thresh + 0.01, thresh + 0.07, d));
+  }
+  return vec4(c, m);
+}
+
+// Layered hill paint: d = crest height - y (positive inside the silhouette)
+vec3 paintHill(vec3 col, float d, vec3 base, float haze, float crestW) {
+  vec3 c = mix(base, base * 0.8 + vec3(0.0, 0.01, 0.02), aaStep(d - crestW * 4.0));
+  c = mix(base * 1.2 + vec3(0.06, 0.08, 0.02), c, aaStep(d - crestW));
+  return mix(col, mix(c, uSkyHorizon, haze), aaStep(d));
+}
+
+// --- ERA 0: VR -------------------------------------------------------------
+// Skyline roofline for slot-space u (one tower per unit) of a given layer seed
+float vrSkylineH(float u, float seed, float tall) {
+  float slot = floor(u);
+  float fr = u - slot;
+  float r = hash12(vec2(slot, seed));
+  float gap = 0.06 + 0.16 * fract(r * 7.3);
+  float inTower = step(gap, fr) * step(fr, 1.0 - gap);
+  float h = 0.01 + inTower * step(0.3, r) * (0.014 + r * tall);
+  // Setback crown on the taller towers + a needle spire on the tallest
+  h += inTower * step(0.55, r) * step(0.3, fr) * step(fr, 0.7) * tall * 0.2;
+  h += step(0.82, r) * step(abs(fr - 0.5), 0.03) * tall * 0.42;
+  return h;
+}
+
+vec3 paintVr(vec3 dir, float az, float y, vec3 sunDir, float sunAng) {
+  vec3 col = mix(uSkyHorizon, uSkyTop, celBands(pow(clamp(y, 0.0, 1.0), 0.55), 6.0, 0.3));
+
+  // Neon sunset glow resting on the horizon in soft tiers
+  float hz = 1.0 - clamp(y / 0.26, 0.0, 1.0);
+  vec3 sunsetCol = mix(vec3(1.0, 0.22, 0.62), uAccentGlow, 0.25);
+  col = mix(col, sunsetCol, celBands(hz * hz, 4.0, 0.45) * 0.58 * step(-0.02, y));
+
+  // Round twinkling stars (stereographic cells: no seam, no grid snapping)
+  vec2 sp = dir.xz / (1.0 + max(y, -0.5)) * 46.0;
+  vec2 sid = floor(sp);
+  float sh = hash12(sid);
+  vec2 sc = sid + 0.5 + (vec2(hash12(sid + 7.7), hash12(sid + 3.1)) - 0.5) * 0.6;
+  vec2 sdv = sp - sc;
+  float sd = length(sdv);
+  float sr = 0.04 + 0.055 * fract(sh * 91.7);
+  float saa = length(fwidth(sp)) * 0.6;
+  float twinkle = 0.55 + 0.45 * sin(uTime * (1.2 + fract(sh * 19.0) * 2.4) + sh * 40.0);
+  float star = (1.0 - smoothstep(sr - saa, sr + saa, sd)) * step(0.6, sh);
+  // 4-point glint on the brightest few
+  float glint = (1.0 - smoothstep(0.0, sr * 0.3 + saa, min(abs(sdv.x), abs(sdv.y))))
+    * (1.0 - smoothstep(sr, sr * 4.0, sd)) * step(0.94, sh);
+  vec3 starTint = mix(vec3(0.78, 0.94, 1.0), vec3(1.0, 0.72, 0.95), fract(sh * 37.0));
+  col = mix(col, starTint, clamp(star + glint, 0.0, 1.0) * twinkle * smoothstep(0.05, 0.2, y));
+
+  // Smooth aurora ribbons: a bright core inside a wider veil, slow curtain shimmer
+  float aCenter = 0.19 + 0.035 * sin(az * 3.0 + uTime * 0.42) + 0.018 * sin(az * 7.0 - uTime * 0.68);
+  float aDist = abs(y - aCenter);
+  float curtain = celBands(0.5 + 0.5 * sin(az * 16.0 + uTime * 1.2 + sin(az * 5.0 - uTime * 0.5) * 1.8), 3.0, 0.5);
+  float colorWave = smoothstep(0.3, 0.7, 0.5 + 0.5 * sin(az * 2.0 - uTime * 0.55));
+  vec3 auroraCol = mix(mix(vec3(0.06, 0.95, 1.0), uAccentGlow, 0.35), vec3(1.0, 0.18, 0.82), colorWave);
+  float aurora = (1.0 - smoothstep(0.004, 0.012, aDist)) * 0.5 + (1.0 - smoothstep(0.012, 0.05, aDist)) * 0.26;
+  col = mix(col, auroraCol, aurora * (0.35 + 0.65 * curtain) * smoothstep(0.07, 0.12, y));
+
+  // Big sliced synthwave sun + tiered halo + one expanding ring
+  float sunR = 0.19;
+  float breath = 0.9 + 0.1 * sin(uTime * 2.2);
+  vec3 haloTint = mix(vec3(1.0, 0.24, 0.72), uAccentGlow, 0.45);
+  float disc = aaStep(sunR - sunAng);
+  float haloT = 1.0 - clamp((sunAng - sunR) / 0.26, 0.0, 1.0);
+  col = mix(col, haloTint, celBands(haloT, 3.0, 0.5) * 0.3 * breath * (1.0 - disc));
+  float ringR = fract(uTime * 0.28) * 0.26;
+  col = mix(col, haloTint, aaLine(sunAng - sunR - ringR, 0.8) * (1.0 - ringR / 0.26) * 0.55 * (1.0 - disc));
+  float sunGrad = clamp(y / 0.3, 0.0, 1.0);
+  vec3 sunCol = mix(vec3(1.0, 0.16, 0.58), vec3(1.0, 0.94, 0.34), celBands(sunGrad, 5.0, 0.35));
+  float sliceCoord = y * 34.0 - uTime * 0.3;
+  float tri = abs(fract(sliceCoord) - 0.5) * 2.0;
+  float gapW = clamp(0.62 - sunGrad * 1.5, 0.0, 0.6);
+  float sliceAa = fwidth(y * 34.0) * 2.0;
+  float bar = 1.0 - smoothstep(1.0 - gapW - sliceAa, 1.0 - gapW + sliceAa, tri);
+  bar = mix(1.0, bar, smoothstep(0.0, 0.06, gapW));
+  sunCol = mix(sunCol, vec3(1.0, 0.92, 0.96), aaLine(sunAng - sunR + 0.003, 1.0) * 0.5);
+  col = mix(col, sunCol, disc * bar);
+
+  // Megacity skyline, far haze tier (silhouette only)
+  float uFar = (az / TAU + 0.5) * 150.0;
+  float hFar = vrSkylineH(uFar, 3.0, 0.045);
+  vec3 cityCol = mix(uSkyBottom * 0.55, vec3(0.1, 0.05, 0.22), 0.7);
+  vec3 farCity = mix(cityCol, mix(uSkyHorizon, sunsetCol, 0.35), 0.62);
+  col = mix(col, farCity, aaStep(hFar - y) * step(-0.03, y));
+
+  // Megacity skyline, main tier: lit window grid, neon roof rim, blinking beacons
+  float uNear = (az / TAU + 0.5) * 96.0;
+  float slot = floor(uNear);
+  float fr = uNear - slot;
+  float hNear = vrSkylineH(uNear, 7.0, 0.075);
+  float dCity = hNear - y;
+  vec3 nearCity = mix(cityCol, mix(uSkyHorizon, sunsetCol, 0.3), 0.3);
+  vec2 wuv = vec2(fr * 7.0, y * 240.0);
+  vec2 wf = fract(wuv);
+  float wHash = hash12(floor(wuv) + slot * 13.37);
+  float wMask = smoothstep(0.14, 0.3, wf.x) * smoothstep(0.86, 0.7, wf.x)
+    * smoothstep(0.2, 0.38, wf.y) * smoothstep(0.8, 0.62, wf.y);
+  float wBlink = 0.75 + 0.25 * sin(uTime * (0.4 + fract(wHash * 17.0)) + wHash * 30.0);
+  vec3 wCol = mix(mix(uAccentGlow, vec3(1.0, 0.3, 0.85), step(0.82, wHash)), vec3(1.0, 0.9, 0.6), step(0.93, wHash));
+  nearCity = mix(nearCity, wCol * wBlink, wMask * step(0.56, wHash) * step(0.004, y) * smoothstep(0.004, 0.009, dCity) * 0.8);
+  nearCity = mix(nearCity, uAccentGlow, aaLine(dCity - 0.0016, 0.7) * 0.75);
+  col = mix(col, nearCity, aaStep(dCity) * step(-0.03, y));
+  float beaconR = hash12(vec2(slot, 7.0));
+  float beacon = step(0.82, beaconR) * (1.0 - smoothstep(0.0025, 0.0045, length(vec2((fr - 0.5) * 0.065, y - hNear - 0.004))));
+  col = mix(col, vec3(1.0, 0.3, 0.4), beacon * (0.5 + 0.5 * sin(uTime * 3.2 + slot * 2.7)));
+
+  // Below the horizon: void floor with a subtle perspective grid
+  col = mix(col, uSkyBottom, smoothstep(-0.008, -0.06, y));
+  vec2 gp = dir.xz / max(-y, 0.004) * 0.35 + vec2(0.0, uTime * 0.25);
+  vec2 gw = max(fwidth(gp), vec2(1e-4));
+  vec2 gl = abs(fract(gp - 0.5) - 0.5) / gw;
+  float gridLine = (1.0 - min(min(gl.x, gl.y), 1.0)) * clamp(1.0 - max(gw.x, gw.y) * 1.6, 0.0, 1.0);
+  col = mix(col, uAccentGlow, gridLine * smoothstep(-0.012, -0.09, y) * 0.38);
+  return col;
+}
+
+// --- ERA 1: SUPER16 --------------------------------------------------------
+vec3 paintSuper16(float az, float y, float sunAng) {
+  vec3 col = mix(uSkyHorizon, uSkyTop, celBands(pow(clamp(y, 0.0, 1.0), 0.7), 7.0, 0.3));
+
+  // Sun glow in soft tiers + a small bright disc
+  vec3 warm = mix(vec3(1.0, 0.98, 0.86), uSunColor, 0.45);
+  col = mix(col, warm, celBands(1.0 - clamp(sunAng / 0.45, 0.0, 1.0), 4.0, 0.4) * 0.3);
+  col = mix(col, mix(warm, vec3(1.0), 0.6), aaStep(0.055 - sunAng));
+
+  // Two depths of puffy cumulus
+  vec3 underCol = mix(uSkyHorizon, vec3(0.7, 0.8, 0.98), 0.7);
+  vec4 cf = paintCloudLayer(az, y, 38.0, 14.0, uTime * 0.012, 3.1, 0.03, 0.7, 0.595,
+    underCol, mix(uSkyHorizon, vec3(0.9, 0.95, 1.0), 0.62), mix(uSkyHorizon, vec3(1.0, 1.0, 0.98), 0.85), 0.0);
+  col = mix(col, cf.rgb, cf.a * 0.9);
+  vec4 cn = paintCloudLayer(az, y, 22.0, 7.5, uTime * 0.03, 0.0, 0.055, 0.8, 0.585,
+    underCol, vec3(0.97, 0.98, 1.0), mix(vec3(1.0, 1.0, 0.97), uSunColor, 0.14), 1.0);
+  col = mix(col, cn.rgb, cn.a);
+
+  // Kart rim-light haze resting on the horizon
+  col = mix(col, uRimHaze, celBands(1.0 - clamp(y / 0.1, 0.0, 1.0), 3.0, 0.5) * 0.2 * step(-0.04, y));
+
+  // Three layers of smooth rolling hills, hazier with distance
+  vec3 green = mix(uSkyBottom, vec3(0.2, 0.7, 0.28), 0.62);
+  float hFar = 0.046 + 0.026 * sin(az * 5.0 + 0.7) + 0.014 * sin(az * 11.0) + 0.006 * sin(az * 23.0 + 1.0);
+  col = paintHill(col, hFar - y, mix(green, vec3(0.3, 0.62, 0.66), 0.35), 0.58, 0.004);
+  float hMid = 0.03 + 0.02 * sin(az * 7.0 - 1.2) + 0.01 * sin(az * 15.0 + 0.5) + 0.004 * sin(az * 31.0 + 2.0);
+  col = paintHill(col, hMid - y, green, 0.36, 0.0045);
+  float hNear = 0.013 + 0.013 * sin(az * 9.0 + 2.0) + 0.006 * sin(az * 21.0 - 0.7)
+    + 0.0016 * abs(sin(az * 130.0));
+  col = paintHill(col, hNear - y, green, 0.2, 0.005);
+  col = mix(col, uInk, aaLine(hNear - y, 0.6) * 0.55);
+
+  return mix(col, uSkyBottom, smoothstep(-0.008, -0.06, y));
+}
+
+// --- ERA 2: ADVANCE --------------------------------------------------------
+float advCastleH(float az) {
+  float u = (az / TAU + 0.5) * 44.0;
+  float slot = floor(u);
+  float fr = u - slot;
+  float r = hash12(vec2(slot, 7.0));
+  float inTower = step(0.22, fr) * step(fr, 0.78) * step(0.48, r);
+  float h = 0.012 + 0.007 * sin(az * 6.0 + 1.0);
+  h += inTower * (0.012 + r * 0.028 + 0.0035 * step(0.5, fract(fr * 9.0)));
+  // Pointed roofs on the tallest keeps
+  h += inTower * step(0.8, r) * max(0.0, 1.0 - abs(fr - 0.5) / 0.28) * 0.024;
+  return h;
+}
+
+vec3 paintAdvance(vec3 dir, float az, float y, float sunAz) {
+  vec3 col = mix(uSkyHorizon, uSkyTop, celBands(pow(clamp(y, 0.0, 1.0), 0.7), 6.0, 0.28));
+
+  // Warm horizon glow tiers + hot kicker haze
+  col = mix(col, uSunColor, celBands(1.0 - clamp(abs(y) / 0.22, 0.0, 1.0), 4.0, 0.4) * 0.3);
+  col = mix(col, uRimHaze, celBands(1.0 - clamp(abs(y) / 0.09, 0.0, 1.0), 2.0, 0.5) * 0.2);
+
+  // Low sunset orb: halo tiers, soft god-rays fanning out, hot core
+  vec3 orbDir = vec3(sin(sunAz) * 0.995, 0.1, cos(sunAz) * 0.995);
+  float orbAng = acos(clamp(dot(dir, orbDir), -1.0, 1.0));
+  vec3 orbRight = normalize(cross(vec3(0.0, 1.0, 0.0), orbDir));
+  vec3 orbUp = cross(orbDir, orbRight);
+  float phi = atan(dot(dir, orbUp), dot(dir, orbRight));
+  vec3 orbCol = mix(uSunColor, vec3(1.0, 0.95, 0.7), 0.5);
+  vec3 beamCol = mix(uSunColor, vec3(1.0, 0.68, 0.22), 0.48);
+  float rays = smoothstep(0.5, 0.85, 0.5 + 0.5 * sin(phi * 14.0 + uTime * 0.2))
+    * (0.6 + 0.4 * sin(phi * 5.0 - uTime * 0.11));
+  col = mix(col, beamCol, rays * (1.0 - smoothstep(0.07, 0.62, orbAng)) * step(0.0, y) * 0.22);
+  col = mix(col, orbCol, celBands(1.0 - clamp((orbAng - 0.058) / 0.12, 0.0, 1.0), 3.0, 0.5) * 0.5);
+  col = mix(col, orbCol, aaStep(0.058 - orbAng));
+  col = mix(col, vec3(1.0, 0.98, 0.88), aaStep(0.038 - orbAng));
+
+  // Long stratus streaks, lit amber from below
+  vec4 st = paintCloudLayer(az, y, 12.0, 46.0, uTime * 0.01, 1.7, 0.045, 0.7, 0.56,
+    vec3(1.0, 0.8, 0.38), mix(uSunColor, vec3(1.0, 0.9, 0.78), 0.5), mix(uSkyTop, uSunColor, 0.45), 1.0);
+  col = mix(col, st.rgb, st.a * 0.85);
+
+  vec3 fortCol = mix(uSkyBottom * 0.5, vec3(0.14, 0.1, 0.18), 0.68);
+
+  // Far mesas: flat-topped plateaus stepping up in two shelves
+  float mesaN = valueNoiseWrap(vec2((az / TAU + 0.5) * 18.0, 3.7), 18.0);
+  float hMesa = 0.02 + 0.038 * smoothstep(0.42, 0.55, mesaN) + 0.02 * smoothstep(0.66, 0.74, mesaN)
+    + 0.0025 * sin(az * 41.0);
+  vec3 mesaCol = mix(fortCol, uSkyHorizon, 0.58);
+  float dMesa = hMesa - y;
+  mesaCol = mix(mix(mesaCol, uSunColor, 0.4), mesaCol, aaStep(dMesa - 0.004));
+  col = mix(col, mesaCol, aaStep(dMesa) * step(-0.04, y));
+
+  // Castle ridge: keeps, crenellations, pointed roofs, a few warm windows
+  float hCastle = advCastleH(az);
+  float dCastle = hCastle - y;
+  vec3 castleCol = mix(fortCol, uSkyHorizon, 0.24);
+  castleCol = mix(mix(castleCol, uSunColor, 0.5), castleCol, aaStep(dCastle - 0.0028));
+  vec2 cw = vec2((az / TAU + 0.5) * 44.0 * 6.0, y * 210.0);
+  vec2 cwf = fract(cw);
+  float cwHash = hash12(floor(cw));
+  float cwMask = smoothstep(0.25, 0.4, cwf.x) * smoothstep(0.75, 0.6, cwf.x)
+    * smoothstep(0.2, 0.36, cwf.y) * smoothstep(0.8, 0.64, cwf.y);
+  castleCol = mix(castleCol, vec3(1.0, 0.84, 0.4), cwMask * step(0.8, cwHash) * step(0.02, y)
+    * smoothstep(0.006, 0.011, dCastle) * 0.85);
+  col = mix(col, castleCol, aaStep(dCastle) * step(-0.04, y));
+  col = mix(col, uInk, aaLine(dCastle, 0.6) * 0.5 * step(-0.04, y));
+
+  return mix(col, uSkyBottom, smoothstep(-0.008, -0.06, y));
+}
+
+// --- ERA 3: ULTRA64 --------------------------------------------------------
+vec3 paintUltra64(vec3 dir, float az, float y, vec3 sunDir, float sunAng, float dAzSun) {
+  vec3 col = mix(uSkyHorizon, uSkyTop, celBands(pow(clamp(y, 0.0, 1.0), 0.62), 8.0, 0.3));
+
+  // Sun disc, tiered halo and slow soft rays
+  float sunR = 0.07;
+  vec3 flareTint = mix(uSunColor, vec3(1.0, 0.98, 0.9), 0.55);
+  float radial = clamp((sunAng - sunR) / 0.34, 0.0, 1.0);
+  col = mix(col, flareTint, celBands(1.0 - radial, 4.0, 0.45) * 0.34);
+  vec3 sunRight = normalize(cross(vec3(0.0, 1.0, 0.0), sunDir));
+  vec3 sunUp = cross(sunDir, sunRight);
+  float sunPhi = atan(dot(dir, sunUp), dot(dir, sunRight));
+  col = mix(col, flareTint, smoothstep(0.62, 0.9, 0.5 + 0.5 * sin(sunPhi * 8.0 + uTime * 0.3)) * (1.0 - radial) * 0.2);
+  float disc = aaStep(sunR - sunAng);
+  col = mix(col, mix(uSunColor, vec3(1.0), 0.88), disc);
+  col = mix(col, uSunColor, aaLine(sunAng - sunR + 0.003, 1.0) * 0.8);
+
+  // Two depths of cumulus drifting the other way
+  vec3 shadowCol = mix(uSkyHorizon, vec3(0.72, 0.82, 0.96), 0.65);
+  vec4 cf = paintCloudLayer(az, y, 38.0, 14.0, -uTime * 0.01, 5.2, 0.05, 0.8, 0.605,
+    shadowCol, mix(uSkyHorizon, vec3(0.97, 0.98, 1.0), 0.6), mix(uSkyHorizon, vec3(1.0), 0.88), 0.0);
+  col = mix(col, cf.rgb, cf.a * 0.9);
+  vec4 cn = paintCloudLayer(az, y, 22.0, 7.0, -uTime * 0.026, 0.0, 0.075, 0.8, 0.595,
+    shadowCol, vec3(0.97, 0.98, 1.0), mix(vec3(1.0, 1.0, 0.97), uSunColor, 0.12), 1.0);
+  col = mix(col, cn.rgb, cn.a);
+
+  // Stadium floodlight haze on the horizon
+  col = mix(col, uRimHaze, celBands(1.0 - clamp(y / 0.1, 0.0, 1.0), 3.0, 0.5) * 0.2 * step(0.0, y));
+
+  // Farthest range: pale blue teeth almost lost in the haze
+  float uRange = (az / TAU + 0.5) * 26.0;
+  float hBack = 0.03 + 0.05 * ridgeWrap(uRange + 3.3, 26.0, 9.1);
+  vec3 backCol = mix(mix(uSkyHorizon, vec3(0.52, 0.66, 0.9), 0.42), uSkyHorizon, 0.35);
+  float dBack = hBack - y;
+  backCol = mix(mix(uSkyHorizon, vec3(0.97, 0.98, 1.0), 0.75), backCol, aaStep(dBack - 0.012));
+  col = mix(col, backCol, aaStep(dBack) * step(0.0, y));
+
+  // Alpine range: ridged crest, slanted lit / shadow faces, jagged snow caps, valley haze
+  float uAlp = (az / TAU + 0.5) * 18.0;
+  float hAlp = 0.02 + 0.082 * ridgeWrap(uAlp, 18.0, 5.3);
+  float dAlp = hAlp - y;
+  float skew = uAlp + max(dAlp, 0.0) * 9.0;
+  float slope = ridgeWrap(skew + 0.05, 18.0, 5.3) - ridgeWrap(skew, 18.0, 5.3);
+  float lit = smoothstep(-0.004, 0.004, slope);
+  vec3 rockLit = mix(mix(uSkyBottom, vec3(0.42, 0.52, 0.74), 0.6), uSkyHorizon, 0.28);
+  vec3 rockCol = mix(rockLit * 0.7 + vec3(0.0, 0.02, 0.07), rockLit, lit);
+  float snowLine = 0.026 + 0.008 * sin(az * 13.0) + 0.012 * (valueNoiseWrap(vec2(uAlp * 9.0, 2.0), 162.0) - 0.5);
+  float snow = aaStep(snowLine - dAlp) * smoothstep(0.05, 0.064, hAlp);
+  vec3 snowCol = mix(vec3(0.74, 0.85, 0.98), vec3(0.99, 0.995, 1.0), lit);
+  vec3 alpCol = mix(rockCol, snowCol, snow);
+  alpCol = mix(alpCol, mix(uSkyHorizon, vec3(0.9, 0.96, 1.0), 0.5), (1.0 - smoothstep(0.0, 0.03, y)) * 0.5);
+  col = mix(col, alpCol, aaStep(dAlp) * step(0.0, y));
+  col = mix(col, uInk, aaLine(dAlp, 0.5) * 0.36 * step(0.0, y));
+
+  // Sea band under the horizon: tiered blues, bright horizon line, sun glitter
+  float seaMask = step(y, 0.0);
+  vec3 seaFar = mix(uSkyHorizon, vec3(0.12, 0.42, 0.74), 0.55);
+  vec3 seaNear = mix(uSkyTop, vec3(0.04, 0.24, 0.52), 0.5);
+  vec3 sea = mix(seaFar, seaNear, celBands(clamp(-y / 0.08, 0.0, 1.0), 3.0, 0.4));
+  sea = mix(sea, mix(uSkyHorizon, vec3(1.0), 0.5), 1.0 - smoothstep(0.0, 0.0022, -y));
+  float glit = valueNoise(vec2(dAzSun * 150.0, y * 1500.0 + uTime * 1.6));
+  sea = mix(sea, vec3(1.0, 0.99, 0.94), smoothstep(0.7, 0.8, glit) * (1.0 - smoothstep(0.2, 0.62, abs(dAzSun))) * 0.85);
+  col = mix(col, sea, seaMask);
+
+  // Coastal headlands: grassy tops over a pale cliff band, inked crest
+  float hCoast = 0.004 + 0.02 * sin(az * 5.0 + 2.1) + 0.008 * sin(az * 13.0 + 0.4) + 0.003 * sin(az * 29.0);
+  float dCoast = hCoast - y;
+  vec3 grass = mix(mix(uSkyBottom, vec3(0.26, 0.7, 0.3), 0.62), uSkyHorizon, 0.18);
+  vec3 coastCol = mix(grass, grass * 0.72 + vec3(0.1, 0.07, 0.02), aaStep(dCoast - 0.009));
+  coastCol = mix(grass * 1.2 + vec3(0.08, 0.1, 0.02), coastCol, aaStep(dCoast - 0.003));
+  float coastMask = aaStep(dCoast) * step(-0.08, y);
+  col = mix(col, coastCol, coastMask);
+  col = mix(col, uInk, aaLine(dCoast, 0.6) * 0.55 * step(-0.08, y));
+
+  return mix(col, uSkyBottom, smoothstep(-0.06, -0.1, y));
+}
+
+vec3 paintedSky(vec3 dir) {
+  float y = dir.y;
+  float az = atan(dir.x, dir.z);
+  vec3 sunDir = normalize(vec3(0.28, uEraMode < 0.5 ? 0.14 : 0.24, 0.92));
+  float sunAng = acos(clamp(dot(dir, sunDir), -1.0, 1.0));
+  float sunAz = atan(sunDir.x, sunDir.z);
+  // Single exit (an early return per era trips an HLSL "uninitialized" warning under ANGLE)
+  vec3 col = vec3(0.0);
+  if (uEraMode < 0.5) col = paintVr(dir, az, y, sunDir, sunAng);
+  else if (uEraMode < 1.5) col = paintSuper16(az, y, sunAng);
+  else if (uEraMode < 2.5) col = paintAdvance(dir, az, y, sunAz);
+  else col = paintUltra64(dir, az, y, sunDir, sunAng, wrapAzDelta(az, sunAz));
+  return col;
+}
+
 void main() {
+  // --- 3D Arcade: smooth cel-painted vista (classic pixel sky continues below) ---
+  if (uPainted > 0.5) {
+    gl_FragColor = vec4(paintedSky(normalize(vWorldDir)), 1.0);
+    return;
+  }
+
   // --- Snap the view direction to the virtual pixel grid --------------------
   vec3 rawDir = normalize(vWorldDir);
   float rawAz = atan(rawDir.x, rawDir.z);
@@ -622,6 +1025,7 @@ export class ProceduralSkybox {
         uInk: { value: new THREE.Color(CEL_INK_HEX) },
         uTime: { value: 0 },
         uEraMode: { value: ERA_MODE_MAP[era] ?? 3 },
+        uPainted: { value: 0 },
       },
     });
 
@@ -638,6 +1042,14 @@ export class ProceduralSkybox {
     this.material.uniforms.uSunColor.value.set(theme.sunColor);
     this.material.uniforms.uRimHaze.value.setHex(eraHazeHex(era));
     this.material.uniforms.uEraMode.value = ERA_MODE_MAP[era] ?? 3;
+  }
+
+  /**
+   * 3D Arcade draws the high-resolution cel-painted vista; 2D Retro keeps the classic
+   * 1x pixel-art sky. A uniform flip only: no GPU resources change.
+   */
+  setPainted(painted: boolean): void {
+    this.material.uniforms.uPainted.value = painted ? 1 : 0;
   }
 
   /** Allocation-free per-viewport update (time uniform + camera-centred dome). */

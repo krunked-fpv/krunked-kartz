@@ -64,6 +64,35 @@ export type { KartExhaustStyle, KartFxAnchors, RigTemplate } from './kartRigBuil
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 
+/** Visual power-slide slip band (radians): the nose is never less / more sideways than this. */
+export const DRIFT_SLIP_MIN_RAD = (22 * Math.PI) / 180;
+export const DRIFT_SLIP_MAX_RAD = (28 * Math.PI) / 180;
+/** Exponential follow rates (1 / s): the slide snaps in, and eases back out on release. */
+export const DRIFT_SLIP_ATTACK = 42;
+export const DRIFT_SLIP_RELEASE = 13;
+/** Chassis roll into the slide at full drift (radians, ~9 deg). */
+export const DRIFT_ROLL_RAD = 0.16;
+
+/**
+ * Yaw slip the kart is DRAWN with (radians, same sign convention as the sim's
+ * `driftAngleOffset`: drifting right swings the nose to -yaw). The sim eases its own offset in
+ * over half a second and lets a counter-steer shrink it to 5 deg, which reads as a kart that
+ * is merely turning; the drawn slide is clamped into the 22-28 deg band the moment a drift
+ * is live so the power-slide is unmistakable, and simply follows the sim once it ends.
+ */
+export function computeDriftSlipTarget(driftState: DriftDirection, simOffsetRad: number): number {
+  const sim = Number.isFinite(simOffsetRad) ? simOffsetRad : 0;
+  if (driftState === 'none') return sim;
+  const sign = driftState === 'right' ? -1 : 1;
+  return sign * clamp(Math.abs(sim), DRIFT_SLIP_MIN_RAD, DRIFT_SLIP_MAX_RAD);
+}
+
+/** One frame of the drawn slip following its target (fast attack while drifting). */
+export function stepDriftSlip(current: number, target: number, drifting: boolean, dt: number): number {
+  const rate = drifting ? DRIFT_SLIP_ATTACK : DRIFT_SLIP_RELEASE;
+  return current + (target - current) * (1 - Math.exp(-rate * Math.max(0, dt)));
+}
+
 /**
  * Front wheel steer angle (art space, + = toward the kart's right) from the
  * sim's deterministic visualSteer cue. In a drift the wheels counter-steer
@@ -341,6 +370,9 @@ interface RigSlot {
   boostKick: number;
   wheelSteer: number;
   wheelDrop: number;
+  /** Drawn power-slide yaw slip (rad) and its -1..1 signed amount (drives the chassis roll) */
+  driftSlip: number;
+  driftLean: number;
   spinF: number;
   spinR: number;
   prevRank: number;
@@ -622,6 +654,8 @@ export class KartModelManager {
       boostKick: 0,
       wheelSteer: 0,
       wheelDrop: 0,
+      driftSlip: 0,
+      driftLean: 0,
       spinF: 0,
       spinR: 0,
       prevRank: 0,
@@ -829,6 +863,8 @@ export class KartModelManager {
     slot.wFlail = 0;
     slot.wWave = 0;
     slot.wheelDrop = 0;
+    slot.driftSlip = 0;
+    slot.driftLean = 0;
     slot.accAng.fill(0);
     slot.accVel.fill(0);
   }
@@ -857,6 +893,18 @@ export class KartModelManager {
       if (slot.active && slot.kartId === kartId && slot.tpl) return slot.hero ? slot.hero.anchors : slot.tpl.anchors;
     }
     return null;
+  }
+
+  /**
+   * Yaw slip (rad) the rig of sim kart `kartId` is drawn with, or NaN when no 3D rig draws
+   * it. VFX use it so tyre sparks / flames stay glued to the slid-out rear end.
+   */
+  getDriftSlipForKartId(kartId: number): number {
+    for (let i = 0; i < this.slots.length; i++) {
+      const slot = this.slots[i];
+      if (slot.active && slot.kartId === kartId && slot.tpl) return slot.driftSlip;
+    }
+    return Number.NaN;
   }
 
   private hideSlot(slot: RigSlot): void {
@@ -1059,7 +1107,18 @@ export class KartModelManager {
     const wx = ix + rightX * shake;
     const wz = iz + rightZ * shake;
 
-    let visualYaw = interpYaw + kart.driftAngleOffset - finiteSteer * 0.08;
+    // Power-slide: 22-28 deg of yaw slip from the very first frame of a drift, plus a
+    // matching chassis roll into the slide (see computeDriftSlipTarget)
+    const driftingNow = kart.driftState !== 'none';
+    slot.driftSlip = stepDriftSlip(
+      slot.driftSlip,
+      computeDriftSlipTarget(kart.driftState, kart.driftAngleOffset),
+      driftingNow,
+      dt
+    );
+    const leanTarget = kart.driftState === 'right' ? 1 : kart.driftState === 'left' ? -1 : 0;
+    slot.driftLean = stepDriftSlip(slot.driftLean, leanTarget, driftingNow, dt);
+    let visualYaw = interpYaw + slot.driftSlip - finiteSteer * 0.08;
     let trickRoll = 0;
     let liftY = 0; // world metres
     let poseSquash = 0;
@@ -1130,7 +1189,7 @@ export class KartModelManager {
     root.visible = true;
     slot.baseVisible = true;
     root.position.set(wx, iy + liftY, wz);
-    root.rotation.set(-kart.pitch, visualYaw, -kart.roll + trickRoll);
+    root.rotation.set(-kart.pitch, visualYaw, -kart.roll + trickRoll + slot.driftLean * DRIFT_ROLL_RAD * 0.45);
     slot.x = wx;
     slot.z = wz;
 
@@ -1253,7 +1312,7 @@ export class KartModelManager {
     // ---- hero .glb: whole-kart pose (Mode A) + live nodes (Mode B) ----
     if (hero) {
       const air = kart.grounded ? 0 : Math.min(1, slot.airTime * 3);
-      this.animateHero(slot, hero, heroFlip, leanIn, driftSign, air, crouch, wFlail, t);
+      this.animateHero(slot, hero, heroFlip, leanIn, slot.driftLean, air, crouch, wFlail, t);
       const hp = this.heroPose;
       hp.wheelSteer = slot.wheelSteer;
       hp.forwardSpeed = kart.forwardSpeed;
@@ -1309,14 +1368,15 @@ export class KartModelManager {
       auraMix = 0.62;
     } else if (kart.driftState !== 'none' && kart.driftTier > 0) {
       const pulse = 0.1 * Math.sin(t * 18 + kart.id);
+      // Same ladder as the tyre spark cones: cyan-blue -> orange-gold -> magenta-purple
       if (kart.driftTier === 1) {
-        auraCol.setRGB(0.08, 0.96, 1);
+        auraCol.setRGB(0.08, 0.72, 1);
         auraMix = 0.56 + pulse;
       } else if (kart.driftTier === 2) {
-        auraCol.setRGB(0.18, 1, 0.42);
+        auraCol.setRGB(1, 0.56, 0.08);
         auraMix = 0.7 + pulse;
       } else {
-        auraCol.setRGB(1, 0.46, 0.08);
+        auraCol.setRGB(1, 0.18, 0.9);
         auraMix = 0.86 + pulse;
       }
     }
@@ -1355,7 +1415,7 @@ export class KartModelManager {
     slot.shadowMat.opacity = Math.max(0.38, 1 - airHeight * 0.14);
     slot.shadow.visible = true;
     slot.shadow.position.set(wx, groundY + 0.045, wz);
-    slot.shadow.rotation.set(0, interpYaw + kart.driftAngleOffset * 0.6, 0);
+    slot.shadow.rotation.set(0, interpYaw + slot.driftSlip * 0.6, 0);
     const sq = kart.squishTimer > 0 ? 1.3 : 1;
     const shW = hero ? hero.shadowW : L.shadowW;
     const shL = hero ? hero.shadowL : L.shadowL;
@@ -1382,7 +1442,10 @@ export class KartModelManager {
   ): void {
     const merged = !hero.rigged;
     const anim = slot.heroAnim;
-    const roll = (merged ? leanIn * 0.13 + driftSign * 0.07 : leanIn * 0.04) + Math.sin(t * 17) * 0.14 * flail;
+    // Merged meshes cannot lean their driver, so the whole model banks; either way the
+    // chassis rolls into the slide (the rest of DRIFT_ROLL_RAD is on the rig root)
+    const roll =
+      (merged ? leanIn * 0.13 : leanIn * 0.04) + driftSign * DRIFT_ROLL_RAD * 0.55 + Math.sin(t * 17) * 0.14 * flail;
     const pitch = flip + Math.cos(t * 13) * 0.09 * flail + (merged ? crouch * 0.035 : 0);
     anim.rotation.set(pitch, 0, roll);
     const stretch = air * (merged ? 0.08 : 0.045);

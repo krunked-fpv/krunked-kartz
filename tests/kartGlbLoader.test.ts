@@ -3,9 +3,31 @@ import path from 'node:path';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CHARACTERS } from '../src/data/index.js';
-import { getTasteDisplayName } from '../src/contracts/index.js';
-import { KartModelManager, getChassisFxAnchors } from '../src/render/kartModels.js';
+import { CHARACTERS, TRACKS } from '../src/data/index.js';
+import { compileTrackSpline, getTasteDisplayName } from '../src/contracts/index.js';
+import {
+  DRIFT_ROLL_RAD,
+  DRIFT_SLIP_MAX_RAD,
+  DRIFT_SLIP_MIN_RAD,
+  KartModelManager,
+  computeDriftSlipTarget,
+  getChassisFxAnchors,
+  stepDriftSlip,
+} from '../src/render/kartModels.js';
+import { DRIFT_SPARK_ALT_RGB, DRIFT_SPARK_RGB } from '../src/render/vfxPool.js';
+import {
+  SPAN_CLEAR_HEIGHT_M,
+  computeGantryTowerOffset,
+  computeRingGateScale,
+  computeSpanClearHalfWidth,
+  computeSpanFootOffset,
+  getArchLegRadius,
+  getArchTubeRadius,
+  getRingGateFootOffset,
+  getRingGateLegRadius,
+  isSpanPlaceable,
+  resolveSafeSceneryPlacement,
+} from '../src/render/trackMesh.js';
 import { createShowcaseKartView } from '../src/render/kartTurntable.js';
 import { getKartLook } from '../src/assets/kartArt.js';
 import {
@@ -698,8 +720,10 @@ describe('cel-ink shader + ink outline', () => {
     v.driftState = 'right';
     v.driftTier = 3;
     mgr.poseShowcase(char(0), v, 10, 0.2, 1 / 60);
+    // (tier 3 of the drift ladder is neon magenta-purple: hot red + blue, almost no green)
     expect(inkCol.r).toBeGreaterThan(0.5);
-    expect(inkCol.r).toBeGreaterThan(inkCol.b * 2);
+    expect(inkCol.b).toBeGreaterThan(inkCol.g * 2);
+    expect(inkCol.r).toBeGreaterThan(inkCol.g * 2);
     // Golden Invincibility: gold keyline + golden cel variant on the swapped clone
     v.driftState = 'none';
     v.driftTier = 0;
@@ -819,5 +843,174 @@ describe('F9 preview hot-swap + GPU disposal', () => {
     expect(lib.getStats().boundSlots).toBe(0);
     lib.dispose();
     expect(lib.getStats().liveAssets).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Lush Worlds & Props: drift pose + spark ladder
+// ---------------------------------------------------------------------------
+describe('power-slide pose + drift spark ladder', () => {
+  const DEG = Math.PI / 180;
+
+  it('draws a 22-28 deg slip the moment a drift is live, signed into the drift direction', () => {
+    // The sim has barely started easing its own offset in: the drawn slide is already 22 deg
+    expect(computeDriftSlipTarget('right', 0)).toBeCloseTo(-22 * DEG, 6);
+    expect(computeDriftSlipTarget('left', 0)).toBeCloseTo(22 * DEG, 6);
+    // A counter-steer shrinks the sim offset to 5 deg; the drawn slide never flattens out
+    expect(computeDriftSlipTarget('right', -5 * DEG)).toBeCloseTo(-22 * DEG, 6);
+    // Inside the band it simply follows the sim; past it, it is capped
+    expect(computeDriftSlipTarget('left', 25 * DEG)).toBeCloseTo(25 * DEG, 6);
+    expect(computeDriftSlipTarget('right', -30 * DEG)).toBeCloseTo(-28 * DEG, 6);
+    expect(DRIFT_SLIP_MIN_RAD).toBeCloseTo(22 * DEG, 6);
+    expect(DRIFT_SLIP_MAX_RAD).toBeCloseTo(28 * DEG, 6);
+    // No drift: exactly the sim's offset (spin-outs / drift recovery are untouched)
+    expect(computeDriftSlipTarget('none', 0.07)).toBe(0.07);
+    expect(computeDriftSlipTarget('none', Number.NaN)).toBe(0);
+  });
+
+  it('snaps most of the slide in on frame 1, settles smoothly within 5 frames and eases out slower', () => {
+    const target = computeDriftSlipTarget('right', 0);
+    let slip = stepDriftSlip(0, target, true, 1 / 60);
+    expect(slip).toBeLessThan(0);
+    expect(Math.abs(slip)).toBeGreaterThan(Math.abs(target) * 0.45); // > 10 deg on frame 1
+    expect(Math.abs(slip)).toBeLessThan(Math.abs(target)); // eased, never overshoots
+    let prev = slip;
+    for (let f = 2; f <= 5; f++) {
+      slip = stepDriftSlip(slip, target, true, 1 / 60);
+      expect(Math.abs(slip)).toBeGreaterThan(Math.abs(prev));
+      prev = slip;
+    }
+    expect(Math.abs(slip)).toBeGreaterThan(Math.abs(target) * 0.95);
+    // Frame-rate independent: two 120 Hz steps land where one 60 Hz step does
+    const half = stepDriftSlip(stepDriftSlip(0, target, true, 1 / 120), target, true, 1 / 120);
+    expect(half).toBeCloseTo(stepDriftSlip(0, target, true, 1 / 60), 9);
+    // Release back to straight is gentler than the attack
+    const released = stepDriftSlip(target, 0, false, 1 / 60);
+    expect(Math.abs(released)).toBeGreaterThan(Math.abs(target) * 0.75);
+    // The same follower drives the chassis roll (unit lean -> DRIFT_ROLL_RAD)
+    expect(stepDriftSlip(0, 1, true, 1 / 60) * DRIFT_ROLL_RAD).toBeGreaterThan(0.07);
+    expect(DRIFT_ROLL_RAD).toBeGreaterThan(6 * DEG);
+    expect(DRIFT_ROLL_RAD).toBeLessThan(14 * DEG);
+  });
+
+  it('escalates sparks warm white -> electric cyan-blue -> orange-gold -> neon magenta-purple', () => {
+    expect(DRIFT_SPARK_RGB).toHaveLength(4);
+    expect(DRIFT_SPARK_ALT_RGB).toHaveLength(4);
+    const [start, t1, t2, t3] = DRIFT_SPARK_RGB;
+    // Drift start: warm white (every channel bright, red >= blue)
+    expect(Math.min(...start)).toBeGreaterThan(0.8);
+    expect(start[0]).toBeGreaterThanOrEqual(start[2]);
+    // ...paired with a light blue second paint
+    expect(DRIFT_SPARK_ALT_RGB[0][2]).toBeGreaterThan(DRIFT_SPARK_ALT_RGB[0][0]);
+    // T1: electric cyan-blue
+    expect(t1[2]).toBeGreaterThan(0.9);
+    expect(t1[1]).toBeGreaterThan(0.5);
+    expect(t1[0]).toBeLessThan(0.25);
+    // T2: blazing orange-gold
+    expect(t2[0]).toBeGreaterThan(0.9);
+    expect(t2[1]).toBeGreaterThan(0.35);
+    expect(t2[1]).toBeLessThan(0.75);
+    expect(t2[2]).toBeLessThan(0.2);
+    // T3: neon magenta-purple
+    expect(t3[0]).toBeGreaterThan(0.85);
+    expect(t3[2]).toBeGreaterThan(0.8);
+    expect(t3[1]).toBeLessThan(0.3);
+    // No stage may be mistaken for its neighbour
+    for (let i = 1; i < DRIFT_SPARK_RGB.length; i++) {
+      const a = DRIFT_SPARK_RGB[i - 1];
+      const b = DRIFT_SPARK_RGB[i];
+      expect(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])).toBeGreaterThan(0.6);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Lush Worlds & Props: arches / ring gates / gantry never wipe across the chase camera
+// ---------------------------------------------------------------------------
+describe('span structures clear the chase-camera corridor', () => {
+  const CAMERA_BUFFER = 4.4; // SCENERY_CAMERA_CLEARANCE_BUFFER
+  /** Widest strip a kart can actually drive on that side (same rule as the scenery test). */
+  const corridor = (sm: { halfWidth: number; offroadMargin: number }, wall: boolean): number =>
+    wall ? sm.halfWidth + 2.0 : sm.halfWidth + Math.max(4.5, sm.offroadMargin);
+
+  it('plants every authored arch leg and ring-gate hoop outside corridor + camera buffer on all 48 tracks (normal + mirror)', () => {
+    expect(TRACKS).toHaveLength(48);
+    expect(SPAN_CLEAR_HEIGHT_M).toBeGreaterThanOrEqual(8); // well above the 1.75 m chase camera
+    let built = 0;
+    let authored = 0;
+    for (const track of TRACKS) {
+      for (const mirror of [false, true]) {
+        const compiled = compileTrackSpline(track, mirror, 256);
+        for (const sc of track.scenery) {
+          if (sc.kind !== 'arch' && sc.kind !== 'ringGate') continue;
+          const placed = resolveSafeSceneryPlacement(compiled, sc);
+          if (!placed) continue;
+          authored++;
+          const sm = placed.sample;
+          const clear = computeSpanClearHalfWidth(compiled, sm);
+          let foot: number;
+          let legR: number;
+          if (sc.kind === 'arch') {
+            legR = getArchLegRadius(getArchTubeRadius(clear));
+            foot = computeSpanFootOffset(compiled, sm, legR);
+          } else {
+            const scale = computeRingGateScale(clear);
+            legR = getRingGateLegRadius(scale);
+            foot = getRingGateFootOffset(scale);
+          }
+          if (!isSpanPlaceable(compiled, sm, foot, legR)) continue; // skipped, never squeezed in
+          built++;
+          // The leg's INNER surface (glow shell included) is outside both sides' corridor + buffer
+          const inner = foot - legR;
+          expect(inner).toBeGreaterThanOrEqual(clear - 1e-9);
+          expect(inner).toBeGreaterThanOrEqual(corridor(sm, sm.wallLeft) + CAMERA_BUFFER - 1e-9);
+          expect(inner).toBeGreaterThanOrEqual(corridor(sm, sm.wallRight) + CAMERA_BUFFER - 1e-9);
+          // ...and of every sample within 10 m of track either way (a widening road cannot catch a leg)
+          for (const other of compiled.samples) {
+            let d = Math.abs(other.s - sm.s);
+            if (d > 0.5) d = 1 - d;
+            if (d * compiled.totalLength > 10) continue;
+            expect(inner).toBeGreaterThanOrEqual(
+              Math.max(corridor(other, other.wallLeft), corridor(other, other.wallRight)) + CAMERA_BUFFER - 1e-9
+            );
+          }
+        }
+      }
+    }
+    expect(authored).toBeGreaterThan(100);
+    // Nearly every authored span survives the widening (a handful land on a neighbouring road)
+    expect(built).toBeGreaterThan(authored * 0.9);
+  });
+
+  it('keeps the clearance rule itself honest anywhere on any track, and the gantry towers on the same buffer', () => {
+    for (const track of TRACKS) {
+      for (const mirror of [false, true]) {
+        const compiled = compileTrackSpline(track, mirror, 256);
+        for (let i = 0; i < compiled.samples.length; i += 8) {
+          const sm = compiled.samples[i];
+          const clear = computeSpanClearHalfWidth(compiled, sm);
+          expect(clear).toBeGreaterThanOrEqual(
+            Math.max(corridor(sm, sm.wallLeft), corridor(sm, sm.wallRight)) + CAMERA_BUFFER - 1e-9
+          );
+          // Arch: thicker hoops are pushed further out, never inward
+          const legR = getArchLegRadius(getArchTubeRadius(clear));
+          expect(legR).toBeGreaterThan(0.7);
+          expect(computeSpanFootOffset(compiled, sm, legR) - legR).toBeCloseTo(clear, 9);
+          // Ring gate: the hoop meets the road plane outside the clear half-width
+          const scale = computeRingGateScale(clear);
+          expect(getRingGateFootOffset(scale) - getRingGateLegRadius(scale)).toBeGreaterThanOrEqual(clear);
+        }
+        // Start/finish gantry: tower inner face (0.7 half-width) outside the barrier + camera buffer
+        const offset = computeGantryTowerOffset(compiled);
+        const L = compiled.totalLength;
+        for (const sm of compiled.samples) {
+          if (Math.min(sm.s, 1 - sm.s) * L > 14) continue;
+          for (const wall of [sm.wallLeft, sm.wallRight]) {
+            const barrierOuter = sm.halfWidth + 1.35 + (wall ? 0.48 : sm.offroadMargin + 0.6);
+            expect(offset - 0.7).toBeGreaterThanOrEqual(barrierOuter + CAMERA_BUFFER - 1e-9);
+          }
+        }
+      }
+    }
   });
 });
