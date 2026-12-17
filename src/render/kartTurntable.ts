@@ -398,12 +398,9 @@ class ShowcaseStage {
     halo.position.set(0, 1.0, -1.6);
     this.root.add(halo);
 
-    // Rim lights: crisp cel glints on hero .glb paint (the toon rigs light themselves)
-    const cool = new THREE.DirectionalLight(rimA, 1.5);
-    cool.position.set(3.6, 3.0, -4.2);
-    const warm = new THREE.DirectionalLight(rimB, 1.2);
-    warm.position.set(-3.6, 2.2, -3.6);
-    this.root.add(cool, warm);
+    // No scene lights: hero .glb karts bring their own neutral studio rig + PMREM reflections
+    // (kartGlbLoader), the toon rigs light themselves, and the stage is unlit shader paint.
+    // The saturated cyan / orange rim lights that used to sit here smeared neon over the paint.
 
     this.disposables.push(maskGeo, maskMat, wallGeo, wallMat, topGeo, topMat, beamGeo, haloGeo, haloMat);
     this.timed.push(wallMat, topMat, haloMat);
@@ -429,8 +426,6 @@ export interface PodiumRacer {
 }
 
 const TURNTABLE_CSS_PX = 112;
-/** Hero ink keyline weight on the small showcase canvases (the kart is ~60 px wide at 1x). */
-const SHOWCASE_INK_WEIGHT = 1.4;
 
 export class KartTurntable {
   private renderer: THREE.WebGLRenderer | null = null;
@@ -455,7 +450,6 @@ export class KartTurntable {
     this.scene.add(this.stage.root);
     this.scene.add(this.models.root);
     this.models.setVisible(true);
-    this.models.setInkWeight(SHOWCASE_INK_WEIGHT);
     this.camera.position.set(0, 1.6, 6.0);
     this.camera.lookAt(0, 1.1, 0);
     this.camera.updateMatrixWorld();
@@ -484,7 +478,6 @@ export class KartTurntable {
       // Real floor reflection: an identical rig posed from the same view, flipped about y = 0
       const reflection = createReflectionKartModels('turntable-reflection');
       reflection.root.scale.y = -1;
-      reflection.setInkWeight(SHOWCASE_INK_WEIGHT);
       reflection.setStudioRenderer(renderer);
       this.scene.add(reflection.root);
       this.reflection = reflection;

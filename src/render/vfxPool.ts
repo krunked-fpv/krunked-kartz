@@ -24,6 +24,7 @@ import * as THREE from 'three';
 import {
   GroundType,
   SLIPSTREAM_CONFIG,
+  type EraId,
   type KartState,
   type PickupEntity,
   type PowerupEntity,
@@ -132,6 +133,84 @@ export const DRIFT_SPARK_ALT_RGB: readonly (readonly [number, number, number])[]
   [0.66, 0.3, 1.0],
 ];
 
+/** Rear-tyre spark sizing for one drift tier (world metres). */
+export interface DriftSparkSize {
+  /** Half-width of a spark needle (attached cone + thrown sparks). */
+  readonly needleHalfWidth: number;
+  /** Reach of the attached spark cone behind the tyre. */
+  readonly coneReach: number;
+  /** Radius of the flat white-hot bite flash where rubber meets road. */
+  readonly biteRadius: number;
+  /** Longest a thrown needle may stretch along its velocity. */
+  readonly thrownMaxLength: number;
+  /** Tier-up pop: flat flash disc radius at birth (grows by DRIFT_POP_FLASH_GROW) and sparkle radius. */
+  readonly popFlashRadius: number;
+  readonly popStarRadius: number;
+}
+
+/**
+ * Index = drift tier (0 = the hop / drift-entry bite). Everything stays slim and smaller
+ * than a rear tyre: the flat camera-facing sprites (bite, pop flash, sparkle) used to be
+ * tyre-sized, so the tyre cut straight through them and they read as one big white shard.
+ */
+export const DRIFT_SPARK_SIZES: readonly DriftSparkSize[] = [
+  { needleHalfWidth: 0.008, coneReach: 0.24, biteRadius: 0.042, thrownMaxLength: 0.42, popFlashRadius: 0.1, popStarRadius: 0.09 },
+  { needleHalfWidth: 0.01, coneReach: 0.36, biteRadius: 0.058, thrownMaxLength: 0.52, popFlashRadius: 0.115, popStarRadius: 0.105 },
+  { needleHalfWidth: 0.012, coneReach: 0.48, biteRadius: 0.074, thrownMaxLength: 0.6, popFlashRadius: 0.13, popStarRadius: 0.12 },
+  { needleHalfWidth: 0.014, coneReach: 0.6, biteRadius: 0.09, thrownMaxLength: 0.68, popFlashRadius: 0.145, popStarRadius: 0.135 },
+];
+/** Growth of the tier-up pop flash over its life. */
+export const DRIFT_POP_FLASH_GROW = 1.5;
+/** Length : width floor of a slim spark needle seen end-on (it stays a slash, never a stubby diamond). */
+export const DRIFT_NEEDLE_MIN_ASPECT = 9;
+/**
+ * Needles up to this half-width are slim tyre / boost sparks (length-capped, 9:1 floor). Wider
+ * ones are the deliberate chunky lightning shards of the mid-air trick burst, left as authored.
+ */
+export const DRIFT_NEEDLE_SLIM_HALF_WIDTH = 0.03;
+/** Boost / mini-turbo speed streaks: half-width range, and how far outside the tyre flank they start. */
+export const BOOST_STREAK_HALF_WIDTH: readonly [number, number] = [0.009, 0.014];
+export const BOOST_STREAK_FLANK_CLEARANCE_M = 0.24;
+/** Sparks leave the trailing edge of the rear contact patch, this far behind the tyre centre. */
+export const DRIFT_SPARK_TRAIL_M = 0.2;
+/** Relative speed (m/s) at which a thrown needle reaches its tier's full length. */
+const DRIFT_THROWN_FULL_SPEED = 15;
+
+/**
+ * Kick-up / landing dust colour (display-space RGB) for a surface in an era; `roll` (0..1)
+ * picks the per-puff variation. VR neon tracks have no dirt: whatever the sim calls the
+ * surface under the grid, tyres lift a cool dark-indigo mist with the odd cyan glint
+ * (never tan / beige / turf). Snow, ice and lava keep their own look in every era.
+ */
+export function dustTintForSurface(
+  era: EraId | null,
+  groundType: number,
+  roll: number,
+  out: [number, number, number]
+): [number, number, number] {
+  const v = roll;
+  const set = (r: number, g: number, b: number): [number, number, number] => {
+    out[0] = r;
+    out[1] = g;
+    out[2] = b;
+    return out;
+  };
+  if (groundType === GroundType.Snow) return v > 0.4 ? set(1.0, 1.0, 1.0) : set(0.8, 0.9, 1.0);
+  if (groundType === GroundType.Ice) return set(0.78, 0.95, 1.0);
+  if (groundType === GroundType.Lava) return set(0.24, 0.16, 0.14);
+  if (era === 'vr') {
+    if (v > 0.82) return set(0.22, 0.8, 0.95); // cyan glint
+    return v > 0.45 ? set(0.2, 0.17, 0.5) : set(0.11, 0.1, 0.32); // violet-indigo / deep indigo mist
+  }
+  if (groundType === GroundType.Grass) {
+    if (v > 0.62) return set(0.5, 0.38, 0.2); // turf clod
+    return v > 0.3 ? set(0.36, 0.74, 0.22) : set(0.52, 0.86, 0.3);
+  }
+  if (groundType === GroundType.Sand) return v > 0.5 ? set(0.98, 0.84, 0.52) : set(0.86, 0.68, 0.36);
+  // Road / generic dry dust
+  return v > 0.5 ? set(0.78, 0.74, 0.66) : set(0.64, 0.6, 0.54);
+}
+
 // Cel flame palettes, 3 hard-stepped paint layers each: jacket rgb, mid rgb, core rgb.
 // Boost tier 1 cyan / tier 2 orange / tier 3 magenta-purple, plus Golden Invincibility gold.
 const FLAME_RGB: readonly (readonly number[])[] = [
@@ -199,7 +278,10 @@ void main() {
     vec3 axis = span > .0001 ? tangent / span : vec3(0., 1., 0.);
     // Never thinner than ~1.3 px (fov 48 at 720p), so distant needles do not shimmer
     w = max(w, -c.z * 0.0016);
-    float reach = max(span, w * 5.);
+    // Seen end-on, a slim spark stays a slash (length >= ${DRIFT_NEEDLE_MIN_ASPECT} widths) instead of
+    // collapsing into a stubby flat diamond; the chunky trick shards keep their 5:1 floor
+    float slim = 1. - smoothstep(${glslFloat(DRIFT_NEEDLE_SLIM_HALF_WIDTH)}, ${glslFloat(DRIFT_NEEDLE_SLIM_HALF_WIDTH + 0.02)}, iDir.w);
+    float reach = max(span, w * mix(5., ${glslFloat(DRIFT_NEEDLE_MIN_ASPECT)}, slim));
     p = c.xyz + d + axis * ((position.x - 1.) * reach) + cross(axis, eye) * position.y * w;
     vParams.y *= smoothstep(.45, 2.6, -c.z);
   } else if (shape < 0.5 || (shape > 1.5 && shape < 2.5)) {
@@ -1443,6 +1525,8 @@ export class VfxAndEntityPool {
   private fkRightX = 0;
   private fkRightZ = 0;
   // Scratch ground tint output
+  private era: EraId | null = null;
+  private readonly tintRGB: [number, number, number] = [1, 1, 1];
   private tintR = 1;
   private tintG = 1;
   private tintB = 1;
@@ -2126,41 +2210,20 @@ export class VfxAndEntityPool {
     this.slipProvider = provider;
   }
 
-  /** Writes a surface-tinted dust colour (with per-chunk variation) into tintR/G/B. */
+  /** Writes an era + surface tinted dust colour (with per-chunk variation) into tintR/G/B. */
   private groundTint(gt: number): void {
-    const v = this.rand();
-    if (gt === GroundType.Grass) {
-      if (v > 0.62) {
-        this.tintR = 0.5;
-        this.tintG = 0.38;
-        this.tintB = 0.2; // turf clod
-      } else {
-        this.tintR = v > 0.3 ? 0.36 : 0.52;
-        this.tintG = v > 0.3 ? 0.74 : 0.86;
-        this.tintB = v > 0.3 ? 0.22 : 0.3;
-      }
-    } else if (gt === GroundType.Sand) {
-      this.tintR = v > 0.5 ? 0.98 : 0.86;
-      this.tintG = v > 0.5 ? 0.84 : 0.68;
-      this.tintB = v > 0.5 ? 0.52 : 0.36;
-    } else if (gt === GroundType.Snow) {
-      this.tintR = v > 0.4 ? 1.0 : 0.8;
-      this.tintG = v > 0.4 ? 1.0 : 0.9;
-      this.tintB = 1.0;
-    } else if (gt === GroundType.Ice) {
-      this.tintR = 0.78;
-      this.tintG = 0.95;
-      this.tintB = 1.0;
-    } else if (gt === GroundType.Lava) {
-      this.tintR = 0.24;
-      this.tintG = 0.16;
-      this.tintB = 0.14;
-    } else {
-      // Road / generic dry dust
-      this.tintR = v > 0.5 ? 0.78 : 0.64;
-      this.tintG = v > 0.5 ? 0.74 : 0.6;
-      this.tintB = v > 0.5 ? 0.66 : 0.54;
-    }
+    const c = dustTintForSurface(this.era, gt, this.rand(), this.tintRGB);
+    this.tintR = c[0];
+    this.tintG = c[1];
+    this.tintB = c[2];
+  }
+
+  /**
+   * Active visual era (set with the world theme). It only steers dust / landing-ring
+   * tints: VR neon roads lift indigo mist instead of sand-coloured puffs.
+   */
+  setEra(era: EraId | null): void {
+    this.era = era;
   }
 
   /** Crisp ring of chunky dust blocks when a kart touches down after a hop / jump. */
@@ -2203,7 +2266,25 @@ export class VfxAndEntityPool {
       );
     }
     if (airTime > 0.45) {
-      this.spawnShockwave(this.fkX, this.fkY + 0.08, this.fkZ, 1.6 + big * 1.6, 0.85, 0.82, 0.74, 0.22, 0, 0, 0, 0, 0, 0, 0.5);
+      // Landing ring in the surface's own dust colour (indigo on VR neon roads, never beige)
+      const vr = this.era === 'vr';
+      this.spawnShockwave(
+        this.fkX,
+        this.fkY + 0.08,
+        this.fkZ,
+        1.6 + big * 1.6,
+        vr ? 0.3 : 0.85,
+        vr ? 0.42 : 0.82,
+        vr ? 0.86 : 0.74,
+        0.22,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0.5
+      );
     }
   }
 
@@ -2243,12 +2324,15 @@ export class VfxAndEntityPool {
     const c1 = DRIFT_SPARK_ALT_RGB[tier];
     const outSign = k.driftState === 'left' ? 1 : -1; // spray to the outside of the turn
     const count = 2 + tier;
+    const size = DRIFT_SPARK_SIZES[tier];
+    // Trailing edge of the contact patch: sparks leave the tyre instead of starting inside it
+    const rearZ = this.fa.rearZ - DRIFT_SPARK_TRAIL_M;
     this.sparkFlip ^= 1;
     for (let s = 0; s < count; s++) {
       const side = (s + this.sparkFlip) % 2 === 0 ? -1 : 1;
-      const wx = this.fkX + this.fkRightX * this.fa.rearX * side + this.fkFwdX * this.fa.rearZ;
+      const wx = this.fkX + this.fkRightX * this.fa.rearX * side + this.fkFwdX * rearZ;
       const wy = this.fkY + this.fa.rearY + 0.03;
-      const wz = this.fkZ + this.fkRightZ * this.fa.rearX * side + this.fkFwdZ * this.fa.rearZ;
+      const wz = this.fkZ + this.fkRightZ * this.fa.rearX * side + this.fkFwdZ * rearZ;
       const c = this.rand() < 0.38 ? c1 : c0;
       const back = 4.5 + this.rand() * 5.5 + tier * 0.9;
       const lat = outSign * (0.8 + this.rand() * 2.6) + side * this.rand() * 1.1;
@@ -2260,7 +2344,7 @@ export class VfxAndEntityPool {
         1.1 + this.rand() * (2.7 + tier * 0.6),
         k.vz * 0.82 - this.fkFwdZ * back + this.fkRightZ * lat,
         0.09 + this.rand() * 0.08 + tier * 0.012,
-        0.017 + tier * 0.004 + this.rand() * 0.006,
+        size.needleHalfWidth * (0.85 + this.rand() * 0.3),
         c[0],
         c[1],
         c[2],
@@ -2268,7 +2352,7 @@ export class VfxAndEntityPool {
         HOT_DRIFT,
         -11,
         1.2,
-        0.075 + tier * 0.008,
+        size.thrownMaxLength / DRIFT_THROWN_FULL_SPEED,
         0.6,
         0,
         k.vx,
@@ -2310,12 +2394,16 @@ export class VfxAndEntityPool {
     const c0 = DRIFT_SPARK_RGB[tier];
     const c1 = DRIFT_SPARK_ALT_RGB[tier];
     const fan = 8 + tier * 3;
+    const size = DRIFT_SPARK_SIZES[tier];
+    const rearZ = this.fa.rearZ - DRIFT_SPARK_TRAIL_M;
+    // The flat flash rests on the road at full growth (never sunk into it, never tyre-sized)
+    const lift = Math.max(0.08, size.popFlashRadius * DRIFT_POP_FLASH_GROW - 0.02);
     for (let side = -1; side <= 1; side += 2) {
-      const wx = this.fkX + this.fkRightX * this.fa.rearX * side + this.fkFwdX * this.fa.rearZ;
-      const wy = this.fkY + this.fa.rearY + 0.1;
-      const wz = this.fkZ + this.fkRightZ * this.fa.rearX * side + this.fkFwdZ * this.fa.rearZ;
-      this.spawnHot(wx, wy, wz, k.vx, 0, k.vz, 0.13 + tier * 0.015, 0.26 + tier * 0.07, c0[0], c0[1], c0[2], 1, HOT_FLASH, 0, 0, 0, 1.5);
-      this.spawnHot(wx, wy + 0.12, wz, k.vx, 0.6, k.vz, 0.2 + tier * 0.02, 0.2 + tier * 0.06, c1[0], c1[1], c1[2], 1, HOT_STAR, 0, 0, 0, 0.5, side * 7);
+      const wx = this.fkX + this.fkRightX * this.fa.rearX * side + this.fkFwdX * rearZ;
+      const wy = this.fkY + this.fa.rearY + lift;
+      const wz = this.fkZ + this.fkRightZ * this.fa.rearX * side + this.fkFwdZ * rearZ;
+      this.spawnHot(wx, wy, wz, k.vx, 0, k.vz, 0.13 + tier * 0.015, size.popFlashRadius, c0[0], c0[1], c0[2], 1, HOT_FLASH, 0, 0, 0, DRIFT_POP_FLASH_GROW);
+      this.spawnHot(wx, wy + 0.06, wz, k.vx, 0.6, k.vz, 0.2 + tier * 0.02, size.popStarRadius, c1[0], c1[1], c1[2], 1, HOT_STAR, 0, 0, 0, 0.5, side * 7);
       for (let s = 0; s < fan; s++) {
         // Half-disc fan behind the tyre (never forward into the bodywork)
         const ang = (s / (fan - 1) - 0.5) * Math.PI * 1.1 + (this.rand() - 0.5) * 0.2;
@@ -2331,7 +2419,7 @@ export class VfxAndEntityPool {
           2.2 + this.rand() * (3 + tier),
           k.vz * 0.86 - this.fkFwdZ * back + this.fkRightZ * lat,
           0.16 + this.rand() * 0.1 + tier * 0.02,
-          0.022 + tier * 0.005,
+          size.needleHalfWidth * 1.15,
           c[0],
           c[1],
           c[2],
@@ -2339,7 +2427,7 @@ export class VfxAndEntityPool {
           HOT_DRIFT,
           -12,
           1.5,
-          0.07 + tier * 0.006,
+          size.thrownMaxLength / DRIFT_THROWN_FULL_SPEED,
           0.5,
           0,
           k.vx,
@@ -2694,18 +2782,20 @@ export class VfxAndEntityPool {
     const streaks = Math.min(10, 3 + Math.floor(emberCount / 3));
     for (let s = 0; s < streaks; s++) {
       const side = s % 2 === 0 ? -1 : 1;
-      const lat = side * (fa.rearX + 0.1 + this.rand() * 0.5);
-      const along = fa.rearZ + this.rand() * 1.1;
+      // Clear of the tyre's outer face and from the axle back, hugging the road: a needle born
+      // inside the tyre (or seen end-on at 2-3x this width) read as a flat white diamond shard
+      const lat = side * (fa.rearX + BOOST_STREAK_FLANK_CLEARANCE_M + this.rand() * 0.4);
+      const along = fa.rearZ - this.rand() * 0.7;
       const white = s % 3 === 0;
       this.spawnHot(
         this.fkX + this.fkRightX * lat + this.fkFwdX * along,
-        this.fkY + 0.14 + this.rand() * 0.5,
+        this.fkY + 0.1 + this.rand() * 0.3,
         this.fkZ + this.fkRightZ * lat + this.fkFwdZ * along,
         k.vx * 0.5 - this.fkFwdX * (3 + this.rand() * 4),
         0.2 + this.rand() * 0.5,
         k.vz * 0.5 - this.fkFwdZ * (3 + this.rand() * 4),
         0.14 + this.rand() * 0.1,
-        0.02 + this.rand() * 0.012,
+        BOOST_STREAK_HALF_WIDTH[0] + this.rand() * (BOOST_STREAK_HALF_WIDTH[1] - BOOST_STREAK_HALF_WIDTH[0]),
         white ? 1.0 : r,
         white ? 0.98 : g,
         white ? 0.92 : b,
@@ -4029,7 +4119,12 @@ export class VfxAndEntityPool {
         const rvx = vx - d[o + H_RVX];
         const rvz = vz - d[o + H_RVZ];
         const spd = Math.sqrt(rvx * rvx + vy * vy + rvz * rvz);
-        const halfLen = 0.5 * Math.min(2.4, Math.max(width * 1.6, spd * d[o + H_STREAK]));
+        // Drift needles stay under a tyre-and-a-bit long; ember / impact streaks may run to 2.4 m
+        const maxLen =
+          shape === HOT_DRIFT && d[o + H_SIZE] <= DRIFT_NEEDLE_SLIM_HALF_WIDTH
+            ? DRIFT_SPARK_SIZES[DRIFT_SPARK_SIZES.length - 1].thrownMaxLength
+            : 2.4;
+        const halfLen = 0.5 * Math.min(maxLen, Math.max(width * 1.6, spd * d[o + H_STREAK]));
         const inv = spd > 1e-4 ? halfLen / spd : 0;
         const dx = rvx * inv;
         const dy = vy * inv;
@@ -4068,12 +4163,15 @@ export class VfxAndEntityPool {
       const outSign = k.driftState === 'left' ? 1 : -1;
       const c0 = DRIFT_SPARK_RGB[tier];
       const c1 = DRIFT_SPARK_ALT_RGB[tier];
-      const reach = 0.34 + tier * 0.15;
-      const width = 0.02 + tier * 0.005;
+      const size = DRIFT_SPARK_SIZES[tier];
+      const reach = size.coneReach;
+      const width = size.needleHalfWidth;
+      // Pinned to the trailing edge of the contact patch (see DRIFT_SPARK_TRAIL_M)
+      const rearZ = fa.rearZ - DRIFT_SPARK_TRAIL_M;
       for (let side = -1; side <= 1; side += 2) {
-        const px = this.fkX + this.fkRightX * fa.rearX * side + this.fkFwdX * fa.rearZ;
+        const px = this.fkX + this.fkRightX * fa.rearX * side + this.fkFwdX * rearZ;
         const py = this.fkY + fa.rearY + 0.03;
-        const pz = this.fkZ + this.fkRightZ * fa.rearX * side + this.fkFwdZ * fa.rearZ;
+        const pz = this.fkZ + this.fkRightZ * fa.rearX * side + this.fkFwdZ * rearZ;
         for (let j = 0; j < needles; j++) {
           // Cheap integer hash -> three stable 0..1 rolls per needle per beat
           let h = (beat * 73856093) ^ ((i * 2 + (side > 0 ? 1 : 0)) * 19349663) ^ (j * 83492791);
@@ -4095,7 +4193,8 @@ export class VfxAndEntityPool {
         }
         // White-hot bite where rubber meets road
         const flick = (beat + i + (side > 0 ? 1 : 0)) % 2 === 0 ? 1 : 0.78;
-        this.writeHotInstance(n++, px, py + 0.04, pz, 0, 0, 0, (0.085 + tier * 0.028) * flick, c0[0], c0[1], c0[2], 1, 0.9, HOT_FLASH, beat * 0.9 * side);
+        // (a small flat disc resting on the road: its lower rim sits at the contact height)
+        this.writeHotInstance(n++, px, py - 0.03 + size.biteRadius, pz, 0, 0, 0, size.biteRadius * flick, c0[0], c0[1], c0[2], 1, 0.9, HOT_FLASH, beat * 0.9 * side);
       }
     }
     return n;

@@ -255,6 +255,8 @@ export class GameRenderer {
       Math.cos(SUN_AZIMUTH_RAD) * horiz
     );
     this.kartModels.setCelEra(era);
+    // Tyre dust follows the era too (cool indigo mist on VR neon roads, not sand)
+    this.vfxPool.setEra(era);
   }
 
   private clearActiveGeometry(): void {

@@ -40,7 +40,8 @@ import {
   setKartMaterialCell,
 } from './kartSprites.js';
 
-/** The showroom's own key/rim lights already fill hero karts: keep the studio env lighter. */
+/** Hero karts carry their own studio key/fill (kartGlbLoader) and ignore the showroom's coloured
+ *  point lights; the dark room just wants the PMREM reflections a touch lighter than Character Select. */
 const TROPHY_STUDIO_ENV_SCALE = 0.7;
 
 const GALLERY_PEDESTAL_COUNT = 12;
