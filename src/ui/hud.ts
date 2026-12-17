@@ -1,5 +1,5 @@
 // ============================================================================
-// KRUNKED KARTZ — RESPONSIVE ARCADE RACING HUD (1P FULL + 2P/3P/4P SPLIT-SCREEN)
+// KRUNKED KARTZ — NINTENDO-SCALE ARCADE RACING HUD (1P FULL + 2P/3P/4P SPLIT-SCREEN)
 // Screen-space radial speedlines, reactive edge vignettes & impact flashes,
 // zero-allocation pooled arcade action callouts, tactile micro-animations,
 // live roulette strip slicing, countdown/rev gauge, Battle/Mission HUD & minimap.
@@ -437,7 +437,7 @@ export class HudManager {
       p.speedlines.style.setProperty('--kk-sl-alpha', '0');
       p.vignette.className = 'kk-pane-vignette';
       p.flash.className = 'kk-pane-flash';
-      p.itemBoxWrap.classList.remove('is-lock-pop', 'is-mega-nitro');
+      p.itemBoxWrap.classList.remove('is-lock-pop', 'is-mega-nitro', 'is-spinning');
       p.itemBox.classList.remove('is-lock-pop', 'is-fire-recoil');
       p.posBox.classList.remove('is-rank-pop');
       p.gearPill.classList.remove('is-upshift');
@@ -739,6 +739,7 @@ export class HudManager {
 
     const posBox = document.createElement('div');
     posBox.className = 'kk-pos-box rank-1';
+    posBox.dataset.rank = '1';
     const posNum = document.createElement('span');
     posNum.className = 'kk-pos-num';
     posNum.textContent = '1';
@@ -1410,6 +1411,7 @@ export class HudManager {
     const megaNitro = shownItem === 'boost3' && !isSpinning;
     pane.itemBoxWrap.classList.toggle('is-mega-nitro', megaNitro);
     pane.itemBox.classList.toggle('is-spinning', isSpinning);
+    pane.itemBoxWrap.classList.toggle('is-spinning', isSpinning);
     pane.itemBox.classList.toggle('is-golden', kart.goldenTimer > 0);
     pane.itemBox.classList.toggle('is-shield', kart.shieldActive);
 
@@ -1663,6 +1665,8 @@ export class HudManager {
         const ord = formatOrdinal(kart.rank);
         pane.posNum.textContent = ord.num;
         pane.posOrd.textContent = ord.suffix;
+        // 1ST gold, 2ND silver, 3RD bronze, then a distinct arcade colour per place.
+        pane.posBox.dataset.rank = String(Math.min(8, Math.max(1, kart.rank)));
 
         const rankClass =
           kart.rank === 1

@@ -10,7 +10,66 @@ import { generateRouletteStrip } from '../src/assets/proceduralArt.js';
 import { KartModelManager, resolveEffectiveKartStyle } from '../src/render/kartModels.js';
 import { KartTurntable } from '../src/render/kartTurntable.js';
 import { TrophyRoomScene } from '../src/render/trophyScene.js';
-import { icon } from '../src/ui/icons.js';
+import { arenaMapSvg, cupEmblem, hasCupEmblem, icon } from '../src/ui/icons.js';
+import { ARENAS, CUPS } from '../src/data/index.js';
+import {
+  HUD_LEGACY_PX, HUD_SIZES, HUD_UNIT_CSS, hudPx, hudUnitPx, injectArcadeStyles,
+} from '../src/ui/styles.js';
+import { PlaytestDrawer } from '../src/ui/playtestDrawer.js';
+
+/** A tiny serializable DOM double: enough for the menu renderers to build into. */
+class FakeEl {
+  className = ''; innerHTML = ''; textContent = ''; title = ''; id = ''; type = '';
+  value = ''; min = ''; max = ''; step = ''; checked = false; disabled = false; src = ''; alt = '';
+  style: Record<string, unknown> = { setProperty() {}, removeProperty() {} };
+  dataset: Record<string, string> = {};
+  attrs: Record<string, string> = {};
+  children: FakeEl[] = [];
+  classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
+  constructor(public tagName: string) {}
+  appendChild<T>(c: T): T { this.children.push(c as unknown as FakeEl); return c; }
+  append(...cs: FakeEl[]) { this.children.push(...cs); }
+  prepend(...cs: FakeEl[]) { this.children.unshift(...cs); }
+  setAttribute(k: string, v: string) { this.attrs[k] = v; }
+  getAttribute(k: string) { return this.attrs[k] ?? null; }
+  removeAttribute(k: string) { delete this.attrs[k]; }
+  addEventListener() {} removeEventListener() {}
+  querySelector() { return null; } querySelectorAll() { return []; }
+  getContext() { return null; } focus() {} remove() {}
+  getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 }; }
+  /** Everything a player could read: markup, text, labels. */
+  dump(): string {
+    return [this.innerHTML, this.textContent, this.title, ...Object.values(this.attrs),
+      ...this.children.map(c => (c instanceof FakeEl ? c.dump() : String(c)))].join('\n');
+  }
+}
+
+function fakeDocument() {
+  return {
+    createElement: (tag: string) => new FakeEl(tag),
+    createElementNS: (_ns: string, tag: string) => new FakeEl(tag),
+    getElementById: () => null,
+    head: new FakeEl('head'),
+    body: new FakeEl('body'),
+    activeElement: null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+}
+
+/** A MenusManager shell with a fake overlay and no-op callbacks. */
+function fakeMenus(extra: Record<string, unknown> = {}) {
+  const overlay = new FakeEl('div');
+  const cb = new Proxy({}, { get: () => vi.fn() });
+  const menu = Object.assign(Object.create(MenusManager.prototype), {
+    overlay, cb, animateNextRender: false, fullscreenBtns: [], promptBarOpts: {},
+    lastPackStatus: { mode: 'builtin', customAvailable: false, missing: [], loaded: [] },
+    lastInputStatus: { activeDevice: 'keyboard', activeGlyphFamily: 'generic', connectedControllers: [] },
+    packManager: { getMode: () => 'builtin', getStatus: () => ({ mode: 'builtin' }) },
+    ...extra,
+  });
+  return { menu, overlay };
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -217,5 +276,98 @@ describe('Presentation rig ownership', () => {
     expect(model()).toBeUndefined();
     expect(dispose).toHaveBeenCalledOnce();
     expect(release).toHaveBeenCalledOnce();
+  });
+});
+
+describe('Nintendo HUD sizing', () => {
+  // Standard 16:9 and 16:10 desktop / laptop panes.
+  const panes = [[1920, 1080], [2560, 1440], [1440, 900], [1680, 1050], [1366, 768], [1280, 800], [1280, 720]] as const;
+
+  it('sizes the race HUD in HUD pixels that grow with the screen', () => {
+    const doc = fakeDocument();
+    vi.stubGlobal('document', doc);
+    injectArcadeStyles();
+    const css = (doc.head.children[0] as FakeEl).textContent;
+    expect(css).toContain(`--kk-u: ${HUD_UNIT_CSS}`);
+    expect(css).toMatch(/\.kk-hud-root \{\s*container-type: size;/);
+    expect(css).toContain(`width: calc(var(--kk-u) * ${HUD_SIZES.itemBox})`);
+    expect(css).toContain(`font-size: calc(var(--kk-u) * ${HUD_SIZES.rankNum})`);
+    expect(css).toContain(`width: calc(var(--kk-u) * ${HUD_SIZES.minimap})`);
+    // Ultrawide panes keep the 1P corners inside a centred 16:9 column.
+    expect(css).toContain('--kk-hud-x: max(');
+    expect(css).toContain('177.78cqh');
+  });
+
+  it('roughly doubles the rank badge and lands the item box at 110-130 px on 1080p', () => {
+    const item1080 = hudPx('itemBox', 1920, 1080);
+    expect(item1080).toBeGreaterThanOrEqual(110);
+    expect(item1080).toBeLessThanOrEqual(130);
+    expect(hudPx('rankNum', 1920, 1080) / HUD_LEGACY_PX.rankNum).toBeGreaterThanOrEqual(2.2);
+    for (const [w, h] of panes) {
+      const at = `${w}x${h}`;
+      expect(hudPx('rankNum', w, h) / HUD_LEGACY_PX.rankNum, at).toBeGreaterThanOrEqual(1.95);
+      expect(hudPx('itemBox', w, h), at).toBeGreaterThan(HUD_LEGACY_PX.itemBox * 1.25);
+      expect(hudPx('speedNum', w, h), at).toBeGreaterThan(HUD_LEGACY_PX.speedNum * 1.6);
+      expect(hudPx('lapVal', w, h), at).toBeGreaterThan(HUD_LEGACY_PX.lapVal * 2);
+      expect(hudPx('timer', w, h), at).toBeGreaterThan(HUD_LEGACY_PX.timer * 1.4);
+      expect(hudPx('minimap', w, h), at).toBeGreaterThan(HUD_LEGACY_PX.minimap);
+    }
+    // An ultrawide grows no further than the 16:9 screen of the same height.
+    expect(hudUnitPx(3440, 1440)).toBe(hudUnitPx(2560, 1440));
+    expect(hudUnitPx(2560, 1080)).toBe(hudUnitPx(1920, 1080));
+    // Phones keep their tuned floor.
+    expect(hudUnitPx(844, 390)).toBeCloseTo(0.85);
+  });
+});
+
+describe('Nintendo menus', () => {
+  it('gives every cup its own trophy emblem', () => {
+    expect(CUPS).toHaveLength(12);
+    const marks = new Set<string>();
+    for (const cup of CUPS) {
+      expect(hasCupEmblem(cup.id), cup.id).toBe(true);
+      const svg = cupEmblem(cup);
+      expect(svg).toMatch(/^<svg class="kk-cup-emblem"/);
+      expect(svg).toContain('aria-hidden="true"');
+      marks.add(svg.replace(/kk-cup-[a-z]+/g, ''));
+    }
+    expect(marks.size).toBe(12);
+  });
+
+  it('shows Battle Mania arenas as mini-maps with no dev telemetry', () => {
+    vi.stubGlobal('document', fakeDocument());
+    const { menu, overlay } = fakeMenus({
+      battlePlayers: 1, selectedBattleMode: 'elimination', arenaLayoutFilter: 'all',
+      selectedCharactersBySlot: ['racer-01', 'racer-02', 'racer-03', 'racer-04'],
+    });
+    menu.renderBattleSelect(createDefaultSaveData());
+    const text = overlay.dump();
+    for (const arena of ARENAS) {
+      expect(text).toContain(arena.name);
+      const map = arenaMapSvg(arena);
+      expect(map).toContain('class="kk-arena-map"');
+      expect(map).toContain('kk-am-wall');
+      expect(text).toContain(map);
+    }
+    expect(text).not.toMatch(/Obstacles:|Size:|Pads:/);
+    expect(text).toContain('BATTLE! 1P');
+  });
+
+  it('keeps Classic 60 Hz Snap out of main Options and in the F9 Playtest Drawer', () => {
+    vi.stubGlobal('document', fakeDocument());
+    const save = createDefaultSaveData();
+    const { menu, overlay } = fakeMenus({ controllerSettings: save.controllerSettings });
+    menu.renderOptions(save);
+    const text = overlay.dump();
+    expect(text).toContain('OPTIONS &amp; CONTROLS');
+    expect(text).not.toMatch(/60 ?Hz Snap|classic60Snap/i);
+    // The keyboard reference names the real bindings for hop / drift and look behind.
+    expect(text).toContain('Hop / Drift');
+    expect(text).toContain('Look Behind');
+
+    // The dev-facing render toggle now lives in the F9 drawer only.
+    expect(typeof PlaytestDrawer.prototype.setClassic60Snap).toBe('function');
+    expect(readFileSync('src/ui/playtestDrawer.ts', 'utf8')).toContain('CLASSIC 60 HZ SNAP');
+    expect(readFileSync('src/ui/menus.ts', 'utf8')).not.toMatch(/60 ?Hz Snap/i);
   });
 });

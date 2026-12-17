@@ -4,7 +4,7 @@
 // automatic RGBA + pmap/LUT decoding, accessible focus states, zero clipping.
 // ============================================================================
 
-import { icon } from './icons.js';
+import { arenaMapSvg, cupEmblem, icon } from './icons.js';
 import {
   CUP_POINTS,
   DEFAULT_CONTROLLER_SETTINGS,
@@ -26,6 +26,7 @@ import {
   type InputDeviceStatus,
   type KartStyle,
   type KeyBindings,
+  type ManifoldShape,
   type MenuNavAction,
   type MissionType,
   type RenderSettings,
@@ -138,6 +139,13 @@ const ARENA_LAYOUT_LABELS: Record<ArenaLayoutKind, string> = {
   cageManifold: 'CAGE MANIFOLD',
 };
 
+const ARENA_SHAPE_LABELS: Record<ManifoldShape, string> = {
+  flat: 'OPEN FLOOR',
+  sphere: 'SPHERE CAGE',
+  cube: 'CUBE CAGE',
+  donut: 'RING CAGE',
+};
+
 const ARENA_LAYOUT_ORDER: readonly ArenaLayoutKind[] = [
   'ultra3d',
   'super16',
@@ -147,21 +155,25 @@ const ARENA_LAYOUT_ORDER: readonly ArenaLayoutKind[] = [
 const BATTLE_MODE_SPECS: ReadonlyArray<{
   id: BattleModeType;
   label: string;
+  icon: 'target' | 'crown' | 'burst';
   rules: string;
 }> = [
   {
     id: 'elimination',
     label: 'CLASSIC ELIMINATION',
+    icon: 'target',
     rules: 'Classic Elimination: 3 HP Balloons, Best of 3',
   },
   {
     id: 'relic',
     label: 'RELIC KEEP-AWAY',
+    icon: 'crown',
     rules: 'Relic Keep-Away: Hold the Golden Orb to score — tackle to steal!',
   },
   {
     id: 'gloveKO',
     label: 'POWER-GLOVE KO',
+    icon: 'burst',
     rules: 'Power-Glove KO: Charge & punch rivals for knockouts!',
   },
 ];
@@ -209,8 +221,8 @@ const KEYBIND_LABELS: Array<{ key: keyof KeyBindings; label: string }> = [
   { key: 'steerRight', label: 'Steer Right' },
   { key: 'hopDrift', label: 'Hop / Drift' },
   { key: 'useItem', label: 'Use / Trail Item' },
-  { key: 'aimBackward', label: 'Aim Backward' },
-  { key: 'lookBack', label: 'Look Back' },
+  { key: 'aimBackward', label: 'Aim Item Behind' },
+  { key: 'lookBack', label: 'Look Behind' },
   { key: 'cameraToggle', label: 'Camera View' },
   { key: 'pause', label: 'Pause Menu' },
 ];
@@ -976,6 +988,8 @@ export class MenusManager {
         this.stopTurntable();
         return;
       }
+      // The hero stage is fluid (vh / column based): keep the buffer crisp on resize.
+      turntable.resize(glCanvas.clientWidth || 112);
       turntable.render(char, (now - lastMs) / 1000);
       lastMs = now;
       this.turntableRafId = requestAnimationFrame(tick);
@@ -1265,7 +1279,7 @@ export class MenusManager {
     const logoWrap = document.createElement('div');
     logoWrap.className = 'kk-logo-wrap';
     logoWrap.innerHTML = `
-      <div class="kk-logo-kicker"><span>MULTI-ERA RETRO 3D ARCADE RACER</span><span>•</span><span>60 HZ SIM</span></div>
+      <div class="kk-logo-kicker"><span>Multi-era arcade kart racer</span></div>
       <h1 class="kk-logo-title">KRUNKED KARTZ</h1>
       <div class="kk-logo-stripe" aria-hidden="true"></div>
       <div class="kk-logo-sub">${CUPS.length} Cups • ${TRACKS.length} Tracks • ${ARENAS.length} Arenas • ${MISSIONS.length} Missions • ${CHARACTERS.length} Racers • 1P–4P Split-Screen</div>
@@ -1765,9 +1779,7 @@ export class MenusManager {
     showcase.appendChild(turntableStage);
 
     const showName = document.createElement('div');
-    showName.style.fontSize = '20px';
-    showName.style.fontWeight = '900';
-    showName.style.color = '#ffd43b';
+    showName.className = 'kk-char-showname';
     showName.textContent = selectedChar.displayName;
     const archPill = document.createElement('span');
     archPill.className = 'kk-pill kk-pill-ultra64';
@@ -1777,9 +1789,7 @@ export class MenusManager {
     detail.appendChild(showcase);
 
     const statsBlock = document.createElement('div');
-    statsBlock.style.display = 'flex';
-    statsBlock.style.flexDirection = 'column';
-    statsBlock.style.gap = '7px';
+    statsBlock.className = 'kk-stat-block';
     statsBlock.innerHTML = `
       <div class="kk-stat-row"><span>TOP SPEED</span>${renderStarsHtml(selectedChar.stats.topSpeed)}</div>
       <div class="kk-stat-row"><span>ACCEL</span>${renderStarsHtml(selectedChar.stats.accel)}</div>
@@ -1789,11 +1799,8 @@ export class MenusManager {
 
     // Speed Class pills
     const scLabel = document.createElement('div');
-    scLabel.style.fontSize = '11px';
-    scLabel.style.fontWeight = '900';
-    scLabel.style.color = 'var(--kk-cyan)';
-    scLabel.style.marginTop = '4px';
-    scLabel.textContent = 'SPEED CLASS';
+    scLabel.className = 'kk-detail-label';
+    scLabel.textContent = 'Speed class';
     detail.appendChild(scLabel);
 
     const scTabs = document.createElement('div');
@@ -1801,7 +1808,7 @@ export class MenusManager {
     scTabs.setAttribute('data-nav-tabs', 'true');
     for (const sc of SPEED_CLASSES) {
       const btn = document.createElement('button');
-      btn.className = `kk-btn kk-btn-sm${save.selectedSpeedClass === sc.id ? ' kk-btn-active' : ''}`;
+      btn.className = `kk-btn kk-btn-sm kk-cc-pill cc-${sc.id}${save.selectedSpeedClass === sc.id ? ' kk-btn-active' : ''}`;
       btn.setAttribute('data-nav-id', `char-sc-${sc.id}`);
       btn.textContent = sc.label;
       btn.onclick = () => {
@@ -1988,37 +1995,37 @@ export class MenusManager {
       }
 
       const trackListHtml = cup.trackIds
-        .map(
-          (tid, idx) =>
-            `<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${idx + 1}. ${escapeHtml(getTrackDef(tid).name)}</div>`
-        )
+        .map((tid) => `<li><span>${escapeHtml(getTrackDef(tid).name)}</span></li>`)
         .join('');
+      const modeName = `${scLabel} ${this.selectedMirror ? 'Mirror' : 'Standard'}`;
+      const ribbon =
+        trophy === 'none'
+          ? ''
+          : `<span class="kk-pill kk-cup-ribbon kk-medal-${trophy} kk-trophy-gleam" title="${modeName} trophy">${icon('cup')} ${formatTrophyLabel(trophy)}</span>`;
 
       const card = document.createElement('div');
-      card.className = 'kk-card';
+      card.className = `kk-card kk-cup-card kk-era-${cup.era}`;
       card.innerHTML = `
-        <div class="kk-swatch-bar">
-          <span style="background:${cup.badgeColor};"></span>
-          <span style="background:${cup.accentColor};"></span>
-        </div>
+        <div class="kk-cup-hero">${cupEmblem(cup)}${ribbon}</div>
         <div class="kk-card-head">
           <h3 class="kk-card-title">${escapeHtml(cup.name)}</h3>
-          <span class="kk-pill kk-pill-${cup.era}" style="white-space:nowrap;">${ERA_LABELS[cup.era]}</span>
+          <span class="kk-pill kk-pill-${cup.era}">${ERA_LABELS[cup.era]}</span>
         </div>
-        <div class="kk-card-meta">${trackListHtml}</div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;flex-wrap:wrap;">
-          <span class="kk-pill kk-medal-${trophy}" title="${scLabel} ${this.selectedMirror ? 'Mirror' : 'Standard'} Trophy">${icon('cup')} ${formatTrophyLabel(trophy)}</span>
-          <span class="kk-pill" style="font-size:10px;opacity:0.88;" title="Earned across all ${SPEED_CLASSES.length} Speed Classes × Normal/Mirror">${earnedClassCount}/${classesPerCup} CLASSES</span>
+        <ol class="kk-cup-tracks">${trackListHtml}</ol>
+        <div class="kk-cup-foot">
+          <span class="kk-pill${trophy === 'none' ? ' kk-medal-none' : ` kk-medal-${trophy}`}" title="${modeName} trophy">${icon('cup')} ${trophy === 'none' ? 'Not won yet' : `${formatTrophyLabel(trophy)} trophy`}</span>
+          <span class="kk-pill" title="Trophies won across all ${SPEED_CLASSES.length} speed classes, standard and mirror">${icon('star')} ${earnedClassCount}/${classesPerCup} trophies</span>
         </div>
       `;
 
       const startBtn = document.createElement('button');
-      startBtn.className = 'kk-btn kk-btn-primary';
+      startBtn.className = 'kk-btn kk-btn-primary kk-race-btn';
       startBtn.setAttribute('data-nav-id', `cup-${cup.id}`);
+      startBtn.setAttribute('aria-label', `Race the ${cup.name}`);
       if (ci === 0) {
         startBtn.setAttribute('data-nav-primary', 'true');
       }
-      startBtn.textContent = 'START CUP';
+      startBtn.innerHTML = `${icon('flag')} RACE!`;
       startBtn.onclick = () => {
         this.cb.playUiSound('confirm');
         this.cb.startGrandPrix(cup.id, {
@@ -2051,7 +2058,7 @@ export class MenusManager {
         hasBack: true,
         hasTabs: true,
         tabsLabel: 'Era Filter',
-        confirmLabel: 'Start Cup',
+        confirmLabel: 'Race',
       })
     );
 
@@ -2304,14 +2311,14 @@ export class MenusManager {
     controlsBar.className = 'kk-battle-filters';
 
     const modeTabs = document.createElement('div');
-    modeTabs.className = 'kk-tabs';
+    modeTabs.className = 'kk-tabs kk-mode-tabs';
     modeTabs.setAttribute('data-nav-tabs', 'true');
     for (const m of BATTLE_MODE_SPECS) {
       const btn = document.createElement('button');
-      btn.className = `kk-btn kk-btn-sm${this.selectedBattleMode === m.id ? ' kk-btn-active' : ''}`;
+      btn.className = `kk-btn${this.selectedBattleMode === m.id ? ' kk-btn-active' : ''}`;
       btn.setAttribute('data-nav-id', `battle-mode-${m.id}`);
       btn.style.whiteSpace = 'nowrap';
-      btn.textContent = m.label;
+      btn.innerHTML = `${icon(m.icon)} ${m.label}`;
       btn.title = m.rules;
       btn.setAttribute('aria-label', `${m.label} — ${m.rules}`);
       btn.onclick = () => {
@@ -2363,23 +2370,8 @@ export class MenusManager {
       BATTLE_MODE_SPECS.find((m) => m.id === this.selectedBattleMode) ??
       BATTLE_MODE_SPECS[0];
     const descBar = document.createElement('div');
-    descBar.style.display = 'flex';
-    descBar.style.alignItems = 'center';
-    descBar.style.justifyContent = 'space-between';
-    descBar.style.gap = '10px';
-    descBar.style.flexWrap = 'wrap';
-    descBar.style.padding = '7px 12px';
-    descBar.style.borderRadius = '2px';
-    descBar.style.background = 'rgba(8, 16, 38, 0.85)';
-    descBar.style.border = '2px solid #000';
-    descBar.style.boxShadow = 'inset 0 2px #24648a, var(--kk-shadow)';
-    descBar.style.fontSize = '12px';
-    descBar.style.color = '#e6f0ff';
-    descBar.style.flexShrink = '0';
-    descBar.innerHTML = `
-      <span><strong style="color:var(--kk-gold);">RULES:</strong> ${escapeHtml(activeSpec.rules)}</span>
-      <span style="font-size:11px;color:var(--kk-muted);">Select mode &amp; arena below</span>
-    `;
+    descBar.className = 'kk-rules-bubble';
+    descBar.innerHTML = `${icon(activeSpec.icon)}<span><strong>Rules</strong> ${escapeHtml(activeSpec.rules)}</span>`;
 
     const body = document.createElement('div');
     body.className = 'kk-screen-body';
@@ -2413,34 +2405,27 @@ export class MenusManager {
     for (let ai = 0; ai < filteredArenas.length; ai++) {
       const arena = filteredArenas[ai];
       const card = document.createElement('div');
-      card.className = 'kk-card';
+      card.className = `kk-card kk-arena-card kk-era-${arena.era}`;
       card.innerHTML = `
-        <div class="kk-swatch-bar">
-          <span style="background:${arena.theme.skyTop};"></span>
-          <span style="background:${arena.theme.roadColor};"></span>
-          <span style="background:${arena.theme.curbA};"></span>
-          <span style="background:${arena.theme.wallAccent};"></span>
-        </div>
+        <div class="kk-arena-preview">${arenaMapSvg(arena)}</div>
         <div class="kk-card-head">
           <h3 class="kk-card-title">${escapeHtml(arena.name)}</h3>
-          <span class="kk-pill kk-pill-${arena.era}" style="white-space:nowrap;">${ERA_LABELS[arena.era]}</span>
+          <span class="kk-pill kk-pill-${arena.era}">${ERA_LABELS[arena.era]}</span>
         </div>
-        <div class="kk-card-meta">
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <span class="kk-pill kk-pill-ultra64">${ARENA_LAYOUT_LABELS[arena.layoutKind]}</span>
-            <span class="kk-pill">${arena.manifoldShape.toUpperCase()}</span>
-          </div>
-          <div>Size: <strong>${arena.halfSize * 2}m × ${arena.halfSize * 2}m</strong> • Obstacles: <strong>${arena.obstacles.length}</strong> • Pads: <strong>${arena.itemPadCoords.length}</strong></div>
+        <div class="kk-arena-tags">
+          <span class="kk-pill">${ARENA_LAYOUT_LABELS[arena.layoutKind]}</span>
+          <span class="kk-pill">${ARENA_SHAPE_LABELS[arena.manifoldShape]}</span>
         </div>
       `;
 
       const launchBtn = document.createElement('button');
-      launchBtn.className = 'kk-btn kk-btn-primary';
+      launchBtn.className = 'kk-btn kk-btn-primary kk-race-btn';
       launchBtn.setAttribute('data-nav-id', `arena-${arena.id}`);
+      launchBtn.setAttribute('aria-label', `Battle in ${arena.name}, ${this.battlePlayers} player${this.battlePlayers > 1 ? 's' : ''}`);
       if (ai === 0) {
         launchBtn.setAttribute('data-nav-primary', 'true');
       }
-      launchBtn.textContent = `LAUNCH BATTLE (${this.battlePlayers}P)`;
+      launchBtn.innerHTML = `${icon('burst')} BATTLE! ${this.battlePlayers}P`;
       launchBtn.onclick = () => {
         this.cb.playUiSound('confirm');
         this.cb.startBattle(arena.id, {
@@ -2886,7 +2871,7 @@ export class MenusManager {
     ctrlHead.style.alignItems = 'center';
     ctrlHead.style.flexWrap = 'wrap';
     ctrlHead.style.gap = '8px';
-    ctrlHead.innerHTML = `<h3 style="border:none;padding:0;">${icon('pad')} CONTROLLER, TOUCH &amp; TOUCHPAD</h3>`;
+    ctrlHead.innerHTML = `<h3>${icon('pad')} CONTROLLER, TOUCH &amp; TOUCHPAD</h3>`;
 
     const ctrlActions = document.createElement('div');
     ctrlActions.className = 'kk-tabs';
@@ -3252,11 +3237,6 @@ export class MenusManager {
       )
     );
     dispSec.appendChild(
-      makeToggleRow('Classic 60 Hz Snap', 'opt-snap60', rs.classic60Snap, (classic60Snap) =>
-        this.cb.updateRenderSettings({ classic60Snap })
-      )
-    );
-    dispSec.appendChild(
       makeChoiceRow<ResolutionMode>(
         'Resolution Mode',
         'opt-res',
@@ -3391,7 +3371,7 @@ export class MenusManager {
     kbHeader.style.alignItems = 'center';
     kbHeader.style.flexWrap = 'wrap';
     kbHeader.style.gap = '8px';
-    kbHeader.innerHTML = `<h3 style="border:none;padding:0;">PLAYER 1 KEYBOARD BINDINGS</h3>`;
+    kbHeader.innerHTML = `<h3>PLAYER 1 CONTROLS</h3>`;
 
     const kbBtnWrap = document.createElement('div');
     kbBtnWrap.className = 'kk-tabs';
@@ -3424,6 +3404,22 @@ export class MenusManager {
     kbBtnWrap.appendChild(resetSaveBtn);
     kbHeader.appendChild(kbBtnWrap);
     kbSec.appendChild(kbHeader);
+
+    // Quick reference with the player's real bindings as key caps.
+    const keyRef = document.createElement('div');
+    keyRef.className = 'kk-key-ref';
+    const kb = save.keyBindings;
+    const cap = (code: string): string => `<span class="kk-keycap">${escapeHtml(formatKeyCodeLabel(code))}</span>`;
+    keyRef.innerHTML = [
+      `${cap(kb.accelerate)}${cap(kb.brake)}${cap(kb.steerLeft)}${cap(kb.steerRight)} Drive`,
+      `${cap(kb.hopDrift)} Hop / Drift`,
+      `${cap(kb.useItem)} Use Item`,
+      `${cap(kb.lookBack)} Look Behind`,
+      `${cap(kb.cameraToggle)} Camera`,
+    ]
+      .map((item) => `<span class="kk-key-ref-item">${item}</span>`)
+      .join('');
+    kbSec.appendChild(keyRef);
 
     const kbGrid = document.createElement('div');
     kbGrid.className = 'kk-keybind-grid';
@@ -3489,7 +3485,7 @@ export class MenusManager {
   // 10. RACE / BATTLE / MISSION RESULTS
   // ---------------------------------------------------------------------------
 
-  private renderRaceResults(_save: SaveData): void {
+  private renderRaceResults(save: SaveData): void {
     this.overlay.innerHTML = '';
     const shell = document.createElement('div');
     shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
@@ -3573,47 +3569,42 @@ export class MenusManager {
       body.appendChild(burstRow);
     }
 
+    // Leaderboard ribbons: rank badge, inked portrait, name, result and points.
     const sorted = [...state.karts].sort((a, b) => a.rank - b.rank);
-    const table = document.createElement('table');
-    table.className = 'kk-results-table';
+    const standings = document.createElement('ol');
+    standings.className = 'kk-standings';
+    standings.setAttribute('aria-label', 'Final standings');
 
     const isBattle = mode === 'battle';
-    table.innerHTML = `
-      <thead>
-        <tr>
-          <th>POS</th>
-          <th>RACER</th>
-          <th>${isBattle ? 'SCORE / HP' : 'FINISH TIME'}</th>
-          <th>${mode === 'grandPrix' ? 'CUP PTS' : 'RINGS / SHROOMS'}</th>
-        </tr>
-      </thead>
-      <tbody></tbody>
-    `;
-
-    const tbody = table.querySelector('tbody')!;
-    for (const k of sorted) {
+    sorted.forEach((k, i) => {
       const ord = formatOrdinal(k.rank);
-      const tr = document.createElement('tr');
-      if (k.isHuman) tr.className = 'is-human';
-      const col3 = isBattle
+      const rankClass = k.rank <= 3 ? ` rank-${k.rank}` : '';
+      const row = document.createElement('li');
+      row.className = `kk-standing${rankClass}${k.isHuman ? ' is-human' : ''}`;
+      row.style.setProperty('--i', String(i));
+      const result = isBattle
         ? state.battleMode === 'elimination'
-          ? `${k.hp}/${k.maxHp} HP${k.battleEliminated ? ' (KO)' : ''}`
+          ? `${k.hp}/${k.maxHp} HP${k.battleEliminated ? ' KO' : ''}`
           : `${k.battleScore} PTS`
         : formatRaceTime(k.finishTimeSec || state.raceTicks * SIM_DT);
-      const col4 =
+      const points =
         mode === 'grandPrix'
-          ? `+${CUP_POINTS[Math.max(0, Math.min(CUP_POINTS.length - 1, k.rank - 1))]} (${gpSession?.pointsBySlot[k.slot] ?? 0} total)`
-          : `${k.rings} ${icon('ring')}  /  ${k.goldenShrooms} ${icon('star')}`;
-      tr.innerHTML = `
-        <td style="font-weight:900;color:${k.rank === 1 ? '#ffd43b' : '#fff'};">${ord.num}${ord.suffix}</td>
-        <td>${escapeHtml(k.displayName)}${k.isHuman ? ` <span class="kk-pill" style="margin-left:6px;">P${k.humanIndex + 1}</span>` : ''}</td>
-        <td style="font-family:var(--kk-font-mono);">${col3}</td>
-        <td>${col4}</td>
+          ? `<span class="kk-standing-points">+${CUP_POINTS[Math.max(0, Math.min(CUP_POINTS.length - 1, k.rank - 1))]} <small>${gpSession?.pointsBySlot[k.slot] ?? 0} pts</small></span>`
+          : `<span class="kk-standing-points is-plain">${icon('ring')} ${k.rings} ${icon('star')} ${k.goldenShrooms}</span>`;
+      row.innerHTML = `
+        <span class="kk-rank-badge${rankClass}" aria-label="${ord.num}${ord.suffix} place"><b>${ord.num}</b><i>${ord.suffix}</i></span>
+        <span class="kk-standing-portrait"></span>
+        <span class="kk-standing-name">${escapeHtml(k.displayName)}${k.isHuman ? ` <span class="kk-pill kk-medal-gold">P${k.humanIndex + 1}</span>` : ''}</span>
+        <span class="kk-standing-stat">${result}</span>
+        ${points}
       `;
-      tbody.appendChild(tr);
-    }
+      row.querySelector('.kk-standing-portrait')!.appendChild(
+        this.createRosterPreview(getCharacterDef(k.characterId), save)
+      );
+      standings.appendChild(row);
+    });
 
-    body.appendChild(table);
+    body.appendChild(standings);
 
     if (sum.newlyUnlockedIds.length > 0) {
       const names = sum.newlyUnlockedIds.map((id) => getCharacterDef(id).displayName).join(', ');
@@ -3730,7 +3721,7 @@ export class MenusManager {
     header.className = 'kk-screen-header';
     header.innerHTML = `
       <div>
-        <h2 class="kk-screen-title">${icon('cup')} GRAND PRIX PODIUM — ${escapeHtml(cup.name)}</h2>
+        <h2 class="kk-screen-title">${escapeHtml(cup.name.toUpperCase())} PODIUM</h2>
         <div class="kk-screen-sub">Final Championship Standings • Trophy Awarded: ${formatTrophyLabel(trophy)}</div>
       </div>
       <span class="kk-pill kk-medal-${trophy}${trophy !== 'none' ? ' kk-trophy-gleam' : ''}" style="font-size:15px;padding:7px 16px;">${icon('cup')} ${formatTrophyLabel(trophy)} CUP</span>
@@ -3789,26 +3780,29 @@ export class MenusManager {
     }
     body.appendChild(stage);
 
-    // Full standings table
-    const table = document.createElement('table');
-    table.className = 'kk-results-table';
-    table.innerHTML = `
-      <thead><tr><th>RANK</th><th>RACER</th><th>TOTAL POINTS</th></tr></thead>
-      <tbody></tbody>
-    `;
-    const tbody = table.querySelector('tbody')!;
-    for (const e of standings) {
+    // Full championship standings as leaderboard ribbons
+    const list = document.createElement('ol');
+    list.className = 'kk-standings is-compact';
+    list.setAttribute('aria-label', 'Championship standings');
+    standings.forEach((e, i) => {
       const ord = formatOrdinal(e.rank);
-      const tr = document.createElement('tr');
-      if (e.isHuman) tr.className = 'is-human';
-      tr.innerHTML = `
-        <td style="font-weight:900;">${ord.num}${ord.suffix}</td>
-        <td>${escapeHtml(e.displayName)}</td>
-        <td style="font-family:var(--kk-font-mono);font-weight:900;color:#ffd43b;">${e.points} PTS</td>
+      const rankClass = e.rank <= 3 ? ` rank-${e.rank}` : '';
+      const row = document.createElement('li');
+      row.className = `kk-standing${rankClass}${e.isHuman ? ' is-human' : ''}`;
+      row.style.setProperty('--i', String(i));
+      row.innerHTML = `
+        <span class="kk-rank-badge${rankClass}" aria-label="${ord.num}${ord.suffix} place"><b>${ord.num}</b><i>${ord.suffix}</i></span>
+        <span class="kk-standing-portrait"></span>
+        <span class="kk-standing-name">${escapeHtml(e.displayName)}</span>
+        <span class="kk-standing-stat"></span>
+        <span class="kk-standing-points">${e.points} <small>pts</small></span>
       `;
-      tbody.appendChild(tr);
-    }
-    body.appendChild(table);
+      row.querySelector('.kk-standing-portrait')!.appendChild(
+        this.createRosterPreview(getCharacterDef(e.characterId), save)
+      );
+      list.appendChild(row);
+    });
+    body.appendChild(list);
 
     const footer = document.createElement('div');
     footer.className = 'kk-screen-footer';

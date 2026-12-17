@@ -46,6 +46,8 @@ export class MinimapRenderer {
   private readonly ctx: CanvasRenderingContext2D | null;
   private readonly size = 220;
   private readonly pad = 20;
+  /** Backing-store oversampling: the box is shown at up to ~260 CSS px on 1080p+. */
+  private readonly resolution = 1.5;
 
   private compiledTrack: CompiledTrack | null = null;
   private arena: ArenaDef | null = null;
@@ -67,8 +69,8 @@ export class MinimapRenderer {
   constructor() {
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'kk-minimap-canvas';
-    this.canvas.width = this.size;
-    this.canvas.height = this.size;
+    this.canvas.width = Math.round(this.size * this.resolution);
+    this.canvas.height = Math.round(this.size * this.resolution);
     this.ctx = this.canvas.getContext('2d');
   }
 
@@ -143,6 +145,7 @@ export class MinimapRenderer {
 
     const w = this.size;
     const h = this.size;
+    ctx.setTransform(this.resolution, 0, 0, this.resolution, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
     const tick = state.tick;
@@ -152,7 +155,7 @@ export class MinimapRenderer {
     const dangerPing = (tick % 36) / 36;
 
     // Subtle radar grid
-    ctx.strokeStyle = 'rgba(0, 229, 255, 0.08)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
     ctx.lineWidth = 1;
     for (let g = 44; g < w; g += 44) {
       ctx.beginPath();
@@ -286,13 +289,18 @@ export class MinimapRenderer {
       }
 
       const col = characters[k.characterId]?.palette.primary ?? '#7ea0d6';
-      ctx.fillStyle = col;
-      ctx.strokeStyle = '#060914';
-      ctx.lineWidth = 2;
+      ctx.fillStyle = '#000';
       ctx.beginPath();
-      ctx.arc(px, py, 4.4, 0, Math.PI * 2);
+      ctx.arc(px, py, 7.4, 0, Math.PI * 2);
       ctx.fill();
-      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(px, py, 5.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(px, py, 4.1, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     // Ghost kart marker in Time Trial
@@ -390,17 +398,21 @@ export class MinimapRenderer {
       ctx.translate(hx, hy);
       ctx.rotate(angle);
       ctx.beginPath();
-      const r = isFocus ? 8.8 : 7.2;
+      const r = isFocus ? 13 : 10;
       ctx.moveTo(r, 0);
-      ctx.lineTo(-r * 0.75, -r * 0.65);
+      ctx.lineTo(-r * 0.75, -r * 0.7);
       ctx.lineTo(-r * 0.35, 0);
-      ctx.lineTo(-r * 0.75, r * 0.65);
+      ctx.lineTo(-r * 0.75, r * 0.7);
       ctx.closePath();
-      ctx.fillStyle = fill;
-      ctx.strokeStyle = '#050814';
-      ctx.lineWidth = 2.2;
-      ctx.fill();
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 6;
       ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+      ctx.fillStyle = fill;
+      ctx.fill();
 
       // Subtle inner highlight glint on focused player chevron
       if (isFocus) {
@@ -413,6 +425,21 @@ export class MinimapRenderer {
         ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
         ctx.fill();
       }
+      ctx.restore();
+
+      // Player tag above the chevron so "you" is unmistakable even in a pack.
+      const tag = `P${k.humanIndex + 1}`;
+      const ty = Math.max(10, hy - 17);
+      ctx.save();
+      ctx.font = 'italic 900 11px "Kartz Circuit", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 4;
+      ctx.strokeText(tag, hx, ty);
+      ctx.fillStyle = fill;
+      ctx.fillText(tag, hx, ty);
       ctx.restore();
     }
   }
@@ -461,18 +488,18 @@ export class MinimapRenderer {
       ctx.lineTo(pts[i].x, pts[i].y);
     }
     ctx.closePath();
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.88)';
-    ctx.lineWidth = 11.5;
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 17;
     ctx.stroke();
 
     // Inner track ribbon
-    ctx.strokeStyle = 'rgba(182, 212, 255, 0.88)';
-    ctx.lineWidth = 6.5;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 10.5;
     ctx.stroke();
 
     // Center accent groove
-    ctx.strokeStyle = 'rgba(0, 229, 255, 0.52)';
-    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = 'rgba(31, 86, 224, 0.55)';
+    ctx.lineWidth = 2.4;
     ctx.stroke();
 
     // Crisp 2-row checkered Start/Finish marker framed in gold

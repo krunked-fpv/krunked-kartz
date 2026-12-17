@@ -84,7 +84,18 @@ export class UiManager {
     this.toastEl.setAttribute('aria-live', 'polite');
     this.uiRoot.appendChild(this.toastEl);
 
-    this.drawer = new PlaytestDrawer(this.uiRoot, playtestCallbacks);
+    // Classic 60 Hz Snap is an engine-feel toggle: it lives in the F9 drawer, not
+    // the player Options menu, and still saves through the normal settings path.
+    this.drawer = new PlaytestDrawer(this.uiRoot, {
+      ...playtestCallbacks,
+      setClassic60Snap:
+        playtestCallbacks.setClassic60Snap ??
+        ((classic60Snap) => menuCallbacks.updateRenderSettings({ classic60Snap })),
+    });
+  }
+
+  private syncDrawerSettings(save: SaveData): void {
+    this.drawer.setClassic60Snap(save.renderSettings.classic60Snap);
   }
 
   getScreen(): UiScreenId {
@@ -108,14 +119,17 @@ export class UiManager {
     }
     this.hud.setTouchOverlayActive(this.touchControls.isVisible());
     this.menus.showScreen(screen, save, packStatus);
+    this.syncDrawerSettings(save);
   }
 
   refreshMenus(save: SaveData, packStatus: PackManagerStatus): void {
     this.menus.refresh(save, packStatus);
+    this.syncDrawerSettings(save);
   }
 
   syncSavedDataOnly(save: SaveData): void {
     this.menus.syncSavedDataOnly(save);
+    this.syncDrawerSettings(save);
   }
 
   setFinishSummary(summary: RaceFinishSummary | null): void {

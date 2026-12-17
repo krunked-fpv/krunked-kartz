@@ -58,6 +58,8 @@ export interface PlaytestDrawerCallbacks {
   togglePackMode: () => Promise<void>;
   setKartStyle: (style: KartStyle) => void;
   spawnIncomingThreat?: () => void;
+  /** Engine-feel toggle that lives here, not in the player Options menu. */
+  setClassic60Snap?: (enabled: boolean) => void;
 }
 
 export class PlaytestDrawer {
@@ -74,6 +76,8 @@ export class PlaytestDrawer {
   private readonly packBtn: HTMLButtonElement;
   private readonly kartStyleBtns: HTMLButtonElement[] = [];
   private readonly kartStyleNoteEl: HTMLDivElement;
+  private readonly snapBtn: HTMLButtonElement;
+  private classic60Snap = false;
   private readonly stepOutEl: HTMLDivElement;
   private heroStatusEl: HTMLDivElement | null = null;
   private heroJsonEl: HTMLTextAreaElement | null = null;
@@ -137,6 +141,24 @@ export class PlaytestDrawer {
     this.kartStyleNoteEl.style.color = 'var(--kk-muted)';
     styleSec.appendChild(this.kartStyleNoteEl);
     body.appendChild(styleSec);
+
+    // 1b'. Render interpolation: Classic 60 Hz Snap (draw exact sim ticks, no smoothing)
+    const snapSec = this.makeSection('RENDER INTERPOLATION');
+    const snapRow = document.createElement('div');
+    snapRow.className = 'kk-drawer-row';
+    this.snapBtn = document.createElement('button');
+    this.snapBtn.className = 'kk-btn kk-btn-sm';
+    this.snapBtn.setAttribute('data-drawer-id', 'classic60Snap');
+    this.snapBtn.title = 'Draw exact 60 Hz sim ticks with no render interpolation';
+    this.snapBtn.onclick = () => {
+      this.setClassic60Snap(!this.classic60Snap);
+      this.cb.setClassic60Snap?.(this.classic60Snap);
+    };
+    this.snapBtn.disabled = !this.cb.setClassic60Snap;
+    snapRow.appendChild(this.snapBtn);
+    snapSec.appendChild(snapRow);
+    body.appendChild(snapSec);
+    this.setClassic60Snap(false);
 
     // 1c. Hero .glb local previewer (object URL only: nothing is uploaded or written)
     body.appendChild(this.buildHeroPreviewSection());
@@ -395,6 +417,13 @@ export class PlaytestDrawer {
         ? 'Custom Pack active: rendering 25-angle pack billboards'
         : `Rendering: ${info.effectiveKartStyle === '3d' ? '3D Arcade rigs' : '2D Retro billboards'}`;
     this.refreshHeroStatus();
+  }
+
+  /** Mirrors the saved Classic 60 Hz Snap preference onto the drawer toggle. */
+  setClassic60Snap(enabled: boolean): void {
+    this.classic60Snap = enabled;
+    this.snapBtn.classList.toggle('kk-btn-active', enabled);
+    this.snapBtn.textContent = enabled ? 'CLASSIC 60 HZ SNAP: ON' : 'CLASSIC 60 HZ SNAP: OFF';
   }
 
   dispose(): void {
