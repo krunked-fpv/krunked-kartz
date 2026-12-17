@@ -815,7 +815,7 @@ export class HudManager {
     br.appendChild(row);
     root.appendChild(br);
 
-    // Bottom-Center: Mario Kart-style Incoming-Threat Lock-On Warning Alert
+    // Bottom-Center: Arcade-style Incoming-Threat Lock-On Warning Alert
     const threatAlert = document.createElement('div');
     threatAlert.className = 'kk-threat-alert';
     threatAlert.style.display = 'none';
@@ -1581,7 +1581,7 @@ export class HudManager {
       pane.banner.classList.remove('is-flash');
     }
 
-    // 4b. Incoming-Threat Lock-On Warning (Mario Kart-style flashing bottom-center alert!)
+    // 4b. Incoming-Threat Lock-On Warning (arcade-style flashing bottom-center alert!)
     const threat = state.phase === 'racing' && !kart.finished ? kart.incomingThreat : null;
     if (threat) {
       if (!pane.lastThreatVisible) {

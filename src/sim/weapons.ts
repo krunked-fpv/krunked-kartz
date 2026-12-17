@@ -1044,7 +1044,7 @@ export function spawnHazardProjectile(
 
 /**
  * Deterministically tracks approaching homing Locos, Pumpkings, or fast rear-closing
- * projectiles threatening each kart so the HUD can surface a crisp Mario Kart-style
+ * projectiles threatening each kart so the HUD can surface a crisp arcade-style
  * danger lock-on alert in time for rear-trailed shields or dodges.
  */
 export function updateIncomingThreats(state: SimState): void {

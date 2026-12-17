@@ -26,8 +26,7 @@ import {
   type PowerupId,
 } from '../src/contracts/index.js';
 
-export const DEFAULT_STEAM_INSTALL_DIR =
-  'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Super Indie Karts';
+export const DEFAULT_STEAM_INSTALL_DIR = '';
 
 export const UNITY_CLASS_IDS = {
   TimeManager: 5,
@@ -295,9 +294,24 @@ export interface OracleDocument {
 
 export function resolveSteamDataDir(): { steamDir: string; dataDir: string; steamPresent: boolean; dataDirPresent: boolean } {
   const steamDir = process.env.KRUNKED_STEAM_DIR?.trim() || DEFAULT_STEAM_INSTALL_DIR;
-  const dataDir = path.join(steamDir, 'SuperIndieKarts_Data');
-  const steamPresent = fs.existsSync(steamDir);
-  const dataDirPresent = steamPresent && fs.existsSync(dataDir);
+  const steamPresent = steamDir.length > 0 && fs.existsSync(steamDir);
+  let dataDir = process.env.KRUNKED_STEAM_DATA_DIR?.trim() || '';
+  if (!dataDir && steamPresent) {
+    if (fs.existsSync(path.join(steamDir, 'globalgamemanagers'))) {
+      dataDir = steamDir;
+    } else {
+      try {
+        const entries = fs.readdirSync(steamDir, { withFileTypes: true });
+        const found = entries.find((e) => e.isDirectory() && e.name.endsWith('_Data'));
+        if (found) {
+          dataDir = path.join(steamDir, found.name);
+        }
+      } catch {
+        dataDir = '';
+      }
+    }
+  }
+  const dataDirPresent = steamPresent && dataDir.length > 0 && fs.existsSync(dataDir);
   return { steamDir, dataDir, steamPresent, dataDirPresent };
 }
 

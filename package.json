@@ -13,9 +13,8 @@
     "test": "vitest run",
     "verify:assets": "tsx scripts/verify/verify-assets.ts",
     "verify:sim": "tsx scripts/verify/verify-sim.ts",
-    "verify": "tsx scripts/verify/verify-all.ts",
-    "build": "tsc --noEmit && vite build",
-    "export:dna": "tsx export-dna.ts"
+    "verify": "npm run typecheck && npm run test && npm run verify:assets && npm run verify:sim",
+    "build": "tsc --noEmit && vite build"
   },
   "dependencies": {
     "three": "^0.174.0"

@@ -512,7 +512,7 @@ export class SkidMarkPool {
 
       const t = s.age / s.maxAge;
       const fade = 1.0 - t * t;
-      // Gently taper plasma ribbons as they vanish for sleek F-Zero/OutRun streaks
+      // Gently taper plasma ribbons as they vanish for sleek arcade plasma streaks
       const widthScale = s.style === 1 ? s.width * (0.45 + 0.55 * (1.0 - t)) : s.width;
 
       this.dummy.position.set(s.x, s.y, s.z);

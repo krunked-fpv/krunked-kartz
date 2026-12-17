@@ -62,6 +62,9 @@ const FORBIDDEN_TOKEN_B64: readonly string[] = [
   'bWVhdCBib3k=',
   'bmlkZWhvZ2c=',
   'c2hhZHkga25pZ2h0',
+  'bWFyaW8ga2FydA==',
+  'bWFyaW9rYXJ0',
+  'Zi16ZXJv',
 ];
 
 const FORBIDDEN_REGEXES: readonly RegExp[] = FORBIDDEN_TOKEN_B64.map((b64) => {
@@ -372,11 +375,17 @@ function verifyThirdPartyNameHygiene(): void {
   let scannedCount = 0;
   const targets: string[] = [];
 
-  const srcFiles = walkFiles(path.join(ROOT_DIR, 'src'));
-  targets.push(...srcFiles);
+  for (const dir of ['src', 'tools', 'scripts', 'dna']) {
+    const absDir = path.join(ROOT_DIR, dir);
+    if (fs.existsSync(absDir)) {
+      targets.push(...walkFiles(absDir));
+    }
+  }
 
-  const readmePath = path.join(ROOT_DIR, 'README.md');
-  if (fs.existsSync(readmePath)) targets.push(readmePath);
+  for (const docFile of ['README.md', 'GAME_DNA.md']) {
+    const docPath = path.join(ROOT_DIR, docFile);
+    if (fs.existsSync(docPath)) targets.push(docPath);
+  }
 
   const distDir = path.join(ROOT_DIR, 'dist');
   if (fs.existsSync(distDir)) {
@@ -391,7 +400,7 @@ function verifyThirdPartyNameHygiene(): void {
     }
   }
 
-  notes.push(`IP hygiene text scan completed (${scannedCount} files in src/, README.md, dist/)`);
+  notes.push(`IP hygiene text scan completed (${scannedCount} files in src/, tools/, scripts/, dna/, README.md, GAME_DNA.md, dist/)`);
 }
 
 // ----------------------------------------------------------------------------
@@ -407,8 +416,11 @@ function checkFirewallPath(relPath: string, scopeLabel: string): void {
   if (FORBIDDEN_BINARY_EXTENSIONS.has(ext)) {
     fail(`IP firewall violation (${scopeLabel}): forbidden binary extension "${norm}"`);
   }
-  if (/super\s*indie\s*karts/i.test(norm)) {
-    fail(`IP firewall violation (${scopeLabel}): retail binary/path reference "${norm}"`);
+  for (let i = 0; i < FORBIDDEN_REGEXES.length; i++) {
+    if (FORBIDDEN_REGEXES[i].test(norm)) {
+      fail(`IP firewall violation (${scopeLabel}): retail binary/path reference "${norm}"`);
+      break;
+    }
   }
 }
 

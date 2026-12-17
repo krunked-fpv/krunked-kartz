@@ -9,3 +9,20 @@ node_modules/
 dist/
 .venv/
 *.bak
+
+# Retail / extracted binary firewall
+*.assets
+*.ress
+*.resource
+*.dll
+*.exe
+*.unity3d
+*.fsb
+
+# QA dumps & test artifacts
+qa-dump*.json
+test-results/
+playwright-report/
+.qa-artifacts/
+screenshots/
+*.log
