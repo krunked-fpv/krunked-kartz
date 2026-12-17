@@ -4758,6 +4758,20 @@ input[type='checkbox'].is-gp-focus {
     transform-origin: top right;
   }
 
+  .kk-minimap-box:not(.is-split) {
+    bottom: max(12px, env(safe-area-inset-bottom));
+    left: 8px;
+    width: 96px;
+    height: 96px;
+  }
+
+  .kk-hud-grid.players-1 .kk-hud-br {
+    bottom: max(12px, env(safe-area-inset-bottom));
+    right: 8px;
+    transform: scale(0.74);
+    transform-origin: bottom right;
+  }
+
   .kk-has-touch-controls .kk-minimap-box:not(.is-split) {
     top: 138px;
     left: 8px;

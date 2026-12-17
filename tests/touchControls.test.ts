@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CONTROLLER_SETTINGS, DEFAULT_KEY_BINDINGS, type TouchInputSnapshot } from '../src/contracts/index.js';
 import { InputManager } from '../src/input/inputManager.js';
 import { TouchControlsOverlay } from '../src/ui/touchControls.js';
+import { injectArcadeStyles } from '../src/ui/styles.js';
 
 // Use the overlay's real pointer handlers and window fallback without a DOM dependency.
 class NodeStub extends EventTarget {
@@ -124,5 +125,27 @@ describe('Arcade touch overlay', () => {
     input.setTouchInputState({ ...neutral, throttle: 1 });
     expect(gas()).toEqual([1, 1]);
     input.dispose();
+  });
+
+  it('compacts portrait minimap and bottom-right speedometer below 640px even before touch activation', () => {
+    let css = '';
+    vi.stubGlobal('document', {
+      getElementById: () => null,
+      createElement: () => ({ id: '', textContent: '' }),
+      head: {
+        appendChild: (el: { textContent: string }) => {
+          css = el.textContent;
+        },
+      },
+    });
+    injectArcadeStyles();
+    const portraitIdx = css.indexOf('@media (max-width: 640px)');
+    expect(portraitIdx).toBeGreaterThan(-1);
+    const touchOverrideIdx = css.indexOf('.kk-has-touch-controls .kk-minimap-box:not(.is-split)', portraitIdx);
+    const portraitSlice = css.slice(portraitIdx, touchOverrideIdx);
+    expect(portraitSlice).toContain('.kk-minimap-box:not(.is-split)');
+    expect(portraitSlice).toContain('width: 96px');
+    expect(portraitSlice).toContain('.kk-hud-grid.players-1 .kk-hud-br');
+    expect(portraitSlice).toContain('transform: scale(0.74)');
   });
 });

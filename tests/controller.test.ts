@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Vector3 } from 'three';
-import { CameraRig } from '../src/render/cameraRig.js';
+import { CHASE_DISTANCE, CHASE_HEIGHT, CameraRig } from '../src/render/cameraRig.js';
+import {
+  BALLOON_ANCHOR_Y_OFFSET,
+  BALLOON_FAN_SPREAD,
+  BALLOON_SCALE,
+  BALLOON_STRING_LEN,
+} from '../src/render/vfxPool.js';
 import { createSimWorld } from '../src/sim/index.js';
 import { CHARACTERS, TRACKS } from '../src/data/index.js';
 import {
@@ -472,19 +478,32 @@ describe('Chase framing', () => {
     const { kart, frame } = chase(aspect);
     const cam = frame();
     expect(cam.aspect).toBeCloseTo(aspect);
-    expect(cam.position.y).toBeCloseTo(2.35);
-    expect(kart.z - cam.position.z).toBeCloseTo(5.29, 1);
+    expect(cam.position.y).toBeCloseTo(CHASE_HEIGHT);
+    expect(CHASE_DISTANCE).toBeGreaterThanOrEqual(7.6);
+    expect(CHASE_DISTANCE).toBeLessThanOrEqual(8.0);
+    expect(CHASE_HEIGHT).toBeGreaterThanOrEqual(2.75);
+    expect(CHASE_HEIGHT).toBeLessThanOrEqual(2.95);
+    expect(kart.z - cam.position.z).toBeCloseTo(7.95, 1);
     // Normalized device coordinates (bottom -1, top +1).
     const rearTire = new Vector3(0, 0, kart.z - 1).project(cam);
     const helmet = new Vector3(0, 1.55, kart.z).project(cam);
-    expect(rearTire.y).toBeGreaterThan(-0.95);
-    expect(rearTire.y).toBeLessThan(-0.58);
-    expect(helmet.y - rearTire.y).toBeGreaterThan(0.65);
-    expect(new Vector3(0, 0, kart.z + 200).project(cam).y).toBeLessThan(0.55);
+    const horizon = new Vector3(0, 0, kart.z + 200).project(cam);
+    expect(rearTire.y).toBeGreaterThan(-0.75);
+    expect(rearTire.y).toBeLessThan(-0.30);
+    expect(helmet.y - rearTire.y).toBeGreaterThan(0.40);
+    expect(horizon.y).toBeLessThan(0.55);
+    // Battle balloons stay compact, fanned, well below the rear-view mirror (NDC ~+0.69) and clear of horizon
+    expect(BALLOON_SCALE).toBeGreaterThanOrEqual(0.52);
+    expect(BALLOON_SCALE).toBeLessThanOrEqual(0.58);
+    expect(BALLOON_FAN_SPREAD).toBeGreaterThanOrEqual(0.50);
+    const balloonTopY = 0.06 + BALLOON_ANCHOR_Y_OFFSET + BALLOON_STRING_LEN + 0.05 + 0.49 * BALLOON_SCALE;
+    const balloonTopNdc = new Vector3(0, balloonTopY, kart.z - 0.88).project(cam);
+    expect(balloonTopNdc.y).toBeLessThan(0.25);
+    expect(balloonTopNdc.y).toBeLessThan(horizon.y - 0.12);
     for (const back of [true, true, false, true, false]) {
       const view = frame(back);
       const sign = back ? -1 : 1;
-      expect((kart.z - view.position.z) * sign).toBeCloseTo(5.29, 1);
+      expect((kart.z - view.position.z) * sign).toBeCloseTo(7.95, 1);
       expect(view.getWorldDirection(new Vector3()).z * sign).toBeGreaterThan(0.95);
     }
   });
@@ -505,7 +524,7 @@ describe('Chase framing', () => {
     kart.boostTimer = 2;
     for (let i = 0; i < 7; i++) frame();
     expect(cam.fov).toBeGreaterThan(base + 8);
-    expect(kart.z - cam.position.z).toBeGreaterThan(5.7);
+    expect(kart.z - cam.position.z).toBeGreaterThan(8.4);
     kart.boostTimer = 0;
     for (let i = 0; i < 120; i++) frame();
     expect(cam.fov).toBeCloseTo(base, 1);

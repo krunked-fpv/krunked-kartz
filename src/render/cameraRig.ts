@@ -84,8 +84,8 @@ const OMEGA_YAW_AHEAD = 8;
 const RATE_YAW = 11.5;
 const RATE_POS = 18;
 const RATE_TARGET = 22;
-const CHASE_DISTANCE = 5.15;
-const CHASE_HEIGHT = 2.35;
+export const CHASE_DISTANCE = 7.75;
+export const CHASE_HEIGHT = 2.85;
 const DRIFT_BANK_DEG = 4;
 
 type TrickLandingKart = Pick<KartState, 'id' | 'trickLandingBoostPending' | 'grounded' | 'boostTimer'>;

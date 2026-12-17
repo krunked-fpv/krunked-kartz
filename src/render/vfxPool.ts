@@ -1443,8 +1443,10 @@ function createBalloonGeometry(): THREE.BufferGeometry {
 
 const BALLOONS_PER_KART = 5;
 const BALLOON_STRING_SEGS = 5;
-const BALLOON_SCALE = 0.76;
-const BALLOON_STRING_LEN = 1.96;
+export const BALLOON_SCALE = 0.55;
+export const BALLOON_STRING_LEN = 1.28;
+export const BALLOON_ANCHOR_Y_OFFSET = 0.36;
+export const BALLOON_FAN_SPREAD = 0.56;
 /** Latex colours by balloon slot: red, cyan, yellow, green, violet (matches the HUD pips). */
 const BALLOON_RGB: readonly Rgb[] = [
   [1.0, 0.18, 0.33],
@@ -4693,7 +4695,7 @@ export class VfxAndEntityPool {
       const fa = this.fa;
       const back = fa.rearZ - 0.1;
       const ax = this.fkX + this.fkFwdX * back;
-      const ay = this.fkY + fa.rearY + 0.5;
+      const ay = this.fkY + fa.rearY + BALLOON_ANCHOR_Y_OFFSET;
       const az = this.fkZ + this.fkFwdZ * back;
       // Strings tip forward over the seat at rest and stand upright at speed, so the cluster
       // never drifts back into the rear-view mirror camera
@@ -4702,13 +4704,13 @@ export class VfxAndEntityPool {
       for (let b = 0; b < hp; b++) {
         const slot = i * BALLOONS_PER_KART + b;
         const o = slot * 3;
-        const spread = (b - (hp - 1) * 0.5) * 0.44;
+        const spread = (b - (hp - 1) * 0.5) * BALLOON_FAN_SPREAD;
         const phase = timeSec * 2.7 + b * 1.35 + k.id * 0.7;
-        // Rest pose: fanned above the bumper, leaning back with speed, bobbing gently
-        const lat = spread + Math.cos(phase * 0.75) * 0.07;
+        // Rest pose: fanned low behind the rear spoiler/bumper, clear of horizon & mirror
+        const lat = spread + Math.cos(phase * 0.75) * 0.06;
         const dx = this.fkRightX * lat + this.fkFwdX * lean;
         const dz = this.fkRightZ * lat + this.fkFwdZ * lean;
-        const len = (BALLOON_STRING_LEN + Math.sin(phase) * 0.06 - Math.abs(spread) * 0.14) / Math.hypot(dx, 1, dz);
+        const len = (BALLOON_STRING_LEN + Math.sin(phase) * 0.05 - Math.abs(spread) * 0.14) / Math.hypot(dx, 1, dz);
         const tx = ax + dx * len;
         const ty = ay + len;
         const tz = az + dz * len;
@@ -4735,7 +4737,7 @@ export class VfxAndEntityPool {
         }
         // The string stays taut: never further from the bumper than its length
         let ex = P[o] - ax;
-        let ey = Math.max(0.7, P[o + 1] - ay);
+        let ey = Math.max(0.52, P[o + 1] - ay);
         let ez = P[o + 2] - az;
         let el = Math.hypot(ex, ey, ez);
         const maxLen = BALLOON_STRING_LEN * 1.06;
