@@ -361,11 +361,12 @@ export class HudManager {
         autoBadge;
     } else {
       this.controlHintEl.innerHTML =
-        `<span>${renderGlyphHtml('WASD / ↑↓←→', g.glyphClass)} Drive</span>` +
+        `<span class="kk-hint-extra">${renderGlyphHtml('WASD / ↑↓←→', g.glyphClass)} Drive</span>` +
         `<span>${renderGlyphHtml(g.drift, g.glyphClass)} Drift</span>` +
+        `<span>${renderGlyphHtml('X', g.glyphClass)} Look Back</span>` +
         `<span>${renderGlyphHtml(g.item, g.glyphClass)} Item</span>` +
         `<span>${renderGlyphHtml(g.cam, g.glyphClass)} Cam</span>` +
-        `<span>${renderGlyphHtml(g.back, g.glyphClass)} Pause</span>` +
+        `<span class="kk-hint-extra">${renderGlyphHtml(g.back, g.glyphClass)} Pause</span>` +
         autoBadge;
     }
   }
@@ -636,19 +637,22 @@ export class HudManager {
       orbitPipEls.push(pip);
     }
 
+    // Battle balloons / ALIVE count and mission goals dock under the item box,
+    // keeping the centre column clear for the mirror, countdown and the driver.
+    const modeHud = document.createElement('div');
+    modeHud.className = 'kk-mode-hud';
+
     tl.appendChild(itemBoxWrap);
     tl.appendChild(itemName);
     tl.appendChild(badges);
     tl.appendChild(subBar);
     tl.appendChild(orbitPips);
+    tl.appendChild(modeHud);
     root.appendChild(tl);
 
-    // Top-Center: Countdown, Rev Gauge, Wrong-Way, Lap Banner, Battle/Mission HUD
+    // Top-Center: Countdown, Wrong-Way, Lap Banner (between mirror and driver)
     const tc = document.createElement('div');
     tc.className = 'kk-hud-tc';
-
-    const modeHud = document.createElement('div');
-    modeHud.className = 'kk-mode-hud';
 
     const countdown = document.createElement('div');
     countdown.className = 'kk-countdown';
@@ -666,12 +670,13 @@ export class HudManager {
     const banner = document.createElement('div');
     banner.className = 'kk-banner';
 
-    tc.appendChild(modeHud);
     tc.appendChild(countdown);
-    tc.appendChild(revMeter);
     tc.appendChild(wrongWay);
     tc.appendChild(banner);
     root.appendChild(tc);
+    // The start-boost gauge sits low and centred, under the kart and above the
+    // control hints, so it never stacks onto the countdown or the driver's head.
+    root.appendChild(revMeter);
 
     // Top-Right: Telemetry
     const tr = document.createElement('div');
@@ -719,10 +724,16 @@ export class HudManager {
       chainPipEls.push(pip);
     }
 
+    // Timer, rings and golden shrooms share one framed dark-navy plate so the
+    // digits never dissolve into bright neon skylines.
+    const statPlate = document.createElement('div');
+    statPlate.className = 'kk-stat-plate';
+    statPlate.appendChild(timerVal);
+    statPlate.appendChild(collectRow);
+    statPlate.appendChild(chainPips);
+
     card.appendChild(lapRow);
-    card.appendChild(timerVal);
-    card.appendChild(collectRow);
-    card.appendChild(chainPips);
+    card.appendChild(statPlate);
     tr.appendChild(card);
     root.appendChild(tr);
 
@@ -1763,7 +1774,7 @@ export class HudManager {
           balloons += `<span class="kk-balloon${i >= kart.hp ? ' is-lost' : ''}"></span>`;
         }
         const aliveCount = state.karts.filter((k) => k.alive && !k.battleEliminated).length;
-        html = `<div class="kk-battle-balloons">${balloons}</div><span style="font-size:12px;font-weight:900;color:#ffd43b;">ALIVE ${aliveCount}/${state.karts.length}</span>`;
+        html = `<div class="kk-battle-balloons">${balloons}</div><span class="kk-alive-count">ALIVE ${aliveCount}/${state.karts.length}</span>`;
       } else if (state.battleMode === 'relic') {
         const pct = Math.min(100, Math.round((kart.battleScore / 60) * 100));
         const holder = state.karts.find((k) => k.hasRelic);

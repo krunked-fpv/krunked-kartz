@@ -25,7 +25,7 @@ export const HUD_SIZES = {
   minimap: 176,
   callout: 34,
   banner: 46,
-  countdown: 120,
+  countdown: 96,
 } as const;
 
 /** The previous fixed CSS pixel sizes, kept so tests can prove the HUD really grew. */
@@ -96,7 +96,13 @@ const CSS_TEXT = /* css */ `
   --kk-gloss: inset 0 3px 0 rgba(255, 255, 255, 0.55), inset 0 -4px 0 rgba(0, 0, 0, 0.22);
   --kk-drop: 0 5px 0 #000;
   --kk-shadow: var(--kk-gloss), var(--kk-drop);
-  --kk-text-ink: 0 2px 0 #000, 2px 0 0 #000, -2px 0 0 #000, 0 -2px 0 #000, 2px 2px 0 #000, -2px 2px 0 #000, 2px 4px 0 #000;
+  --kk-text-ink: 0 2px 0 #000;
+  /* Display lettering: a thin ink stroke scaled to the glyph (painted under the
+     fill via paint-order) plus ONE hard offset drop. At <= 0.075em the stroke
+     stays clean even where a browser ignores paint-order on HTML text; the old
+     4-10px strokes ate letter interiors there and smeared small titles. */
+  --kk-ink-stroke: max(1px, 0.075em);
+  --kk-ink-drop: 0 max(1px, 0.08em) 0 #000;
   /* Era palettes: VR neon violet-cyan, Super 16-bit emerald-gold, Advance coral-amber, Ultra 64 sky-royal. */
   --kk-era-vr-a: #8b3dff;
   --kk-era-vr-b: #19e6ff;
@@ -127,6 +133,9 @@ body,
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
+  /* clip (unlike hidden) can never be scrolled by scrollIntoView / focus, which
+     used to nudge whole screens up and cut the title plates off the top. */
+  overflow: clip;
   overscroll-behavior: none;
   touch-action: none;
   -webkit-user-select: none;
@@ -167,6 +176,7 @@ body,
   pointer-events: none;
   z-index: 10;
   overflow: hidden;
+  overflow: clip;
 }
 
 .kk-pixel {
@@ -293,7 +303,7 @@ button, input, select, option, textarea, kbd, code, pre {
   --edge: #ffc7bd;
   background: linear-gradient(180deg, #ff8f7f 0%, #ff3b30 48%, #d4150c 100%);
   color: #fff;
-  text-shadow: 0 2px 0 #000, 1px 0 0 #000, -1px 0 0 #000;
+  text-shadow: 0 2px 0 #000;
 }
 
 .kk-btn-primary:hover:not(:disabled),
@@ -368,7 +378,7 @@ button, input, select, option, textarea, kbd, code, pre {
 .kk-pill-advance,
 .kk-pill-ultra64 {
   color: #fff;
-  text-shadow: 0 1px 0 #000, 1px 0 0 #000, -1px 0 0 #000;
+  text-shadow: 0 1px 0 #000;
   --edge: rgba(255, 255, 255, 0.55);
 }
 
@@ -635,7 +645,7 @@ button, input, select, option, textarea, kbd, code, pre {
   text-transform: uppercase;
   white-space: nowrap;
   color: #fff;
-  -webkit-text-stroke: ${u(5)} #000;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
   paint-order: stroke fill;
   text-shadow: 0 ${u(4)} 0 #000;
   background: linear-gradient(180deg, #7ff4ff 0%, #19c8ff 48%, #0a7fe0 100%);
@@ -861,7 +871,7 @@ button, input, select, option, textarea, kbd, code, pre {
   z-index: 1;
   font: italic 900 ${u(58)}/1 var(--kk-font-ui);
   color: #fff;
-  -webkit-text-stroke: ${u(6)} #000;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
   paint-order: stroke fill;
   text-shadow: 0 ${u(4)} 0 #000;
 }
@@ -893,7 +903,7 @@ button, input, select, option, textarea, kbd, code, pre {
 
 .is-mega-nitro + .kk-item-name {
   color: #fff;
-  -webkit-text-stroke: ${u(4)} #000;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
   paint-order: stroke fill;
 }
 
@@ -971,32 +981,47 @@ button, input, select, option, textarea, kbd, code, pre {
   pointer-events: none;
   display: none;
   z-index: 5;
+  /* Crisp Nintendo bezel: ink hairline, white rim with a sky inner lip, ink
+     outer line and one short hard drop. Everything sits outside the glass. */
   border-radius: ${u(6)};
   box-shadow:
-    0 0 0 ${u(3)} #000,
-    0 0 0 ${u(8)} #e9f2ff,
+    0 0 0 ${u(2)} #000,
+    0 0 0 ${u(4)} #8fd3ff,
+    0 0 0 ${u(8)} #ffffff,
     0 0 0 ${u(11)} #000,
-    0 ${u(14)} 0 ${u(8)} #000,
-    inset 0 0 0 1px rgba(255, 255, 255, 0.35);
+    0 ${u(5)} 0 ${u(11)} #000;
+}
+
+/* Glass glare along the top edge. */
+.kk-mirror-frame::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 62% 0;
+  border-radius: ${u(6)} ${u(6)} 0 0;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0));
 }
 
 .kk-mirror-frame::before {
   content: '';
   position: absolute;
   left: 50%;
-  bottom: calc(100% + ${u(10)});
-  width: ${u(26)};
-  height: 40px;
+  bottom: calc(100% + ${u(11)});
+  width: ${u(22)};
+  height: ${u(30)};
   transform: translateX(-50%);
-  background: linear-gradient(90deg, #9fb3d6, #e9f2ff 45%, #9fb3d6);
+  background: linear-gradient(90deg, #b9c9e6, #ffffff 45%, #b9c9e6);
   border: ${u(3)} solid #000;
   border-bottom: 0;
+  border-radius: ${u(3)} ${u(3)} 0 0;
 }
 
-/* Top-Center: Countdown, Banners, Wrong-Way, Battle/Mission status */
+/* Top-Center: Countdown, Banners, Wrong-Way. The mirror and its bezel end near
+   18% of the pane, the battle kart's 3D balloons float at ~10-25% and the
+   driver's head starts near 40%: the digits live in the clear 27-38% slot.
+   Battle / mission status docks top-left instead of stacking here. */
 .kk-hud-tc {
   position: absolute;
-  top: 19%;
+  top: 25.5%;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -1019,7 +1044,7 @@ button, input, select, option, textarea, kbd, code, pre {
   font: italic 900 ${u(HUD_SIZES.countdown)}/1 var(--kk-font-ui);
   letter-spacing: 0.02em;
   color: var(--kk-gold);
-  -webkit-text-stroke: ${u(10)} #000;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
   paint-order: stroke fill;
   text-shadow: 0 ${u(9)} 0 #000;
   display: none;
@@ -1049,14 +1074,29 @@ button, input, select, option, textarea, kbd, code, pre {
   animation: kk-go-ring-expand 0.62s cubic-bezier(0.14, 0.88, 0.26, 1) forwards;
 }
 
+/* START BOOST REV: one compact row, low and centred under the kart, just above
+   the control-hint bar, so it is vertically separated from the countdown and
+   never lands on the driver, the mirror or the battle balloons. Centred with
+   margins (not a transform) because the over-rev shake animates transform. */
 .kk-rev-meter {
-  width: ${u(300)};
-  padding: ${u(8)} ${u(12)};
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: ${u(58)};
+  width: max-content;
+  margin: 0 auto;
+  padding: ${u(5)} ${u(12)};
+  white-space: nowrap;
   background: var(--kk-panel);
-  border: ${u(4)} solid #000;
-  border-radius: ${u(12)};
-  box-shadow: var(--kk-gloss), 0 ${u(5)} 0 #000;
+  border: ${u(3)} solid #000;
+  border-radius: ${u(10)};
+  box-shadow: var(--kk-gloss), 0 ${u(4)} 0 #000;
   display: none;
+  z-index: 6;
+}
+
+.kk-hud-grid:not(.players-1) .kk-rev-meter {
+  bottom: 12px;
 }
 
 .kk-rev-meter.is-overrev {
@@ -1064,11 +1104,19 @@ button, input, select, option, textarea, kbd, code, pre {
 }
 
 .kk-rev-label {
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: ${u(10)};
   font: italic 900 ${u(16)}/1 var(--kk-font-ui);
   letter-spacing: 0.06em;
   color: #fff;
   text-shadow: 0 ${u(2)} 0 #000;
-  margin-bottom: ${u(6)};
+}
+
+.kk-rev-meter > .kk-rev-track {
+  display: inline-block;
+  vertical-align: middle;
+  width: ${u(170)};
 }
 
 .kk-rev-meter.is-sweet .kk-rev-label { color: #b9ffcb; }
@@ -1114,7 +1162,7 @@ button, input, select, option, textarea, kbd, code, pre {
   color: #fff;
   font: italic 900 ${u(34)}/1 var(--kk-font-ui);
   letter-spacing: 0.06em;
-  -webkit-text-stroke: ${u(4)} #000;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
   paint-order: stroke fill;
   display: none;
   animation: kk-flash 0.35s infinite alternate;
@@ -1131,7 +1179,7 @@ button, input, select, option, textarea, kbd, code, pre {
   color: #fff;
   font: italic 900 ${u(HUD_SIZES.banner)}/1 var(--kk-font-ui);
   letter-spacing: 0.04em;
-  -webkit-text-stroke: ${u(6)} #000;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
   paint-order: stroke fill;
   text-shadow: 0 ${u(4)} 0 #000;
   display: none;
@@ -1210,7 +1258,7 @@ button, input, select, option, textarea, kbd, code, pre {
   font: italic 900 ${u(26)}/1 var(--kk-font-ui);
   letter-spacing: 0.04em;
   color: #fff;
-  -webkit-text-stroke: ${u(4)} #000;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
   paint-order: stroke fill;
 }
 
@@ -1228,12 +1276,12 @@ button, input, select, option, textarea, kbd, code, pre {
   transform: translateX(-50%);
   display: none;
   align-items: center;
-  gap: ${u(14)};
-  padding: ${u(6)} ${u(16)};
-  background: rgba(0, 0, 0, 0.62);
+  gap: ${u(10)};
+  padding: ${u(5)} ${u(12)};
+  background: rgba(8, 20, 66, 0.78);
   border: 2px solid #000;
   border-radius: ${u(10)};
-  font: 800 ${u(14)}/1.2 var(--kk-font-ui);
+  font: 800 ${u(13)}/1.2 var(--kk-font-ui);
   color: #fff;
   white-space: nowrap;
   pointer-events: none;
@@ -1247,16 +1295,24 @@ button, input, select, option, textarea, kbd, code, pre {
   transform: translate(-50%, 10px);
 }
 
-/* Mode Status Strip (Battle / Mission) */
+/* Below ~1680 px the full bar would run into the speed plate: keep the race
+   essentials (Drift, Look Back, Item, Cam) and drop the self-evident extras. */
+@container (max-width: 1679px) {
+  .kk-hud-control-hint .kk-hint-extra { display: none; }
+}
+
+/* Mode Status Strip (Battle balloons + ALIVE, Relic / Glove meters, Mission
+   goals), docked in the top-left column under the item box. */
 .kk-mode-hud {
   display: none;
   align-items: center;
-  gap: ${u(12)};
-  padding: ${u(8)} ${u(16)};
+  gap: ${u(10)};
+  margin-top: ${u(8)};
+  padding: ${u(6)} ${u(12)};
   background: var(--kk-panel);
-  border: ${u(4)} solid #000;
-  border-radius: ${u(12)};
-  box-shadow: var(--kk-gloss), 0 ${u(5)} 0 #000;
+  border: ${u(3)} solid #000;
+  border-radius: ${u(10)};
+  box-shadow: var(--kk-gloss), 0 ${u(4)} 0 #000;
   font-size: ${u(16)};
   color: #fff;
   text-shadow: 0 ${u(2)} 0 #000;
@@ -1264,6 +1320,15 @@ button, input, select, option, textarea, kbd, code, pre {
 
 .kk-mode-hud.is-visible {
   display: inline-flex;
+}
+
+.kk-alive-count {
+  font: italic 900 ${u(16)}/1 var(--kk-font-ui);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  color: var(--kk-sun);
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
+  paint-order: stroke fill;
 }
 
 .kk-battle-balloons {
@@ -1363,28 +1428,39 @@ button, input, select, option, textarea, kbd, code, pre {
   font: italic 900 ${u(22)}/1 var(--kk-font-ui);
   letter-spacing: 0.04em;
   color: var(--kk-sun);
-  -webkit-text-stroke: ${u(4)} #000;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
   paint-order: stroke fill;
 }
 
 .kk-lap-val {
   font: italic 900 ${u(HUD_SIZES.lapVal)}/1 var(--kk-font-ui);
   color: #fff;
-  -webkit-text-stroke: ${u(6)} #000;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
   paint-order: stroke fill;
   text-shadow: 0 ${u(4)} 0 #000;
   white-space: nowrap;
 }
 
-.kk-timer-val {
-  padding: ${u(4)} ${u(14)};
-  background: rgba(0, 0, 0, 0.72);
+/* Framed dark-navy plate behind the timer, rings and golden shrooms: digits
+   stay readable over bright neon skylines and snowy skies alike. */
+.kk-stat-plate {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: ${u(6)};
+  padding: ${u(7)} ${u(12)} ${u(8)};
+  background: linear-gradient(180deg, rgba(20, 40, 108, 0.86) 0%, rgba(8, 20, 66, 0.86) 100%);
   border: ${u(3)} solid #000;
-  border-radius: ${u(8)};
+  border-radius: ${u(12)};
+  box-shadow: inset 0 0 0 ${u(2)} rgba(143, 211, 255, 0.55), inset 0 ${u(3)} 0 rgba(255, 255, 255, 0.18), 0 ${u(4)} 0 #000;
+}
+
+.kk-timer-val {
   font: 900 ${u(HUD_SIZES.timer)}/1 var(--kk-font-mono);
   color: #fff;
   letter-spacing: 0.03em;
-  transform: skewX(-10deg);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 ${u(2)} 0 #000;
 }
 
 .kk-collect-row {
@@ -1393,8 +1469,7 @@ button, input, select, option, textarea, kbd, code, pre {
   gap: ${u(10)};
   font: italic 900 ${u(22)}/1 var(--kk-font-ui);
   color: #fff;
-  -webkit-text-stroke: ${u(4)} #000;
-  paint-order: stroke fill;
+  text-shadow: 0 ${u(2)} 0 #000;
 }
 
 .kk-ring-stat,
@@ -1417,7 +1492,7 @@ button, input, select, option, textarea, kbd, code, pre {
   border: ${u(3)} solid #000;
   box-shadow: inset 0 ${u(3)} 0 rgba(255, 255, 255, 0.75), 0 ${u(3)} 0 #000;
   font-size: ${u(18)};
-  -webkit-text-stroke: 0;
+  text-shadow: none;
 }
 
 .kk-ring-stat > span:first-child {
@@ -1439,8 +1514,7 @@ button, input, select, option, textarea, kbd, code, pre {
   gap: ${u(4)};
   padding: ${u(3)};
   border-radius: ${u(6)};
-  background: rgba(0, 0, 0, 0.55);
-  border: 2px solid #000;
+  background: rgba(0, 0, 0, 0.5);
 }
 
 .kk-chain-pips.is-chain-flash {
@@ -1579,7 +1653,7 @@ button, input, select, option, textarea, kbd, code, pre {
   bottom: 0;
   font: italic 900 ${u(18)}/1 var(--kk-font-ui);
   color: #fff;
-  -webkit-text-stroke: ${u(4)} #000;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
   paint-order: stroke fill;
 }
 
@@ -1590,10 +1664,14 @@ button, input, select, option, textarea, kbd, code, pre {
 .kk-pos-box.rank-1 { --rank-fill: linear-gradient(180deg, #fffbe0 0%, #ffe45c 38%, #ffb800 62%, #ff8a00 100%); }
 .kk-pos-box.rank-2 { --rank-fill: linear-gradient(180deg, #ffffff 0%, #e6eef9 40%, #a9b8cf 62%, #7d8daa 100%); }
 .kk-pos-box.rank-3 { --rank-fill: linear-gradient(180deg, #ffe2c4 0%, #ffad66 40%, #d9742c 62%, #9c4a17 100%); }
-.kk-pos-box[data-rank='5'] { --rank-fill: linear-gradient(180deg, #eaffe8 0%, #7cf58a 42%, #1fbf55 62%, #0e8a3c 100%); }
-.kk-pos-box[data-rank='6'] { --rank-fill: linear-gradient(180deg, #ffe8fb 0%, #ff86e6 42%, #e63cc4 62%, #a8128c 100%); }
-.kk-pos-box[data-rank='7'] { --rank-fill: linear-gradient(180deg, #fff0dc 0%, #ffbf5e 42%, #ff8a1f 62%, #e05a00 100%); }
-.kk-pos-box[data-rank='8'] { --rank-fill: linear-gradient(180deg, #ffe6e3 0%, #ff7d70 42%, #f03a2e 62%, #b8100a 100%); }
+/* 4th-8th: vibrant arcade fills that stay bright all the way down (no burgundy
+   or purple-black ends), so the ink outline always frames a light numeral even
+   over dark VR roads. */
+.kk-pos-box[data-rank='4'] { --rank-fill: linear-gradient(180deg, #ffffff 0%, #b5f8ff 30%, #3fe6ff 62%, #12c2f5 100%); }
+.kk-pos-box[data-rank='5'] { --rank-fill: linear-gradient(180deg, #ffffff 0%, #c4ffcf 30%, #4cf283 62%, #1ed36a 100%); }
+.kk-pos-box[data-rank='6'] { --rank-fill: linear-gradient(180deg, #ffffff 0%, #ffe2b0 30%, #ffad3b 62%, #ff8c1a 100%); }
+.kk-pos-box[data-rank='7'] { --rank-fill: linear-gradient(180deg, #ffffff 0%, #ffd0c7 30%, #ff7f6b 62%, #ff5a4a 100%); }
+.kk-pos-box[data-rank='8'] { --rank-fill: linear-gradient(180deg, #ffffff 0%, #ffc9e8 30%, #ff6ec7 62%, #ff45b5 100%); }
 
 .kk-pos-box.rank-1 .kk-pos-num,
 .kk-pos-box.rank-1 .kk-pos-ord {
@@ -1651,7 +1729,7 @@ button, input, select, option, textarea, kbd, code, pre {
   display: inline-block;
   font: italic 900 ${u(HUD_SIZES.speedNum)}/1 var(--kk-font-mono);
   color: #fff;
-  -webkit-text-stroke: ${u(6)} #000;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
   paint-order: stroke fill;
   text-shadow: 0 ${u(4)} 0 #000;
   transform-origin: left bottom;
@@ -1665,7 +1743,7 @@ button, input, select, option, textarea, kbd, code, pre {
 .kk-speed-unit {
   font: italic 900 ${u(14)}/1 var(--kk-font-ui);
   color: #fff;
-  -webkit-text-stroke: ${u(3)} #000;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
   paint-order: stroke fill;
   margin-left: ${u(4)};
 }
@@ -1744,7 +1822,7 @@ button, input, select, option, textarea, kbd, code, pre {
   font: italic 900 ${u(64)}/1 var(--kk-font-ui);
   letter-spacing: 0.06em;
   color: #ff3b30;
-  -webkit-text-stroke: ${u(8)} #000;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
   paint-order: stroke fill;
   text-shadow: 0 ${u(6)} 0 #000;
   z-index: 8;
@@ -1784,6 +1862,8 @@ button, input, select, option, textarea, kbd, code, pre {
   pointer-events: auto;
   z-index: 20;
   overflow: hidden;
+  /* Never scrollable: only .kk-screen-body (and the roster grid) scroll. */
+  overflow: clip;
 }
 
 .kk-menu-overlay.is-visible {
@@ -2093,7 +2173,10 @@ button, input, select, option, textarea, kbd, code, pre {
   width: 100%;
   max-width: 1440px;
   margin: 0 auto;
+  /* Safe top inset: the slanted title plate (and its drop) always clears the
+     viewport edge, notch and any host title bar. */
   padding: clamp(12px, 2vh, 24px) clamp(16px, 2.5vw, 36px);
+  padding-top: max(env(safe-area-inset-top, 0px) + 8px, clamp(16px, 2.8vh, 30px));
   gap: 12px;
   min-height: 0;
 }
@@ -2131,12 +2214,15 @@ button, input, select, option, textarea, kbd, code, pre {
   transform: skewX(-10deg);
   font-size: clamp(22px, 2.6vw, 34px);
   font-weight: 900;
-  font-style: italic;
+  /* The plate's skew already slants the lettering; a synthetic italic on top
+     double-slanted it into a smear. */
+  font-style: normal;
+  line-height: 1.15;
   letter-spacing: 0.03em;
   color: #fff;
-  -webkit-text-stroke: 5px #000;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
   paint-order: stroke fill;
-  text-shadow: 0 3px 0 #000;
+  text-shadow: var(--kk-ink-drop);
 }
 
 .kk-screen-sub {
@@ -2145,7 +2231,7 @@ button, input, select, option, textarea, kbd, code, pre {
   font-weight: 900;
   font-style: italic;
   color: #fff;
-  text-shadow: 0 2px 0 #000, 1px 0 0 #000, -1px 0 0 #000;
+  text-shadow: 0 2px 0 #000;
 }
 
 .kk-screen-body {
@@ -2186,6 +2272,7 @@ button, input, select, option, textarea, kbd, code, pre {
   gap: 18px;
   height: 100%;
   min-height: 0;
+  container: kk-char-layout / inline-size;
 }
 
 .kk-char-grid {
@@ -2198,6 +2285,17 @@ button, input, select, option, textarea, kbd, code, pre {
   align-content: start;
   overflow-y: auto;
   padding: 4px 8px 10px 4px;
+}
+
+/* 30 racers divide evenly into 6 x 5 or 5 x 6: use the widest of those that
+   keeps every tile >= 96 px so desktop rosters never end on a 2-tile orphan
+   row. The roster column is ~58% of the layout, less the 18 px gap. */
+@container kk-char-layout (min-width: 930px) {
+  .kk-char-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+
+@container kk-char-layout (min-width: 1115px) {
+  .kk-char-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
 
 .kk-char-tile {
@@ -2434,11 +2532,11 @@ button, input, select, option, textarea, kbd, code, pre {
   font-size: clamp(22px, 2.4vw, 34px);
   font-style: italic;
   font-weight: 900;
-  line-height: 1;
+  line-height: 1.1;
   color: var(--kk-sun);
-  -webkit-text-stroke: 6px #000;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
   paint-order: stroke fill;
-  text-shadow: 0 4px 0 #000;
+  text-shadow: var(--kk-ink-drop);
 }
 
 .kk-char-showcase .kk-pill {
@@ -2495,7 +2593,7 @@ button, input, select, option, textarea, kbd, code, pre {
   font-weight: 900;
   letter-spacing: 0.06em;
   color: var(--kk-sun);
-  text-shadow: 0 2px 0 #000, 1px 0 0 #000, -1px 0 0 #000;
+  text-shadow: 0 2px 0 #000;
 }
 
 /* Speed class pills: 25cc emerald, 50cc sky, 100cc gold, 150cc red. */
@@ -2602,11 +2700,12 @@ button, input, select, option, textarea, kbd, code, pre {
   font-size: 19px;
   font-style: italic;
   font-weight: 900;
-  line-height: 1.1;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
   color: #fff;
-  -webkit-text-stroke: 4px #000;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
   paint-order: stroke fill;
-  text-shadow: 0 3px 0 #000;
+  text-shadow: var(--kk-ink-drop);
 }
 
 .kk-card-meta {
@@ -2622,7 +2721,7 @@ button, input, select, option, textarea, kbd, code, pre {
   color: #fff;
 }
 
-/* Grand Prix cup card: a trophy window in the era's colours. */
+/* Grand Prix cup card: a real in-engine postcard of the cup's biome. */
 .kk-cup-hero,
 .kk-arena-preview {
   position: relative;
@@ -2633,36 +2732,64 @@ button, input, select, option, textarea, kbd, code, pre {
 }
 
 .kk-cup-hero {
-  display: flex;
+  aspect-ratio: 16 / 9;
+  /* Era-tinted placeholder while the postcard decodes. */
+  background: linear-gradient(160deg, var(--era-b, #4cc3ff) 0%, var(--era-a, #1f56e0) 100%);
+  box-shadow: none;
+}
+
+/* Glossy lip drawn over the photo so it sits behind glass like the other plates. */
+.kk-cup-hero::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 9px;
+  box-shadow: inset 0 3px 0 rgba(255, 255, 255, 0.55), inset 0 -24px 22px -18px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.kk-cup-preview {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.kk-card:hover .kk-cup-preview,
+.kk-card:focus-within .kk-cup-preview {
+  transform: scale(1.05);
+}
+
+/* Sleek era pill docked on the postcard's bottom-left corner. */
+.kk-cup-era {
+  position: absolute;
+  z-index: 1;
+  left: 8px;
+  bottom: 8px;
+}
+
+/* Small medal coin in the top-right corner, only once the cup is won. */
+.kk-cup-medal {
+  position: absolute;
+  z-index: 1;
+  top: 7px;
+  right: 7px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 128px;
-  background:
-    repeating-conic-gradient(from 0deg at 50% 62%, rgba(255, 255, 255, 0.22) 0deg 10deg, transparent 10deg 20deg),
-    linear-gradient(160deg, var(--era-b, #4cc3ff) 0%, var(--era-a, #1f56e0) 100%);
+  width: 34px;
+  height: 34px;
+  border: 3px solid #000;
+  border-radius: 50%;
+  box-shadow: inset 0 3px 0 var(--edge), 0 3px 0 #000;
+  animation: kk-trophy-shimmer 2.1s ease-in-out infinite alternate;
 }
 
-.kk-cup-emblem {
-  width: 112px;
-  height: 112px;
-  filter: drop-shadow(0 5px 0 rgba(0, 0, 0, 0.45));
-  transition: transform 0.2s cubic-bezier(0.3, 1.6, 0.5, 1);
-}
-
-.kk-card:hover .kk-cup-emblem,
-.kk-card:focus-within .kk-cup-emblem {
-  transform: rotate(-6deg) scale(1.08);
-}
-
-/* Trophy medal ribbon pinned to the window corner. */
-.kk-cup-ribbon {
-  position: absolute;
-  top: 10px;
-  right: -4px;
-  padding: 5px 14px 5px 12px;
-  font-size: 12px;
-  border-radius: 6px 0 0 6px;
-  clip-path: polygon(0 0, 100% 0, 92% 50%, 100% 100%, 0 100%);
+.kk-cup-medal .kk-icon {
+  width: 18px;
+  height: 18px;
+  vertical-align: 0;
 }
 
 .kk-cup-tracks {
@@ -2998,26 +3125,54 @@ button, input, select, option, textarea, kbd, code, pre {
   outline-offset: -7px;
 }
 
+/* Rank coin: a big upright numeral with a thin em-scaled ink edge and one hard
+   drop, plus a small plain suffix (never stroked, so it cannot blob). */
 .kk-rank-badge {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: center;
-  width: 56px;
-  height: 52px;
-  padding-top: 6px;
+  gap: 1px;
+  width: 54px;
+  height: 54px;
+  padding: 0 0 2px;
   border: 3px solid #000;
   border-radius: 50%;
   background: radial-gradient(circle at 40% 30%, #9fd0ff, #2f6ff0 55%, #173fb0);
   box-shadow: inset 0 3px 0 rgba(255, 255, 255, 0.7), 0 3px 0 #000;
   color: #fff;
-  font-style: italic;
+  font-style: normal;
   font-weight: 900;
-  -webkit-text-stroke: 4px #000;
-  paint-order: stroke fill;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
-.kk-rank-badge b { font-size: 26px; line-height: 1; }
-.kk-rank-badge i { font-size: 12px; font-style: italic; }
+.kk-rank-badge b {
+  font-size: 28px;
+  font-weight: 900;
+  font-style: normal;
+  line-height: 1;
+  -webkit-text-stroke: var(--kk-ink-stroke) #000;
+  paint-order: stroke fill;
+  text-shadow: var(--kk-ink-drop);
+}
+
+.kk-rank-badge i {
+  align-self: flex-start;
+  margin-top: 13px;
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  text-shadow: 0 1px 0 #000;
+}
+
+/* Gold, silver and bronze coins are bright: their suffix switches to ink. */
+.kk-rank-badge.rank-1 i,
+.kk-rank-badge.rank-2 i,
+.kk-rank-badge.rank-3 i {
+  color: #000;
+  text-shadow: none;
+}
 
 .kk-rank-badge.rank-1 { background: radial-gradient(circle at 40% 30%, #fffbe0, #ffd60a 50%, #e08a00); }
 .kk-rank-badge.rank-2 { background: radial-gradient(circle at 40% 30%, #ffffff, #d4deec 50%, #8e9fbd); }
@@ -3106,8 +3261,9 @@ button, input, select, option, textarea, kbd, code, pre {
   padding-block: 2px;
 }
 .kk-standings.is-compact .kk-standing.rank-1 { min-height: 52px; }
-.kk-standings.is-compact .kk-rank-badge { width: 46px; height: 42px; padding-top: 4px; }
-.kk-standings.is-compact .kk-rank-badge b { font-size: 21px; }
+.kk-standings.is-compact .kk-rank-badge { width: 44px; height: 44px; }
+.kk-standings.is-compact .kk-rank-badge b { font-size: 22px; }
+.kk-standings.is-compact .kk-rank-badge i { margin-top: 10px; font-size: 10px; }
 .kk-standings.is-compact .kk-standing-portrait { width: 40px; height: 40px; }
 .kk-standings.is-compact .kk-standing-name { font-size: 17px; }
 
@@ -3119,8 +3275,9 @@ button, input, select, option, textarea, kbd, code, pre {
   }
   .kk-standing-points.is-plain { display: none; }
   .kk-standing-stat { font-size: 14px; }
-  .kk-rank-badge { width: 40px; height: 38px; padding-top: 3px; }
-  .kk-rank-badge b { font-size: 18px; }
+  .kk-rank-badge { width: 40px; height: 40px; }
+  .kk-rank-badge b { font-size: 19px; }
+  .kk-rank-badge i { margin-top: 9px; font-size: 9px; }
   .kk-standing-portrait { width: 36px; height: 36px; }
   .kk-standing-name { font-size: 15px; }
 }
@@ -3430,7 +3587,8 @@ button, input, select, option, textarea, kbd, code, pre {
 }
 
 @keyframes kk-countdown-slam {
-  0% { transform: scale(2.1) translateY(-14px); opacity: 0.15; }
+  /* Starts at 1.6x (not 2.1x) so even the first slam frame clears the mirror. */
+  0% { transform: scale(1.6) translateY(-6px); opacity: 0.15; }
   58% { transform: scale(0.92) translateY(3px); opacity: 1; }
   80% { transform: scale(1.06) translateY(-1px); opacity: 1; }
   100% { transform: scale(1) translateY(0); opacity: 1; }
@@ -4751,7 +4909,6 @@ input[type='checkbox'].is-gp-focus {
 
   .kk-char-showname {
     font-size: 18px;
-    -webkit-text-stroke-width: 4px;
   }
 
   .kk-screen-title {

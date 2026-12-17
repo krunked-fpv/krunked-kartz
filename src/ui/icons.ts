@@ -1,4 +1,4 @@
-import type { ArenaDef, CupDef } from '../contracts/index.js';
+import type { ArenaDef } from '../contracts/index.js';
 
 // A common 16-unit grid keeps silhouettes legible at HUD and menu sizes.
 // Only authored paths enter markup. Player and pack labels stay separate.
@@ -37,11 +37,6 @@ export function icon(name: keyof typeof shapes): string {
   return `<svg class="kk-icon" viewBox="0 0 16 16" fill="currentColor" fill-rule="evenodd" aria-hidden="true" focusable="false"><path d="${shapes[name]}"/></svg>`;
 }
 
-// ---------------------------------------------------------------------------
-// Grand Prix cup trophies. One shared silhouette, one emblem per cup, painted
-// in the cup's own badge / accent colours with a constant ink outline.
-// ---------------------------------------------------------------------------
-
 const INK = '#000';
 const HEX = /^#[0-9a-f]{3,8}$/i;
 
@@ -50,93 +45,28 @@ function paint(color: string | undefined, fallback: string): string {
   return color && HEX.test(color) ? color : fallback;
 }
 
-/** Emblems sit on the trophy bowl, centred near (32, 22) of a 64-unit canvas. */
-const CUP_EMBLEMS: Record<string, (accent: string) => string> = {
-  meloon: (a) =>
-    `<circle cx="32" cy="22" r="9" fill="${a}"/>` +
-    `<path d="M26 16C29 20 29 25 27 29M32 13V31M38 16C35 20 35 25 37 29" fill="none" stroke="${INK}" stroke-width="1.8"/>` +
-    `<circle cx="32" cy="22" r="9" fill="none" stroke="${INK}" stroke-width="2.4"/>`,
-  pangapple: (a) =>
-    `<path d="M27 13L30 17L32 11L34 17L37 13L36 19H28Z" fill="#3ddc6b" stroke="${INK}" stroke-width="2" stroke-linejoin="round"/>` +
-    `<ellipse cx="32" cy="25" rx="7" ry="8" fill="${a}" stroke="${INK}" stroke-width="2.4"/>` +
-    `<path d="M27 22L37 29M27 28L37 21" stroke="${INK}" stroke-width="1.6"/>`,
-  gelato: (a) =>
-    `<path d="M26 22H38L32 34Z" fill="#f0b25a" stroke="${INK}" stroke-width="2.4" stroke-linejoin="round"/>` +
-    `<path d="M28 25L35 28M29 29L34 24" stroke="${INK}" stroke-width="1.4"/>` +
-    `<circle cx="32" cy="17" r="7" fill="${a}" stroke="${INK}" stroke-width="2.4"/>` +
-    `<circle cx="29.5" cy="15" r="1.8" fill="#fff"/>`,
-  loconut: (a) =>
-    `<circle cx="32" cy="22" r="9" fill="#8a4a1f" stroke="${INK}" stroke-width="2.4"/>` +
-    `<circle cx="29" cy="20" r="2" fill="${a}" stroke="${INK}" stroke-width="1.4"/>` +
-    `<circle cx="35" cy="20" r="2" fill="${a}" stroke="${INK}" stroke-width="1.4"/>` +
-    `<circle cx="32" cy="26" r="2" fill="${a}" stroke="${INK}" stroke-width="1.4"/>`,
-  square: (a) =>
-    `<rect x="24" y="14" width="16" height="16" rx="2" fill="${a}" stroke="${INK}" stroke-width="2.6"/>` +
-    `<path d="M27 17H33" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>`,
-  circle: (a) =>
-    `<circle cx="32" cy="22" r="9" fill="${a}" stroke="${INK}" stroke-width="2.6"/>` +
-    `<path d="M27 19A6 6 0 0 1 31 16" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>`,
-  triangle: (a) =>
-    `<path d="M32 12L42 31H22Z" fill="${a}" stroke="${INK}" stroke-width="2.6" stroke-linejoin="round"/>` +
-    `<path d="M31 17L28 23" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>`,
-  diamond: (a) =>
-    `<path d="M32 11L42 22L32 33L22 22Z" fill="${a}" stroke="${INK}" stroke-width="2.6" stroke-linejoin="round"/>` +
-    `<path d="M27 21L31 16" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>`,
-  knight: (a) =>
-    `<path d="M24 13H40V22C40 28 36 32 32 34C28 32 24 28 24 22Z" fill="${a}" stroke="${INK}" stroke-width="2.6" stroke-linejoin="round"/>` +
-    `<path d="M32 16V30M27 21H37" stroke="${INK}" stroke-width="2.6"/>`,
-  emerald: (a) =>
-    `<path d="M27 13H37L41 17V27L37 31H27L23 27V17Z" fill="${a}" stroke="${INK}" stroke-width="2.6" stroke-linejoin="round"/>` +
-    `<path d="M28 17H36V27H28Z" fill="none" stroke="${INK}" stroke-width="1.4"/>` +
-    `<path d="M29 19H32" stroke="#fff" stroke-width="2" stroke-linecap="round"/>`,
-  ruby: (a) =>
-    `<path d="M26 14H38L42 20L32 33L22 20Z" fill="${a}" stroke="${INK}" stroke-width="2.6" stroke-linejoin="round"/>` +
-    `<path d="M22 20H42M29 14L27 20L32 33L37 20L35 14" fill="none" stroke="${INK}" stroke-width="1.4"/>` +
-    `<path d="M27 17L28.5 15.5" stroke="#fff" stroke-width="2" stroke-linecap="round"/>`,
-  sapphire: (a) =>
-    `<path d="M32 11C38 17 41 21 41 25A9 9 0 0 1 23 25C23 21 26 17 32 11Z" fill="${a}" stroke="${INK}" stroke-width="2.6" stroke-linejoin="round"/>` +
-    `<path d="M28 23A4 4 0 0 0 31 28" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>`,
-};
+// ---------------------------------------------------------------------------
+// Grand Prix cup biome postcards: one 640x360 WebP per cup, captured from the
+// live game engine (HUD hidden) on a signature track of that cup.
+// ---------------------------------------------------------------------------
 
-/** The emblem key for a cup id such as `cup-vr-meloon` (last segment). */
-export function cupEmblemKey(cupId: string): string {
+export const CUP_PREVIEW_KEYS = [
+  'meloon', 'pangapple', 'gelato', 'loconut', 'square', 'circle',
+  'triangle', 'diamond', 'knight', 'emerald', 'ruby', 'sapphire',
+] as const;
+
+export type CupPreviewKey = (typeof CUP_PREVIEW_KEYS)[number];
+
+/** The preview key for a cup id such as `cup-vr-meloon` (last segment), or null. */
+export function cupPreviewKey(cupId: string): CupPreviewKey | null {
   const key = cupId.slice(cupId.lastIndexOf('-') + 1);
-  return key in CUP_EMBLEMS ? key : 'circle';
+  return (CUP_PREVIEW_KEYS as readonly string[]).includes(key) ? (key as CupPreviewKey) : null;
 }
 
-/** Every cup in the game has its own authored emblem. */
-export function hasCupEmblem(cupId: string): boolean {
-  return cupId.slice(cupId.lastIndexOf('-') + 1) in CUP_EMBLEMS;
-}
-
-/**
- * A crisp inked trophy for one Grand Prix cup: badge-coloured bowl with a
- * glossy highlight, handles, stem and plinth, and the cup's emblem on the bowl.
- */
-export function cupEmblem(cup: Pick<CupDef, 'id' | 'badgeColor' | 'accentColor'>): string {
-  const key = cupEmblemKey(cup.id);
-  const body = paint(cup.badgeColor, '#ffd60a');
-  const accent = paint(cup.accentColor, '#ffffff');
-  const gid = `kk-cup-${key}`;
-  return (
-    `<svg class="kk-cup-emblem" viewBox="0 0 64 64" aria-hidden="true" focusable="false">` +
-    `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">` +
-    `<stop offset="0" stop-color="#fff"/><stop offset=".28" stop-color="${body}"/><stop offset="1" stop-color="${body}"/>` +
-    `</linearGradient></defs>` +
-    // Handles
-    `<path d="M15 12H7V18C7 24 11 28 17 29" fill="none" stroke="${INK}" stroke-width="7" stroke-linecap="round"/>` +
-    `<path d="M49 12H57V18C57 24 53 28 47 29" fill="none" stroke="${INK}" stroke-width="7" stroke-linecap="round"/>` +
-    `<path d="M15 12H7V18C7 24 11 28 17 29" fill="none" stroke="${body}" stroke-width="3" stroke-linecap="round"/>` +
-    `<path d="M49 12H57V18C57 24 53 28 47 29" fill="none" stroke="${body}" stroke-width="3" stroke-linecap="round"/>` +
-    // Bowl, stem, plinth
-    `<path d="M13 6H51V20C51 33 43 41 32 41C21 41 13 33 13 20Z" fill="url(#${gid})" stroke="${INK}" stroke-width="3" stroke-linejoin="round"/>` +
-    `<path d="M27 41H37V48H27Z" fill="${body}" stroke="${INK}" stroke-width="3" stroke-linejoin="round"/>` +
-    `<path d="M19 48H45L47 56H17Z" fill="${body}" stroke="${INK}" stroke-width="3" stroke-linejoin="round"/>` +
-    `<path d="M14 56H50V61H14Z" fill="${INK}"/>` +
-    `<path d="M18 9V19C18 26 21 31 25 34" fill="none" stroke="#fff" stroke-opacity=".75" stroke-width="2.6" stroke-linecap="round"/>` +
-    CUP_EMBLEMS[key](accent) +
-    `</svg>`
-  );
+/** Relative URL of a cup's biome postcard (resolved against Vite's `base: './'`). */
+export function cupPreviewSrc(cupId: string): string | null {
+  const key = cupPreviewKey(cupId);
+  return key ? `previews/cups/${key}.webp` : null;
 }
 
 // ---------------------------------------------------------------------------

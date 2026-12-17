@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MenusManager } from '../src/ui/menus.js';
 import { HudManager } from '../src/ui/hud.js';
-import { createDefaultSaveData } from '../src/app/saveManager.js';
+import { createDefaultSaveData, cupTrophyKey } from '../src/app/saveManager.js';
 import type { BufferGeometry, Mesh, ShaderMaterial } from 'three';
 import type { PackManager } from '../src/assets/packManager.js';
 import { CHARACTERS, getPowerupDef } from '../src/data/index.js';
@@ -10,7 +10,7 @@ import { generateRouletteStrip } from '../src/assets/proceduralArt.js';
 import { KartModelManager, resolveEffectiveKartStyle } from '../src/render/kartModels.js';
 import { KartTurntable } from '../src/render/kartTurntable.js';
 import { TrophyRoomScene } from '../src/render/trophyScene.js';
-import { arenaMapSvg, cupEmblem, hasCupEmblem, icon } from '../src/ui/icons.js';
+import { CUP_PREVIEW_KEYS, arenaMapSvg, cupPreviewSrc, icon } from '../src/ui/icons.js';
 import { ARENAS, CUPS } from '../src/data/index.js';
 import {
   HUD_LEGACY_PX, HUD_SIZES, HUD_UNIT_CSS, hudPx, hudUnitPx, injectArcadeStyles,
@@ -55,6 +55,19 @@ function fakeDocument() {
     querySelector: () => null,
     querySelectorAll: () => [],
   };
+}
+
+/** Pixel size of a RIFF WebP (lossy VP8, lossless VP8L or extended VP8X). */
+function webpSize(b: Buffer): { width: number; height: number } | null {
+  if (b.toString('ascii', 0, 4) !== 'RIFF' || b.toString('ascii', 8, 12) !== 'WEBP') return null;
+  const chunk = b.toString('ascii', 12, 16);
+  if (chunk === 'VP8 ') return { width: b.readUInt16LE(26) & 0x3fff, height: b.readUInt16LE(28) & 0x3fff };
+  if (chunk === 'VP8L') {
+    const bits = b.readUInt32LE(21);
+    return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+  }
+  if (chunk === 'VP8X') return { width: b.readUIntLE(24, 3) + 1, height: b.readUIntLE(27, 3) + 1 };
+  return null;
 }
 
 /** A MenusManager shell with a fake overlay and no-op callbacks. */
@@ -298,6 +311,47 @@ describe('Nintendo HUD sizing', () => {
     expect(css).toContain('177.78cqh');
   });
 
+  it('inks display lettering with a thin em-scaled stroke and one hard drop, never stacked outlines', () => {
+    const doc = fakeDocument();
+    vi.stubGlobal('document', doc);
+    injectArcadeStyles();
+    const css = (doc.head.children[0] as FakeEl).textContent;
+    // Every stroke uses the shared token; no fixed px / HUD-unit strokes that eat small glyphs.
+    const strokes = [...css.matchAll(/-webkit-text-stroke(?:-width)?:\s*([^;]+);/g)].map(m => m[1].trim());
+    expect(strokes.length).toBeGreaterThan(15);
+    for (const s of strokes) expect(s === '0' || s === 'var(--kk-ink-stroke) #000', s).toBe(true);
+    const token = /--kk-ink-stroke:\s*max\(1px,\s*([\d.]+)em\)/.exec(css);
+    expect(Number(token?.[1])).toBeLessThanOrEqual(0.08);
+    // No multi-layer black outline shadows on text (one crisp offset drop only).
+    for (const [, value] of css.matchAll(/text-shadow:\s*([^;]+);/g)) {
+      expect((value.match(/#000/g) ?? []).length, value).toBeLessThanOrEqual(1);
+    }
+    // Results / podium rank coins: upright numerals, the tiny suffix is never stroked.
+    expect(css).toMatch(/\.kk-rank-badge b \{[^}]*font-style: normal;[^}]*-webkit-text-stroke: var\(--kk-ink-stroke\) #000;/);
+    expect(css).not.toMatch(/\.kk-rank-badge i \{[^}]*-webkit-text-stroke/);
+    // Overlay stages cannot be scrolled by focus / scrollIntoView (header clipping).
+    expect(css).toMatch(/\.kk-menu-overlay \{[^}]*overflow: clip;/);
+  });
+
+  it('keeps lower ranks bright and frames the timer, rings and shrooms on one plate', () => {
+    const doc = fakeDocument();
+    vi.stubGlobal('document', doc);
+    injectArcadeStyles();
+    const css = (doc.head.children[0] as FakeEl).textContent;
+    const luma = (hex: string) => {
+      const n = parseInt(hex.slice(1), 16);
+      return (0.2126 * (n >> 16) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
+    };
+    for (const rank of [4, 5, 6, 7, 8]) {
+      const rule = new RegExp(`\\.kk-pos-box\\[data-rank='${rank}'\\] \\{ --rank-fill: linear-gradient\\(([^;]+)\\); \\}`).exec(css);
+      expect(rule, `rank ${rank}`).not.toBeNull();
+      // Even the darkest stop stays a vivid, light arcade colour (no burgundy / purple-black).
+      const darkest = Math.min(...[...rule![1].matchAll(/#[0-9a-f]{6}/gi)].map(m => luma(m[0])));
+      expect(darkest, `rank ${rank}`).toBeGreaterThan(0.4);
+    }
+    expect(css).toMatch(/\.kk-stat-plate \{[^}]*background: linear-gradient\(180deg, rgba\(20, 40, 108/);
+  });
+
   it('roughly doubles the rank badge and lands the item box at 110-130 px on 1080p', () => {
     const item1080 = hudPx('itemBox', 1920, 1080);
     expect(item1080).toBeGreaterThanOrEqual(110);
@@ -321,17 +375,37 @@ describe('Nintendo HUD sizing', () => {
 });
 
 describe('Nintendo menus', () => {
-  it('gives every cup its own trophy emblem', () => {
+  it('ships one light 16:9 in-engine biome postcard per cup', () => {
     expect(CUPS).toHaveLength(12);
-    const marks = new Set<string>();
+    expect(readdirSync('public/previews/cups').sort())
+      .toEqual([...CUP_PREVIEW_KEYS].map(k => `${k}.webp`).sort());
+    const files = new Set<string>();
     for (const cup of CUPS) {
-      expect(hasCupEmblem(cup.id), cup.id).toBe(true);
-      const svg = cupEmblem(cup);
-      expect(svg).toMatch(/^<svg class="kk-cup-emblem"/);
-      expect(svg).toContain('aria-hidden="true"');
-      marks.add(svg.replace(/kk-cup-[a-z]+/g, ''));
+      const src = cupPreviewSrc(cup.id);
+      expect(src, cup.id).toMatch(/^previews\/cups\/[a-z]+\.webp$/);
+      files.add(src!);
+      const bytes = readFileSync(`public/${src}`);
+      expect(bytes.length, src!).toBeLessThanOrEqual(45_000);
+      expect(webpSize(bytes), src!).toEqual({ width: 640, height: 360 });
     }
-    expect(marks.size).toBe(12);
+    expect(files.size).toBe(12);
+  });
+
+  it('shows the biome postcard and era pill on every cup card, a medal only once won', () => {
+    vi.stubGlobal('document', fakeDocument());
+    const save = createDefaultSaveData();
+    const won = CUPS[2];
+    save.cupTrophies[cupTrophyKey(won.id, save.selectedSpeedClass, false)] = 'gold';
+    const { menu, overlay } = fakeMenus({
+      cupEraFilter: 'all', selectedMirror: false, splitHumanCount: 1,
+      selectedCharactersBySlot: ['racer-01', 'racer-02', 'racer-03', 'racer-04'],
+    });
+    menu.renderCupSelect(save);
+    const text = overlay.dump();
+    expect(text).not.toContain('kk-cup-emblem');
+    for (const cup of CUPS) expect(text).toContain(`src="${cupPreviewSrc(cup.id)}"`);
+    expect(text.match(/class="kk-pill kk-pill-[a-z0-9]+ kk-cup-era"/g)).toHaveLength(12);
+    expect(text.match(/class="kk-cup-medal kk-medal-[a-z]+"/g)).toEqual(['class="kk-cup-medal kk-medal-gold"']);
   });
 
   it('shows Battle Mania arenas as mini-maps with no dev telemetry', () => {

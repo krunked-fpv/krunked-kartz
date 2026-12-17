@@ -42,7 +42,104 @@ try {
     }));
     assert.equal(result.length, 30);
     assert.equal(Math.max(...result), 0, `${width}x${height}: ${result}`);
-    console.log(`${width}x${height}: 30 tiles, 0px internal cropping`);
+    // Desktop rosters divide evenly (6 x 5 or 5 x 6): no 2-tile orphan row.
+    const rows = await page.locator('.kk-char-tile').evaluateAll(tiles => {
+      const counts = new Map();
+      for (const t of tiles) {
+        const top = Math.round(t.getBoundingClientRect().top + t.parentElement.scrollTop);
+        counts.set(top, (counts.get(top) ?? 0) + 1);
+      }
+      return [...counts.values()];
+    });
+    if (width >= 1280) assert.ok(rows.every(n => n === rows[0]), `${width}x${height}: rows ${rows}`);
+    console.log(`${width}x${height}: 30 tiles, 0px internal cropping, rows ${rows.join('/')}`);
+  }
+
+  const debug = async () => {
+    await page.goto(server.resolvedUrls.local[0]);
+    await page.waitForFunction(() => Boolean(window.__KRUNKED_DEBUG__));
+    await page.evaluate(() => document.fonts.ready);
+  };
+  const overlaps = (a, b) => a && b && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+
+  // Title plates never clip off the top, even after keyboard navigation scrolls a list,
+  // and the Grand Prix cards show 12 real in-engine biome postcards.
+  for (const [width, height] of [[1280, 720], [1366, 768], [1920, 1080], [1440, 900], [1680, 1050]]) {
+    await page.setViewportSize({ width, height });
+    for (const screen of ['characterSelect', 'cupSelect', 'battleSelect']) {
+      await debug();
+      await page.evaluate(s => window.__KRUNKED_DEBUG__.openScreen(s), screen);
+      await page.locator('.kk-screen-title').waitFor();
+      for (let i = 0; i < 12; i++) await page.keyboard.press('ArrowDown');
+      await page.waitForTimeout(350);
+      const r = await page.evaluate(() => ({
+        top: document.querySelector('.kk-screen-title').getBoundingClientRect().top,
+        scrolled: document.querySelector('.kk-menu-overlay').scrollTop,
+      }));
+      assert.ok(r.top >= 8 && r.scrolled === 0, `${width}x${height} ${screen}: title top ${r.top}, overlay scroll ${r.scrolled}`);
+      if (screen === 'cupSelect') {
+        const previews = page.locator('.kk-cup-card .kk-cup-preview');
+        assert.equal(await previews.count(), 12);
+        await previews.evaluateAll(list => Promise.all(list.map(img => img.decode())));
+        const sizes = await previews.evaluateAll(list => list.map(img => `${img.naturalWidth}x${img.naturalHeight}`));
+        assert.deepEqual([...new Set(sizes)], ['640x360']);
+        assert.equal(await page.locator('.kk-cup-emblem').count(), 0);
+      }
+    }
+    console.log(`${width}x${height}: Character / Cup / Battle headers unclipped; 12 cup biome postcards`);
+  }
+
+  // Results: upright 1..8 rank numerals, thin em-scaled stroke, unstroked suffix.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await debug();
+  await page.evaluate(() => window.__KRUNKED_DEBUG__.startGrandPrix('cup-s16-triangle'));
+  await page.waitForTimeout(800);
+  await page.evaluate(() => window.__KRUNKED_DEBUG__.instantWin());
+  await page.locator('.kk-rank-badge').first().waitFor();
+  const coins = await page.locator('.kk-rank-badge').evaluateAll(list => list.map(el => {
+    const num = getComputedStyle(el.querySelector('b'));
+    const suffix = getComputedStyle(el.querySelector('i'));
+    return {
+      text: el.querySelector('b').textContent, style: num.fontStyle,
+      stroke: parseFloat(num.webkitTextStrokeWidth) / parseFloat(num.fontSize),
+      suffixStroke: parseFloat(suffix.webkitTextStrokeWidth),
+    };
+  }));
+  assert.deepEqual(coins.map(c => c.text), ['1', '2', '3', '4', '5', '6', '7', '8']);
+  for (const c of coins) {
+    assert.equal(c.style, 'normal');
+    assert.ok(c.stroke > 0 && c.stroke <= 0.08, `rank ${c.text} stroke ${c.stroke}em`);
+    assert.equal(c.suffixStroke, 0);
+  }
+  const resultsTop = await page.evaluate(() => document.querySelector('.kk-screen-title').getBoundingClientRect().top);
+  assert.ok(resultsTop >= 8, `results title top ${resultsTop}`);
+  console.log('Results: 8 upright rank numerals, <= 0.08em stroke, unclipped header');
+
+  // Battle start: balloons / ALIVE dock top-left; countdown, start-rev gauge and mirror never collide.
+  for (const [width, height] of [[1920, 1080], [1280, 720], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    await debug();
+    await page.evaluate(() => window.__KRUNKED_DEBUG__.warpArena('arena-u3d-fib'));
+    await page.locator('.kk-mode-hud.is-visible').first().waitFor();
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.kk-rev-meter')).display !== 'none');
+    await page.evaluate(() => Promise.all(document.querySelector('.kk-countdown').getAnimations().map(a => a.finished)));
+    const b = await page.evaluate(() => {
+      const r = s => { const e = document.querySelector(s); const q = e?.getBoundingClientRect(); return q && q.width ? q.toJSON() : null; };
+      return {
+        docked: Boolean(document.querySelector('.kk-hud-tl .kk-mode-hud.is-visible')),
+        alive: document.querySelector('.kk-mode-hud.is-visible').textContent,
+        mode: r('.kk-mode-hud.is-visible'), mirror: r('.kk-mirror-frame'), cd: r('.kk-countdown'),
+        rev: r('.kk-rev-meter'), item: r('.kk-item-box-wrap'), hint: r('.kk-hud-control-hint'), speed: r('.kk-speed-card'),
+      };
+    });
+    const at = `${width}x${height}`;
+    assert.ok(b.docked && /ALIVE \d\/\d/.test(b.alive), `${at}: battle status not docked top-left`);
+    for (const [x, y] of [['mode', 'mirror'], ['mode', 'cd'], ['cd', 'mirror'], ['rev', 'cd'], ['rev', 'mirror'], ['rev', 'hint'], ['hint', 'speed'], ['mirror', 'item']]) {
+      assert.ok(b[x] && b[y] && !overlaps(b[x], b[y]), `${at}: ${x} overlaps ${y}`);
+    }
+    // Countdown sits between the mirror and the driver; the rev gauge sits below the kart.
+    assert.ok(b.cd.bottom <= height * 0.41 && b.rev.top >= height * 0.8, `${at}: countdown ${b.cd.bottom} rev ${b.rev.top}`);
+    console.log(`${at}: battle start stack clear (mirror / countdown / ALIVE / rev / hints)`);
   }
 
   // Battle Mania: arena mini-maps, no dev telemetry on the cards.
@@ -86,8 +183,12 @@ try {
         rank: parseFloat(getComputedStyle(q('.kk-pos-num')).fontSize),
         map: q('.kk-minimap-box').offsetWidth,
         itemRect: r('.kk-item-box-wrap').toJSON(), mirror: r('.kk-mirror-frame').toJSON(), lap: r('.kk-lap-row').toJSON(),
+        plate: Boolean(q('.kk-stat-plate .kk-timer-val') && q('.kk-stat-plate .kk-ring-stat') && q('.kk-stat-plate .kk-shroom-stat')),
+        hint: q('.kk-hud-control-hint').textContent,
       };
     });
+    assert.ok(m.plate, `${width}x${height}: timer / rings / shrooms not on the stat plate`);
+    assert.match(m.hint, /Drift.*Look Back/, `${width}x${height}: control hints`);
     const at = `${width}x${height}`;
     assert.equal(m.paneW, width, at);
     assert.equal(m.paneH, height, at);

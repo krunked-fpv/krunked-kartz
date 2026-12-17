@@ -4,7 +4,7 @@
 // automatic RGBA + pmap/LUT decoding, accessible focus states, zero clipping.
 // ============================================================================
 
-import { arenaMapSvg, cupEmblem, icon } from './icons.js';
+import { arenaMapSvg, cupPreviewSrc, icon } from './icons.js';
 import {
   CUP_POINTS,
   DEFAULT_CONTROLLER_SETTINGS,
@@ -322,6 +322,14 @@ function renderStarsHtml(rating: number): string {
   return out;
 }
 
+/** Snaps a non-scrolling stage element back to its origin. */
+function pinStageScroll(stage: HTMLElement): void {
+  if (stage.scrollTop !== 0 || stage.scrollLeft !== 0) {
+    stage.scrollTop = 0;
+    stage.scrollLeft = 0;
+  }
+}
+
 function formatTrophyLabel(rank: TrophyRank): string {
   if (rank === 'none') return 'NONE';
   return rank.toUpperCase();
@@ -499,6 +507,13 @@ export class MenusManager {
     this.overlay.className = 'kk-menu-overlay is-visible kk-title-backdrop';
     container.appendChild(this.overlay);
 
+    // The overlay and its host are fixed stages, never scrollers. scrollIntoView
+    // and native focus can still scroll overflow:hidden boxes, and that offset
+    // survived screen changes, pushing title plates off the top. Pin both at 0.
+    for (const stage of [this.overlay, container]) {
+      stage.addEventListener('scroll', () => pinStageScroll(stage), { passive: true });
+    }
+
     this.nav = new GamepadNavigator(this.overlay, {
       onMove: () => this.cb.onUiNavSound('move'),
       onConfirm: () => this.cb.onUiNavSound('confirm'),
@@ -604,6 +619,7 @@ export class MenusManager {
       // fold. Keep the race name and rules visible when opening a list.
       scroll: isScreenChange && this.lastInputStatus.activeDevice !== 'touch',
     });
+    pinStageScroll(this.overlay);
     this.updateInputStatus(this.lastInputStatus);
   }
 
@@ -1998,18 +2014,22 @@ export class MenusManager {
         .map((tid) => `<li><span>${escapeHtml(getTrackDef(tid).name)}</span></li>`)
         .join('');
       const modeName = `${scLabel} ${this.selectedMirror ? 'Mirror' : 'Standard'}`;
-      const ribbon =
+      // Small corner medal, only once this cup is won in the selected class.
+      const medal =
         trophy === 'none'
           ? ''
-          : `<span class="kk-pill kk-cup-ribbon kk-medal-${trophy} kk-trophy-gleam" title="${modeName} trophy">${icon('cup')} ${formatTrophyLabel(trophy)}</span>`;
+          : `<span class="kk-cup-medal kk-medal-${trophy}" title="${modeName}: ${formatTrophyLabel(trophy)} trophy" aria-label="${formatTrophyLabel(trophy)} trophy won">${icon('cup')}</span>`;
+      const previewSrc = cupPreviewSrc(cup.id);
+      const preview = previewSrc
+        ? `<img class="kk-cup-preview" src="${previewSrc}" alt="" width="640" height="360" decoding="async" draggable="false">`
+        : '';
 
       const card = document.createElement('div');
       card.className = `kk-card kk-cup-card kk-era-${cup.era}`;
       card.innerHTML = `
-        <div class="kk-cup-hero">${cupEmblem(cup)}${ribbon}</div>
+        <div class="kk-cup-hero">${preview}<span class="kk-pill kk-pill-${cup.era} kk-cup-era">${ERA_LABELS[cup.era]}</span>${medal}</div>
         <div class="kk-card-head">
           <h3 class="kk-card-title">${escapeHtml(cup.name)}</h3>
-          <span class="kk-pill kk-pill-${cup.era}">${ERA_LABELS[cup.era]}</span>
         </div>
         <ol class="kk-cup-tracks">${trackListHtml}</ol>
         <div class="kk-cup-foot">
