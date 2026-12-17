@@ -217,12 +217,19 @@ describe('hero .glb roster mapping (10 base slugs -> 30 racers)', () => {
 // ---------------------------------------------------------------------------
 
 describe('drop-in manifest', () => {
-  it('ships public/models/karts/manifest.json covering all 10 slugs with the procedural default', () => {
-    const file = path.resolve(__dirname, '../public/models/karts/manifest.json');
+  it('ships public/models/karts/manifest.json covering all 10 slugs with valid on-disk .glb entries', () => {
+    const dir = path.resolve(__dirname, '../public/models/karts');
+    const file = path.join(dir, 'manifest.json');
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
     const m = parseHeroKartManifest(raw);
     expect(Object.keys(raw.karts).sort()).toEqual([...HERO_KART_SLUGS].sort());
-    for (const slug of HERO_KART_SLUGS) expect(m.karts[slug].glb).toBeNull();
+    for (const slug of HERO_KART_SLUGS) {
+      const glb = m.karts[slug].glb;
+      expect(glb).toBe(`${slug}.glb`);
+      const stat = fs.statSync(path.join(dir, glb!));
+      expect(stat.size).toBeGreaterThan(1024);
+      expect(stat.size).toBeLessThanOrEqual(4 * 1024 * 1024);
+    }
     expect(m.basePath).toBe('models/karts/');
   });
 

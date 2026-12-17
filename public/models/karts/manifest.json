@@ -3,15 +3,85 @@
   "basePath": "models/karts/",
   "dracoDecoderPath": "https://www.gstatic.com/draco/versioned/decoders/1.5.7/",
   "karts": {
-    "josh": { "glb": null, "scale": 1, "yawOffsetDeg": 0, "yOffset": 0 },
-    "krunked": { "glb": null, "scale": 1, "yawOffsetDeg": 0, "yOffset": 0 },
-    "scott": { "glb": null, "scale": 1, "yawOffsetDeg": 0, "yOffset": 0 },
-    "jared": { "glb": null, "scale": 1, "yawOffsetDeg": 0, "yOffset": 0 },
-    "d-love": { "glb": null, "scale": 1, "yawOffsetDeg": 0, "yOffset": 0 },
-    "panyard": { "glb": null, "scale": 1, "yawOffsetDeg": 0, "yOffset": 0 },
-    "c-wade": { "glb": null, "scale": 1, "yawOffsetDeg": 0, "yOffset": 0 },
-    "mowissa": { "glb": null, "scale": 1, "yawOffsetDeg": 0, "yOffset": 0 },
-    "violet": { "glb": null, "scale": 1, "yawOffsetDeg": 0, "yOffset": 0 },
-    "ozias": { "glb": null, "scale": 1, "yawOffsetDeg": 0, "yOffset": 0 }
+    "josh": {
+      "glb": "josh.glb",
+      "scale": 1.15,
+      "yawOffsetDeg": 0,
+      "yOffset": 0,
+      "exhaustOffsets": [[0.52, 0.7, -0.96], [-0.52, 0.7, -0.96]],
+      "rearTireOffsets": [0.66, 0.04, -0.68]
+    },
+    "krunked": {
+      "glb": "krunked.glb",
+      "scale": 1.15,
+      "yawOffsetDeg": 0,
+      "yOffset": 0,
+      "exhaustOffsets": [[0.51, 0.68, -0.96], [-0.51, 0.68, -0.96]],
+      "rearTireOffsets": [0.64, 0.04, -0.64]
+    },
+    "scott": {
+      "glb": "scott.glb",
+      "scale": 1.15,
+      "yawOffsetDeg": 0,
+      "yOffset": 0,
+      "exhaustOffsets": [[0.48, 0.6, -0.98], [-0.48, 0.6, -0.98]],
+      "rearTireOffsets": [0.68, 0.04, -0.58]
+    },
+    "jared": {
+      "glb": "jared.glb",
+      "scale": 1.15,
+      "yawOffsetDeg": 0,
+      "yOffset": 0,
+      "exhaustOffsets": [[0.43, 1.08, -0.96], [-0.43, 1.08, -0.96]],
+      "rearTireOffsets": [0.64, 0.04, -0.6]
+    },
+    "d-love": {
+      "glb": "d-love.glb",
+      "scale": 1.15,
+      "yawOffsetDeg": 0,
+      "yOffset": 0,
+      "exhaustOffsets": [[0.42, 0.6, -0.94], [-0.42, 0.6, -0.94]],
+      "rearTireOffsets": [0.66, 0.04, -0.54]
+    },
+    "panyard": {
+      "glb": "panyard.glb",
+      "scale": 1.15,
+      "yawOffsetDeg": 0,
+      "yOffset": 0,
+      "exhaustOffsets": [[0.35, 1.1, -0.98], [-0.35, 1.1, -0.98]],
+      "rearTireOffsets": [0.72, 0.04, -0.6]
+    },
+    "c-wade": {
+      "glb": "c-wade.glb",
+      "scale": 1.15,
+      "yawOffsetDeg": 0,
+      "yOffset": 0,
+      "exhaustOffsets": [[0.42, 0.58, -0.95], [-0.42, 0.58, -0.95]],
+      "rearTireOffsets": [0.64, 0.04, -0.58]
+    },
+    "mowissa": {
+      "glb": "mowissa.glb",
+      "scale": 1.15,
+      "yawOffsetDeg": 0,
+      "yOffset": 0,
+      "exhaustOffsets": [[0.32, 0.44, -0.92], [-0.32, 0.44, -0.92]],
+      "rearTireOffsets": [0.64, 0.04, -0.56]
+    },
+    "violet": {
+      "glb": "violet.glb",
+      "scale": 1.15,
+      "yawOffsetDeg": 0,
+      "yOffset": 0,
+      "exhaustOffsets": [[0.46, 0.66, -0.98], [-0.46, 0.66, -0.98]],
+      "rearTireOffsets": [0.66, 0.04, -0.6]
+    },
+    "ozias": {
+      "glb": "ozias.glb",
+      "scale": 1.15,
+      "yawOffsetDeg": 0,
+      "yOffset": 0,
+      "exhaustOffsets": [[0.46, 0.82, -0.98], [-0.46, 0.82, -0.98]],
+      "rearTireOffsets": [0.72, 0.04, -0.58]
+    }
   }
 }
