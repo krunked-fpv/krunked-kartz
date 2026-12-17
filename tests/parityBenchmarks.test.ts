@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BOOST_CONFIG,
+  GOLDEN_BOOST_LIFE_SEC,
   START_REV_CONFIG,
   compileTrackSpline,
   createEmptyInput,
@@ -17,7 +18,7 @@ import {
   type InputFrame,
   type SpeedClassId,
 } from '../src/contracts/index.js';
-import { CHARACTERS, TRACKS } from '../src/data/index.js';
+import { CHARACTERS, MISSIONS, TRACKS } from '../src/data/index.js';
 import {
   createSimWorld,
   hashSimState,
@@ -26,6 +27,7 @@ import {
 } from '../src/sim/index.js';
 import { computeAiSpeedFactor } from '../src/sim/ai.js';
 import { applyKartBoost } from '../src/sim/physics.js';
+import { buildOracleDocument } from '../tools/oracle-dump.js';
 
 interface RaceBenchResult {
   p1Rank: number;
@@ -33,6 +35,8 @@ interface RaceBenchResult {
   winnerTimeSec: number;
   topCpuTimeSec: number;
   boostUptimeRatio: number;
+  perLapBoostRatios: number[];
+  maxLapBoostRatio: number;
   goldenUptimeRatio: number;
   driftReleases: number;
   finalHash: string;
@@ -44,6 +48,7 @@ function runHeadlessBenchmarkRace(opts: {
   playerMode: 'passive' | 'drifter';
   seed: number;
   laps?: number;
+  noItems?: boolean;
 }): RaceBenchResult {
   const track = TRACKS[opts.trackIdx];
   const compiled = compileTrackSpline(track, false);
@@ -66,6 +71,9 @@ function runHeadlessBenchmarkRace(opts: {
   let boostTicks = 0;
   let goldenTicks = 0;
   let driftReleases = 0;
+  const lapCount = opts.laps ?? 3;
+  const lapTicks = new Array<number>(lapCount).fill(0);
+  const lapBoostTicks = new Array<number>(lapCount).fill(0);
 
   const maxTicks = START_REV_CONFIG.countdownTotalTicks + 60 * 180;
   for (let t = 0; t < maxTicks; t++) {
@@ -109,14 +117,19 @@ function runHeadlessBenchmarkRace(opts: {
         ) {
           hopDrift = true;
         }
-        const useItem = p1.heldItem !== null && Math.abs(driftSteer) < 0.55;
+        const useItem = !opts.noItems && p1.heldItem !== null && Math.abs(driftSteer) < 0.55;
         input = { throttle: 1, steer: driftSteer, hopDrift, useItem };
       }
     }
 
     const evs = stepSimWorld(world, [input]);
     if (world.state.phase === 'racing') {
-      if (p1.boostTimer > 0) boostTicks++;
+      const lapIdx = Math.min(lapCount - 1, p1.lap);
+      lapTicks[lapIdx]++;
+      if (p1.boostTimer > 0) {
+        boostTicks++;
+        lapBoostTicks[lapIdx]++;
+      }
       if (p1.goldenTimer > 0) goldenTicks++;
       for (const e of evs) {
         if (e.type === 'driftRelease' && e.kartId === 0) driftReleases++;
@@ -128,6 +141,7 @@ function runHeadlessBenchmarkRace(opts: {
   expect(world.state.phase).toBe('finished');
   const sorted = [...world.state.karts].sort((a, b) => a.rank - b.rank);
   const topCpu = sorted.find((k) => !k.isHuman)!;
+  const perLapBoostRatios = lapTicks.map((t, i) => (t > 0 ? lapBoostTicks[i] / t : 0));
 
   return {
     p1Rank: p1.rank,
@@ -135,6 +149,8 @@ function runHeadlessBenchmarkRace(opts: {
     winnerTimeSec: sorted[0].finishTimeSec,
     topCpuTimeSec: topCpu.finishTimeSec,
     boostUptimeRatio: raceTicks > 0 ? boostTicks / raceTicks : 0,
+    perLapBoostRatios,
+    maxLapBoostRatio: Math.max(...perLapBoostRatios),
     goldenUptimeRatio: raceTicks > 0 ? goldenTicks / raceTicks : 0,
     driftReleases,
     finalHash: hashSimState(world.state),
@@ -198,13 +214,26 @@ describe('Retail Sim Parity Behavioral Benchmarks', () => {
       playerMode: 'drifter',
       seed: 1003,
     });
+    const tri4Idx = TRACKS.findIndex((t) => t.id === 's16-triangle-4');
+    const noItemTri4 = runHeadlessBenchmarkRace({
+      speedClass: 2,
+      trackIdx: tri4Idx,
+      playerMode: 'drifter',
+      seed: 1002,
+      noItems: true,
+    });
 
     expect(passive100.boostUptimeRatio).toBeLessThan(0.55);
     expect(drifter100.boostUptimeRatio).toBeLessThan(0.8);
     expect(drifter150.boostUptimeRatio).toBeLessThan(0.8);
+    expect(passive100.maxLapBoostRatio).toBeLessThan(0.8);
+    expect(drifter100.maxLapBoostRatio).toBeLessThan(0.8);
+    expect(drifter150.maxLapBoostRatio).toBeLessThan(0.8);
+    expect(noItemTri4.maxLapBoostRatio).toBeLessThan(0.8);
     expect(passive100.goldenUptimeRatio).toBe(0);
     expect(drifter100.goldenUptimeRatio).toBe(0);
     expect(drifter150.goldenUptimeRatio).toBe(0);
+    expect(noItemTri4.goldenUptimeRatio).toBe(0);
   });
 
   it('proves passive full-throttle player loses decisively on 100cc and 150cc while clean drifter faces tight pack pressure', () => {
@@ -351,5 +380,131 @@ describe('Retail Sim Parity Behavioral Benchmarks', () => {
       expect(runA.p1TimeSec).toBe(runB.p1TimeSec);
       expect(runA.p1Rank).toBe(runB.p1Rank);
     }
+  });
+
+  it('prevents CPU hazard stun softlocks on vr-loconut-2 and completes AI-only races cleanly', () => {
+    const locTrack = TRACKS.find((t) => t.id === 'vr-loconut-2')!;
+    const locCompiled = compileTrackSpline(locTrack, false);
+    const w = createSimWorld({
+      mode: 'quickRace',
+      seed: 1001,
+      speedClass: 2,
+      mirror: false,
+      laps: 3,
+      humanCount: 0,
+      totalKarts: 8,
+      track: locTrack,
+      compiledTrack: locCompiled,
+      characters: CHARACTERS,
+    });
+    for (let i = 0; i < START_REV_CONFIG.countdownTotalTicks; i++) stepSimWorld(w);
+
+    const hazPad = w.trackPads.find((p) => p.kind === 'hazard')!;
+    const cpu = w.state.karts[0];
+    const sm = sampleSplineAtS(locCompiled, hazPad.s);
+    cpu.x = hazPad.x - sm.tx * (hazPad.radius + 0.3);
+    cpu.z = hazPad.z - sm.tz * (hazPad.radius + 0.3);
+    cpu.y = hazPad.y;
+    cpu.prevX = cpu.x;
+    cpu.prevZ = cpu.z;
+    cpu.yaw = sm.yaw;
+    cpu.vx = sm.tx * 5;
+    cpu.vz = sm.tz * 5;
+    cpu.forwardSpeed = 5;
+    cpu.speedToMove = 35;
+    cpu.boostTimer = 0;
+    cpu.goldenTimer = 0;
+    cpu.invulnTimer = 0;
+    cpu.spinoutTimer = 0;
+    cpu.grounded = true;
+
+    let hits = 0;
+    for (let t = 0; t < 60 * 15; t++) {
+      const evs = stepSimWorld(w);
+      for (const e of evs) {
+        if (e.type === 'itemHit' && e.victimId === cpu.id) hits++;
+      }
+    }
+    expect(hits).toBe(1);
+    expect(Math.hypot(cpu.x - hazPad.x, cpu.z - hazPad.z)).toBeGreaterThan(25);
+
+    const aiRace = createSimWorld({
+      mode: 'quickRace',
+      seed: 1001,
+      speedClass: 2,
+      mirror: false,
+      laps: 3,
+      humanCount: 0,
+      totalKarts: 8,
+      track: locTrack,
+      compiledTrack: locCompiled,
+      characters: CHARACTERS,
+    });
+    for (let t = 0; t < START_REV_CONFIG.countdownTotalTicks + 60 * 150; t++) {
+      stepSimWorld(aiRace);
+      if (aiRace.state.phase === 'finished') break;
+    }
+    expect(aiRace.state.phase).toBe('finished');
+    expect(aiRace.state.karts.every((k) => k.finished)).toBe(true);
+  });
+
+  it('enforces goldenShroomQuota in mission-07 and mission-15 instead of granting Super Golden on every pickup', () => {
+    for (const missionId of ['mission-07', 'mission-15']) {
+      const mission = MISSIONS.find((m) => m.id === missionId)!;
+      const track = TRACKS.find((t) => t.id === mission.trackId)!;
+      expect(track.goldenShroomQuota).toBe(4);
+      const w = createSimWorld({
+        mode: 'mission',
+        seed: 700,
+        speedClass: mission.speedClass,
+        humanCount: 1,
+        totalKarts: 4,
+        track,
+        mission,
+        characters: CHARACTERS,
+      });
+      for (let i = 0; i < START_REV_CONFIG.countdownTotalTicks; i++) {
+        stepSimWorld(w, [createEmptyInput()]);
+      }
+      const kart = w.state.karts[0];
+      const shrooms = w.state.pickups.filter((p) => p.kind === 'goldenShroom');
+      expect(shrooms.length).toBeGreaterThanOrEqual(4);
+
+      for (let i = 0; i < 4; i++) {
+        kart.x = shrooms[i].x;
+        kart.y = shrooms[i].y;
+        kart.z = shrooms[i].z;
+        kart.prevX = kart.x;
+        kart.prevZ = kart.z;
+        kart.vx = 0;
+        kart.vy = 0;
+        kart.vz = 0;
+        kart.speedToMove = 0;
+        kart.forwardSpeed = 0;
+        kart.boostTimer = 0;
+        kart.goldenTimer = 0;
+        stepSimWorld(w, [createEmptyInput()]);
+
+        if (i < 3) {
+          expect(kart.goldenTimer).toBe(0);
+          expect(kart.boostTimer).toBeCloseTo(BOOST_CONFIG.shroomSingleBoostSec, 1);
+        } else {
+          expect(kart.goldenTimer).toBeCloseTo(GOLDEN_BOOST_LIFE_SEC, 1);
+        }
+      }
+    }
+  });
+
+  it('keeps oracle extracted sections cleanly separated from measured simConfig blocks', () => {
+    const doc = buildOracleDocument();
+    expect(doc.groundTruth.speedClasses.simConfig.provenance).toBe('measured');
+    expect(doc.groundTruth.handling.simConfig.provenance).toBe('measured');
+    expect(doc.groundTruth.drift.simConfig.provenance).toBe('measured');
+    expect(doc.groundTruth.boostBalance.simConfig.provenance).toBe('measured');
+    expect(doc.groundTruth.aiRubberband.simConfig.provenance).toBe('measured');
+    expect(doc.groundTruth.spritesheet.simConfig.provenance).toBe('measured');
+    expect(doc.groundTruth.aiRubberband.config.elastic150cc[1]).toBeCloseTo(0.55, 3);
+    expect(doc.groundTruth.aiRubberband.config.ultraElastic[1]).toBeCloseTo(0.7, 3);
+    expect(doc.groundTruth.aiRubberband.config.catchupMultiplier[0]).toBeCloseTo(4.0, 3);
   });
 });

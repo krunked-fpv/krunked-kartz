@@ -546,7 +546,7 @@ const VR_MELOON_1_POINTS: SplinePoint[] = [
     halfWidth: 13.5,
     bank: -0.05,
     isBoostPad: true,
-    boostTier: 2,
+    boostTier: 1,
     offroadSurface: GroundType.Grass,
     offroadMargin: 10,
   },
@@ -574,9 +574,9 @@ const VR_MELOON_1_FEATURES: TrackFeature[] = [
   { kind: 'goldenShroom', s: 0.42, lateralNorm: -0.76 },
   { kind: 'goldenShroom', s: 0.72, lateralNorm: 0.0 },
   { kind: 'goldenShroom', s: 0.92, lateralNorm: -0.68 },
-  { kind: 'boostPad', s: 0.37, lateralNorm: -0.22, tier: 2 },
-  { kind: 'boostPad', s: 0.63, lateralNorm: 0.0, tier: 2 },
-  { kind: 'boostPad', s: 0.87, lateralNorm: -0.28, tier: 2 },
+  { kind: 'boostPad', s: 0.37, lateralNorm: -0.22, tier: 1 },
+  { kind: 'boostPad', s: 0.63, lateralNorm: 0.0, tier: 1 },
+  { kind: 'boostPad', s: 0.87, lateralNorm: -0.28, tier: 1 },
   { kind: 'boostPad', s: 0.92, lateralNorm: 0.28, tier: 3 },
   { kind: 'ramp', s: 0.7, lateralNorm: 0.0 },
   { kind: 'gate', s: 0.07, lateralNorm: 0.0, label: 'G1' },
@@ -644,10 +644,10 @@ const S16_SQUARE_1_FEATURES: TrackFeature[] = [
   { kind: 'goldenShroom', s: 0.41, lateralNorm: -0.72 },
   { kind: 'goldenShroom', s: 0.67, lateralNorm: 1.36 },
   { kind: 'goldenShroom', s: 0.86, lateralNorm: -0.75 },
-  { kind: 'boostPad', s: 0.34, lateralNorm: 0.0, tier: 2 },
+  { kind: 'boostPad', s: 0.34, lateralNorm: 0.0, tier: 1 },
   { kind: 'boostPad', s: 0.65, lateralNorm: 1.32, tier: 3 },
-  { kind: 'boostPad', s: 0.77, lateralNorm: 0.25, tier: 2 },
-  { kind: 'boostPad', s: 0.93, lateralNorm: 0.0, tier: 2 },
+  { kind: 'boostPad', s: 0.77, lateralNorm: 0.25, tier: 1 },
+  { kind: 'boostPad', s: 0.93, lateralNorm: 0.0, tier: 1 },
   { kind: 'driftGate', s: 0.19, lateralNorm: 0.35 },
   { kind: 'driftGate', s: 0.54, lateralNorm: -0.35 },
   { kind: 'driftGate', s: 0.66, lateralNorm: 0.4 },
@@ -680,7 +680,7 @@ const ADV_KNIGHT_1_POINTS: SplinePoint[] = [
     wallLeft: true,
     wallRight: true,
     isBoostPad: true,
-    boostTier: 2,
+    boostTier: 1,
     offroadSurface: GroundType.Lava,
     offroadMargin: 6,
   },
@@ -723,10 +723,10 @@ const ADV_KNIGHT_1_FEATURES: TrackFeature[] = [
   { kind: 'goldenShroom', s: 0.72, lateralNorm: 0.65 },
   { kind: 'goldenShroom', s: 0.87, lateralNorm: 0.76 },
   { kind: 'boostPad', s: 0.45, lateralNorm: 0.0, tier: 1 },
-  { kind: 'boostPad', s: 0.67, lateralNorm: -0.25, tier: 2 },
-  { kind: 'boostPad', s: 0.72, lateralNorm: 0.25, tier: 2 },
+  { kind: 'boostPad', s: 0.67, lateralNorm: -0.25, tier: 1 },
+  { kind: 'boostPad', s: 0.72, lateralNorm: 0.25, tier: 1 },
   { kind: 'boostPad', s: 0.77, lateralNorm: 0.0, tier: 3 },
-  { kind: 'boostPad', s: 0.93, lateralNorm: 0.0, tier: 2 },
+  { kind: 'boostPad', s: 0.93, lateralNorm: 0.0, tier: 1 },
 ];
 
 const ADV_KNIGHT_1_SCENERY: SceneryAnchor[] = [
@@ -811,10 +811,10 @@ const U64_EMERALD_1_FEATURES: TrackFeature[] = [
   { kind: 'goldenShroom', s: 0.56, lateralNorm: -0.76 },
   { kind: 'goldenShroom', s: 0.74, lateralNorm: 0.0 },
   { kind: 'goldenShroom', s: 0.96, lateralNorm: 0.68 },
-  { kind: 'boostPad', s: 0.21, lateralNorm: 0.2, tier: 2 },
-  { kind: 'boostPad', s: 0.59, lateralNorm: 0.3, tier: 2 },
+  { kind: 'boostPad', s: 0.21, lateralNorm: 0.2, tier: 1 },
+  { kind: 'boostPad', s: 0.59, lateralNorm: 0.3, tier: 1 },
   { kind: 'boostPad', s: 0.66, lateralNorm: 0.0, tier: 3 },
-  { kind: 'boostPad', s: 0.96, lateralNorm: 0.0, tier: 2 },
+  { kind: 'boostPad', s: 0.96, lateralNorm: 0.0, tier: 1 },
   { kind: 'ramp', s: 0.69, lateralNorm: 0.0 },
 ];
 
@@ -849,7 +849,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
     patches: [
       { from: 0.22, to: 0.36, surface: GroundType.RechargeZone },
       { from: 0.52, to: 0.66, isColorSwitch: true },
-      { from: 0.78, to: 0.86, isBoostPad: true, boostTier: 2 },
+      { from: 0.78, to: 0.86, isBoostPad: true, boostTier: 1 },
     ],
     themeOverrides: {
       skyTop: '#050821',
@@ -873,7 +873,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.86, 0.94, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.23, 0.75], [0.48, -0.78], [0.69, 0.72], [0.91, -0.66]],
-    boostPads: [[0.19, 0.25, 2], [0.44, -0.2, 2], [0.74, 0.0, 3], [0.91, 0.22, 2]],
+    boostPads: [[0.19, 0.25, 1], [0.44, -0.2, 1], [0.74, 0.0, 3], [0.91, 0.22, 1]],
     driftGates: [[0.24, 0.35], [0.47, 0.35], [0.72, -0.35]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'pillar', rightKind: 'lamp', lateralMin: 1.52, lateralMax: 2.15, scaleMin: 1.0, scaleMax: 1.65, colors: ['#39ff14', '#00f5ff', '#38bdf8'] },
@@ -930,7 +930,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.88, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.25, 1.32], [0.46, -0.74], [0.62, 0.0], [0.75, -1.28]],
-    boostPads: [[0.24, 1.28, 3], [0.42, 0.2, 2], [0.55, 0.0, 2], [0.89, 0.0, 2]],
+    boostPads: [[0.24, 1.28, 3], [0.42, 0.2, 1], [0.55, 0.0, 1], [0.89, 0.0, 1]],
     ramps: [[0.59, 0.0]],
     sceneryLayers: [
       { pairs: 10, startS: 0.03, endS: 0.96, leftKind: 'palm', rightKind: 'crystal', lateralMin: 1.56, lateralMax: 2.28, scaleMin: 1.0, scaleMax: 1.6, colors: ['#00f5d4', '#ff5e9c', '#38bdf8'] },
@@ -960,7 +960,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
     elevationPeak: 19,
     elevationProfile: 'plateau',
     patches: [
-      { from: 0.22, to: 0.34, surface: GroundType.BoostZone, boostTier: 2 },
+      { from: 0.22, to: 0.34, surface: GroundType.BoostZone, boostTier: 1 },
       { from: 0.70, to: 0.76, isCannon: true, cannonTargetS: 0.87 },
     ],
     themeOverrides: {
@@ -985,7 +985,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.89, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.18, -0.74], [0.42, 0.76], [0.64, -0.72], [0.91, 0.65]],
-    boostPads: [[0.20, 0.0, 2], [0.46, 0.25, 2], [0.67, 0.0, 3], [0.92, 0.0, 2]],
+    boostPads: [[0.20, 0.0, 1], [0.46, 0.25, 1], [0.67, 0.0, 3], [0.92, 0.0, 1]],
     sceneryLayers: [
       { pairs: 9, startS: 0.02, endS: 0.96, leftKind: 'ringGate', rightKind: 'pillar', lateralMin: 1.5, lateralMax: 2.1, scaleMin: 1.0, scaleMax: 1.55, colors: ['#4dff91', '#ff2bd6', '#00f5ff'] },
       { pairs: 7, startS: 0.07, endS: 0.92, leftKind: 'building', rightKind: 'ship', lateralMin: 1.85, lateralMax: 2.45, scaleMin: 1.1, scaleMax: 1.9, colors: ['#4dff91', '#ff2bd6', '#7209b7'] },
@@ -1013,7 +1013,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
     elevationPeak: 10,
     elevationProfile: 'crest',
     patches: [
-      { from: 0.30, to: 0.40, surface: GroundType.BoostZone, boostTier: 2 },
+      { from: 0.30, to: 0.40, surface: GroundType.BoostZone, boostTier: 1 },
       { from: 0.62, to: 0.74, offroadSurface: GroundType.Sand, offroadMargin: 18 },
     ],
     themeOverrides: {
@@ -1040,7 +1040,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.86, 0.94, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, -0.78], [0.46, 0.75], [0.68, -1.32], [0.89, 0.72]],
-    boostPads: [[0.26, 0.0, 2], [0.66, -1.28, 3], [0.82, 0.25, 2], [0.93, 0.0, 2]],
+    boostPads: [[0.26, 0.0, 1], [0.66, -1.28, 3], [0.82, 0.25, 1], [0.93, 0.0, 1]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'palm', rightKind: 'pillar', lateralMin: 1.56, lateralMax: 2.25, scaleMin: 1.0, scaleMax: 1.7, colors: ['#ffb703', '#ff2bd6', '#ff6d00'] },
       { pairs: 7, startS: 0.05, endS: 0.92, leftKind: 'cactus', rightKind: 'lamp', lateralMin: 1.75, lateralMax: 2.38, scaleMin: 1.0, scaleMax: 1.6, colors: ['#ffd60a', '#ff9e00', '#ff2bd6'] },
@@ -1096,7 +1096,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.88, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.27, -0.74], [0.50, 0.78], [0.68, 0.74], [0.85, -0.7]],
-    boostPads: [[0.18, 0.0, 2], [0.48, 0.0, 2], [0.76, -0.25, 2], [0.92, 0.2, 3]],
+    boostPads: [[0.18, 0.0, 1], [0.48, 0.0, 1], [0.76, -0.25, 1], [0.92, 0.2, 3]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'building', rightKind: 'pillar', lateralMin: 1.65, lateralMax: 2.3, scaleMin: 1.0, scaleMax: 1.8, colors: ['#ffbe0b', '#00f5ff', '#ff006e'] },
       { pairs: 7, startS: 0.06, endS: 0.90, leftKind: 'lamp', rightKind: 'banner', lateralMin: 1.52, lateralMax: 2.05, scaleMin: 1.0, scaleMax: 1.45, colors: ['#ffbe0b', '#00f5ff'] },
@@ -1151,7 +1151,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.86, 0.94, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.22, 0.8], [0.42, -0.76], [0.55, 0.0], [0.80, 0.76]],
-    boostPads: [[0.28, 0.2, 2], [0.48, 0.0, 3], [0.74, -0.2, 2], [0.92, 0.0, 2]],
+    boostPads: [[0.28, 0.2, 1], [0.48, 0.0, 3], [0.74, -0.2, 1], [0.92, 0.0, 1]],
     ramps: [[0.53, 0.0]],
     driftGates: [[0.22, 0.35], [0.68, -0.35], [0.82, 0.3]],
     sceneryLayers: [
@@ -1207,7 +1207,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.86, 0.94, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, -0.74], [0.43, 0.76], [0.61, -0.72], [0.90, 0.65]],
-    boostPads: [[0.22, 0.0, 2], [0.46, 0.25, 2], [0.64, 0.0, 3], [0.90, 0.0, 2]],
+    boostPads: [[0.22, 0.0, 1], [0.46, 0.25, 1], [0.64, 0.0, 3], [0.90, 0.0, 1]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'crystal', rightKind: 'pillar', lateralMin: 1.54, lateralMax: 2.2, scaleMin: 1.0, scaleMax: 1.8, colors: ['#ffe600', '#ff8800', '#ff2bd6'] },
       { pairs: 7, startS: 0.08, endS: 0.90, leftKind: 'building', rightKind: 'ringGate', lateralMin: 1.75, lateralMax: 2.38, scaleMin: 1.1, scaleMax: 1.9, colors: ['#ff9e00', '#ff2bd6', '#ffe600'] },
@@ -1263,7 +1263,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.86, 0.94, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.22, 0.76], [0.46, -0.78], [0.66, 1.32], [0.89, -0.72]],
-    boostPads: [[0.20, 0.0, 2], [0.50, -0.2, 2], [0.64, 1.28, 3], [0.91, 0.0, 2]],
+    boostPads: [[0.20, 0.0, 1], [0.50, -0.2, 1], [0.64, 1.28, 3], [0.91, 0.0, 1]],
     sceneryLayers: [
       { pairs: 11, startS: 0.02, endS: 0.96, leftKind: 'crystal', rightKind: 'pine', lateralMin: 1.56, lateralMax: 2.3, scaleMin: 1.0, scaleMax: 1.85, colors: ['#72efdd', '#80ffdb', '#b388ff'] },
       { pairs: 7, startS: 0.07, endS: 0.92, leftKind: 'pillar', rightKind: 'lamp', lateralMin: 1.62, lateralMax: 2.2, scaleMin: 1.0, scaleMax: 1.6, colors: ['#72efdd', '#56cfe1', '#a0e7ff'] },
@@ -1318,7 +1318,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.86, 0.94, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.18, -0.78], [0.42, 0.78], [0.64, -0.76], [0.90, 0.72]],
-    boostPads: [[0.16, 0.0, 2], [0.44, 0.25, 2], [0.83, -0.2, 2], [0.93, 0.0, 3]],
+    boostPads: [[0.16, 0.0, 1], [0.44, 0.25, 1], [0.83, -0.2, 1], [0.93, 0.0, 3]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'mushroom', rightKind: 'crystal', lateralMin: 1.56, lateralMax: 2.28, scaleMin: 1.0, scaleMax: 1.65, colors: ['#ff70a6', '#72efdd', '#ffd166'] },
       { pairs: 7, startS: 0.06, endS: 0.92, leftKind: 'lamp', rightKind: 'banner', lateralMin: 1.55, lateralMax: 2.1, scaleMin: 1.0, scaleMax: 1.45, colors: ['#72efdd', '#ff70a6', '#c77dff'] },
@@ -1373,7 +1373,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.86, 0.94, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, -0.74], [0.47, 0.75], [0.66, 0.74], [0.90, -0.7]],
-    boostPads: [[0.18, 0.0, 2], [0.49, 0.0, 2], [0.76, -0.25, 2], [0.92, 0.2, 3]],
+    boostPads: [[0.18, 0.0, 1], [0.49, 0.0, 1], [0.76, -0.25, 1], [0.92, 0.2, 3]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'arch', rightKind: 'pillar', lateralMin: 1.5, lateralMax: 2.1, scaleMin: 1.0, scaleMax: 1.55, colors: ['#48cae4', '#ff006e', '#90e0ef'] },
       { pairs: 7, startS: 0.08, endS: 0.92, leftKind: 'crystal', rightKind: 'building', lateralMin: 1.78, lateralMax: 2.38, scaleMin: 1.0, scaleMax: 1.85, colors: ['#48cae4', '#0077b6', '#ff006e'] },
@@ -1428,7 +1428,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.86, 0.94, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, -0.76], [0.42, 0.78], [0.68, 0.0], [0.90, -0.7]],
-    boostPads: [[0.18, 0.0, 2], [0.62, 0.0, 3], [0.87, -0.25, 2], [0.92, 0.25, 3]],
+    boostPads: [[0.18, 0.0, 1], [0.62, 0.0, 3], [0.87, -0.25, 1], [0.92, 0.25, 3]],
     ramps: [[0.67, 0.0]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'crystal', rightKind: 'arch', lateralMin: 1.54, lateralMax: 2.24, scaleMin: 1.0, scaleMax: 1.8, colors: ['#64dfdf', '#c77dff', '#80ffdb'] },
@@ -1486,7 +1486,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.86, 0.94, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.19, 0.76], [0.46, -0.76], [0.72, 0.74], [0.90, -0.7]],
-    boostPads: [[0.20, 0.0, 2], [0.48, 0.25, 2], [0.76, 0.0, 3], [0.92, 0.0, 2]],
+    boostPads: [[0.20, 0.0, 1], [0.48, 0.25, 1], [0.76, 0.0, 3], [0.92, 0.0, 1]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'pillar', rightKind: 'crystal', lateralMin: 1.54, lateralMax: 2.2, scaleMin: 1.0, scaleMax: 1.8, colors: ['#ff006e', '#ffe600', '#8338ec'] },
       { pairs: 7, startS: 0.06, endS: 0.92, leftKind: 'ringGate', rightKind: 'building', lateralMin: 1.72, lateralMax: 2.38, scaleMin: 1.1, scaleMax: 1.9, colors: ['#ff006e', '#8338ec', '#ffe600'] },
@@ -1515,7 +1515,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
     patches: [
       { from: 0.26, to: 0.40, surface: GroundType.ShallowWater },
       { from: 0.56, to: 0.62, isJumpRamp: true, rampImpulse: 12.4, wallLeft: true, wallRight: true },
-      { from: 0.72, to: 0.82, surface: GroundType.BoostZone, boostTier: 2 },
+      { from: 0.72, to: 0.82, surface: GroundType.BoostZone, boostTier: 1 },
     ],
     themeOverrides: {
       skyTop: '#06120c',
@@ -1541,7 +1541,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.86, 0.94, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.21, -0.78], [0.46, 0.78], [0.60, 0.0], [0.85, -0.74]],
-    boostPads: [[0.20, 0.0, 2], [0.53, 0.0, 3], [0.74, 0.2, 2], [0.91, 0.0, 2]],
+    boostPads: [[0.20, 0.0, 1], [0.53, 0.0, 3], [0.74, 0.2, 1], [0.91, 0.0, 1]],
     ramps: [[0.59, 0.0]],
     hazards: [[0.44, 0.35], [0.80, -0.35]],
     sceneryLayers: [
@@ -1573,7 +1573,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
     elevationProfile: 'ridge',
     patches: [
       { from: 0.28, to: 0.44, surface: GroundType.Conveyor, conveyorDir: 1 },
-      { from: 0.66, to: 0.78, isBoostPad: true, boostTier: 2 },
+      { from: 0.66, to: 0.78, isBoostPad: true, boostTier: 1 },
     ],
     themeOverrides: {
       skyTop: '#140308',
@@ -1599,7 +1599,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.87, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, -0.74], [0.48, 0.76], [0.71, -0.72], [0.90, 0.7]],
-    boostPads: [[0.22, 0.0, 2], [0.66, -0.25, 2], [0.72, 0.25, 2], [0.78, 0.0, 3], [0.92, 0.0, 2]],
+    boostPads: [[0.22, 0.0, 1], [0.66, -0.25, 1], [0.72, 0.25, 1], [0.78, 0.0, 3], [0.92, 0.0, 1]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'building', rightKind: 'pillar', lateralMin: 1.62, lateralMax: 2.28, scaleMin: 1.0, scaleMax: 1.85, colors: ['#ff4d00', '#ffbe0b', '#381e27'] },
       { pairs: 7, startS: 0.08, endS: 0.92, leftKind: 'volcano', rightKind: 'crystal', lateralMin: 1.85, lateralMax: 2.42, scaleMin: 1.0, scaleMax: 1.75, colors: ['#ff2a2a', '#ff6b35', '#ffbe0b'] },
@@ -1658,7 +1658,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.91, 0.96, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, 0.74], [0.40, -0.76], [0.60, 0.0], [0.92, 0.66]],
-    boostPads: [[0.34, 0.0, 2], [0.54, 0.0, 3], [0.70, 0.0, 3], [0.94, 0.0, 3]],
+    boostPads: [[0.34, 0.0, 1], [0.54, 0.0, 3], [0.70, 0.0, 3], [0.94, 0.0, 3]],
     ramps: [[0.59, 0.0]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'ringGate', rightKind: 'crystal', lateralMin: 1.52, lateralMax: 2.22, scaleMin: 1.0, scaleMax: 1.8, colors: ['#ffd60a', '#00f5ff', '#ff006e'] },
@@ -1712,7 +1712,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.88, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, 0.8], [0.42, -0.75], [0.70, 1.34], [0.89, -0.72]],
-    boostPads: [[0.24, 0.0, 2], [0.68, 1.3, 3], [0.82, 0.2, 2], [0.93, 0.0, 2]],
+    boostPads: [[0.24, 0.0, 1], [0.68, 1.3, 3], [0.82, 0.2, 1], [0.93, 0.0, 1]],
     sceneryLayers: [
       { pairs: 12, startS: 0.02, endS: 0.96, leftKind: 'palm', rightKind: 'palm', lateralMin: 1.62, lateralMax: 2.38, scaleMin: 1.0, scaleMax: 1.65, colors: ['#22c55e', '#4ade80', '#16a34a'] },
       { pairs: 7, startS: 0.06, endS: 0.90, leftKind: 'rock', rightKind: 'banner', lateralMin: 1.68, lateralMax: 2.32, scaleMin: 1.0, scaleMax: 1.5, colors: ['#ff595e', '#ffca3a', '#0ea5e9'] },
@@ -1739,7 +1739,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
     defaultOffroadMargin: 16,
     elevationPeak: 0,
     patches: [
-      { from: 0.36, to: 0.46, surface: GroundType.BoostZone, boostTier: 2 },
+      { from: 0.36, to: 0.46, surface: GroundType.BoostZone, boostTier: 1 },
       { from: 0.62, to: 0.78, offroadSurface: GroundType.Grass, offroadMargin: 19 },
     ],
     themeOverrides: {
@@ -1765,7 +1765,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.88, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.22, 1.32], [0.49, -0.78], [0.71, -1.32], [0.90, 0.72]],
-    boostPads: [[0.20, 1.28, 3], [0.54, 0.0, 2], [0.70, -1.28, 3], [0.93, 0.0, 2]],
+    boostPads: [[0.20, 1.28, 3], [0.54, 0.0, 1], [0.70, -1.28, 3], [0.93, 0.0, 1]],
     driftGates: [[0.21, 0.35], [0.52, -0.35], [0.76, 0.35]],
     sceneryLayers: [
       { pairs: 11, startS: 0.02, endS: 0.96, leftKind: 'tree', rightKind: 'pine', lateralMin: 1.62, lateralMax: 2.36, scaleMin: 1.0, scaleMax: 1.7, colors: ['#16a34a', '#22c55e', '#15803d'] },
@@ -1792,7 +1792,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
     defaultOffroadMargin: 17,
     elevationPeak: 0,
     patches: [
-      { from: 0.44, to: 0.56, surface: GroundType.BoostZone, boostTier: 2 },
+      { from: 0.44, to: 0.56, surface: GroundType.BoostZone, boostTier: 1 },
     ],
     themeOverrides: {
       skyTop: '#0284c7',
@@ -1818,7 +1818,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.87, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.23, 1.32], [0.49, 0.0], [0.68, -0.78], [0.89, 0.74]],
-    boostPads: [[0.22, 1.28, 3], [0.46, 0.0, 2], [0.75, 0.25, 2], [0.92, 0.0, 3]],
+    boostPads: [[0.22, 1.28, 3], [0.46, 0.0, 1], [0.75, 0.25, 1], [0.92, 0.0, 3]],
     sceneryLayers: [
       { pairs: 11, startS: 0.02, endS: 0.96, leftKind: 'cactus', rightKind: 'rock', lateralMin: 1.62, lateralMax: 2.38, scaleMin: 1.0, scaleMax: 1.75, colors: ['#2ea848', '#c27d4a', '#b45309'] },
       { pairs: 7, startS: 0.06, endS: 0.90, leftKind: 'palm', rightKind: 'pillar', lateralMin: 1.72, lateralMax: 2.35, scaleMin: 1.0, scaleMax: 1.6, colors: ['#d97706', '#fef3c7', '#dc2626'] },
@@ -1871,7 +1871,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.87, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, 0.76], [0.44, -0.74], [0.68, 1.32], [0.90, -0.72]],
-    boostPads: [[0.18, 0.0, 2], [0.50, 0.0, 2], [0.66, 1.28, 3], [0.92, 0.0, 2]],
+    boostPads: [[0.18, 0.0, 1], [0.50, 0.0, 1], [0.66, 1.28, 3], [0.92, 0.0, 1]],
     sceneryLayers: [
       { pairs: 11, startS: 0.02, endS: 0.96, leftKind: 'pine', rightKind: 'crystal', lateralMin: 1.6, lateralMax: 2.34, scaleMin: 1.0, scaleMax: 1.75, colors: ['#1e6e3f', '#bae6fd', '#38bdf8'] },
       { pairs: 7, startS: 0.06, endS: 0.92, leftKind: 'rock', rightKind: 'lamp', lateralMin: 1.68, lateralMax: 2.3, scaleMin: 1.0, scaleMax: 1.5, colors: ['#93c5fd', '#ffffff', '#0284c7'] },
@@ -1923,7 +1923,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.87, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.22, 0.8], [0.46, -0.78], [0.68, 0.8], [0.90, -0.72]],
-    boostPads: [[0.18, 0.0, 2], [0.42, -0.25, 2], [0.76, 0.25, 2], [0.92, 0.0, 3]],
+    boostPads: [[0.18, 0.0, 1], [0.42, -0.25, 1], [0.76, 0.25, 1], [0.92, 0.0, 3]],
     driftGates: [[0.22, 0.35], [0.46, -0.35], [0.68, 0.35]],
     sceneryLayers: [
       { pairs: 11, startS: 0.02, endS: 0.96, leftKind: 'crystal', rightKind: 'pine', lateralMin: 1.58, lateralMax: 2.34, scaleMin: 1.0, scaleMax: 1.8, colors: ['#c4b5fd', '#7dd3fc', '#3b82f6'] },
@@ -1979,7 +1979,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.88, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.28, -1.32], [0.50, 0.74], [0.71, 1.3], [0.90, -0.7]],
-    boostPads: [[0.26, -1.28, 3], [0.52, 0.0, 2], [0.70, 1.26, 3], [0.92, 0.0, 2]],
+    boostPads: [[0.26, -1.28, 3], [0.52, 0.0, 1], [0.70, 1.26, 3], [0.92, 0.0, 1]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'palm', rightKind: 'pillar', lateralMin: 1.6, lateralMax: 2.34, scaleMin: 1.0, scaleMax: 1.65, colors: ['#22c55e', '#92623c', '#38bdf8'] },
       { pairs: 7, startS: 0.08, endS: 0.90, leftKind: 'ship', rightKind: 'lamp', lateralMin: 1.72, lateralMax: 2.38, scaleMin: 1.0, scaleMax: 1.7, colors: ['#f59e0b', '#ffffff', '#0284c7'] },
@@ -2031,7 +2031,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.88, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, -0.78], [0.48, 0.76], [0.72, -0.76], [0.91, 0.72]],
-    boostPads: [[0.18, 0.0, 2], [0.52, 0.25, 2], [0.84, 0.0, 2], [0.93, 0.0, 3]],
+    boostPads: [[0.18, 0.0, 1], [0.52, 0.25, 1], [0.84, 0.0, 1], [0.93, 0.0, 3]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'crystal', rightKind: 'pillar', lateralMin: 1.56, lateralMax: 2.3, scaleMin: 1.0, scaleMax: 1.8, colors: ['#2dd4bf', '#38bdf8', '#fef08a'] },
       { pairs: 7, startS: 0.06, endS: 0.92, leftKind: 'pine', rightKind: 'lamp', lateralMin: 1.66, lateralMax: 2.32, scaleMin: 1.0, scaleMax: 1.6, colors: ['#0d9488', '#7dd3fc', '#fef08a'] },
@@ -2061,7 +2061,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
     elevationPeak: 0,
     patches: [
       { from: 0.30, to: 0.44, wallLeft: false, wallRight: true },
-      { from: 0.66, to: 0.78, isBoostPad: true, boostTier: 2 },
+      { from: 0.66, to: 0.78, isBoostPad: true, boostTier: 1 },
     ],
     themeOverrides: {
       skyTop: '#1c0b19',
@@ -2087,7 +2087,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.87, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, -0.75], [0.46, 0.75], [0.71, -0.72], [0.90, 0.7]],
-    boostPads: [[0.22, 0.0, 2], [0.52, -0.2, 2], [0.74, 0.0, 3], [0.92, 0.0, 2]],
+    boostPads: [[0.22, 0.0, 1], [0.52, -0.2, 1], [0.74, 0.0, 3], [0.92, 0.0, 1]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'pillar', rightKind: 'arch', lateralMin: 1.52, lateralMax: 2.15, scaleMin: 1.0, scaleMax: 1.65, colors: ['#57534e', '#f97316', '#fde047'] },
       { pairs: 7, startS: 0.07, endS: 0.92, leftKind: 'volcano', rightKind: 'lamp', lateralMin: 1.82, lateralMax: 2.4, scaleMin: 1.0, scaleMax: 1.75, colors: ['#dc2626', '#f97316', '#44403c'] },
@@ -2140,7 +2140,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.87, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, 0.78], [0.48, -0.76], [0.69, 1.32], [0.90, -0.72]],
-    boostPads: [[0.22, 0.0, 2], [0.54, 0.2, 2], [0.67, 1.28, 3], [0.92, 0.0, 2]],
+    boostPads: [[0.22, 0.0, 1], [0.54, 0.2, 1], [0.67, 1.28, 3], [0.92, 0.0, 1]],
     sceneryLayers: [
       { pairs: 11, startS: 0.02, endS: 0.96, leftKind: 'tree', rightKind: 'mushroom', lateralMin: 1.6, lateralMax: 2.34, scaleMin: 1.0, scaleMax: 1.75, colors: ['#65a30d', '#f59e0b', '#84cc16'] },
       { pairs: 7, startS: 0.06, endS: 0.92, leftKind: 'rock', rightKind: 'lamp', lateralMin: 1.66, lateralMax: 2.3, scaleMin: 1.0, scaleMax: 1.55, colors: ['#57534e', '#a3e635', '#fef08a'] },
@@ -2195,7 +2195,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.87, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.27, -0.74], [0.49, 0.76], [0.69, 0.74], [0.90, -0.7]],
-    boostPads: [[0.18, 0.0, 2], [0.50, 0.0, 2], [0.78, -0.2, 2], [0.92, 0.2, 3]],
+    boostPads: [[0.18, 0.0, 1], [0.50, 0.0, 1], [0.78, -0.2, 1], [0.92, 0.2, 3]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'building', rightKind: 'pillar', lateralMin: 1.64, lateralMax: 2.3, scaleMin: 1.0, scaleMax: 1.8, colors: ['#b45309', '#475569', '#fbbf24'] },
       { pairs: 7, startS: 0.06, endS: 0.92, leftKind: 'lamp', rightKind: 'arch', lateralMin: 1.54, lateralMax: 2.05, scaleMin: 1.0, scaleMax: 1.45, colors: ['#fbbf24', '#f59e0b'] },
@@ -2223,7 +2223,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
     defaultWallRight: true,
     elevationPeak: 0,
     patches: [
-      { from: 0.36, to: 0.48, surface: GroundType.BoostZone, boostTier: 2 },
+      { from: 0.36, to: 0.48, surface: GroundType.BoostZone, boostTier: 1 },
       { from: 0.72, to: 0.82, surface: GroundType.BoostZone, boostTier: 3 },
     ],
     themeOverrides: {
@@ -2249,7 +2249,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.88, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.22, 0.76], [0.48, -0.74], [0.70, 0.76], [0.90, -0.7]],
-    boostPads: [[0.26, 0.2, 2], [0.42, 0.0, 2], [0.76, 0.0, 3], [0.92, 0.0, 2]],
+    boostPads: [[0.26, 0.2, 1], [0.42, 0.0, 1], [0.76, 0.0, 3], [0.92, 0.0, 1]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'volcano', rightKind: 'pillar', lateralMin: 1.72, lateralMax: 2.38, scaleMin: 1.0, scaleMax: 1.8, colors: ['#dc2626', '#f97316', '#3f3f46'] },
       { pairs: 7, startS: 0.06, endS: 0.92, leftKind: 'arch', rightKind: 'lamp', lateralMin: 1.52, lateralMax: 2.0, scaleMin: 1.0, scaleMax: 1.5, colors: ['#fde047', '#dc2626'] },
@@ -2303,7 +2303,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.87, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.19, -0.78], [0.48, 0.78], [0.74, -0.76], [0.90, 0.72]],
-    boostPads: [[0.16, 0.0, 2], [0.46, 0.0, 2], [0.83, -0.2, 2], [0.93, 0.2, 3]],
+    boostPads: [[0.16, 0.0, 1], [0.46, 0.0, 1], [0.83, -0.2, 1], [0.93, 0.2, 3]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'crystal', rightKind: 'lamp', lateralMin: 1.56, lateralMax: 2.26, scaleMin: 1.0, scaleMax: 1.75, colors: ['#ec4899', '#22d3ee', '#fde047'] },
       { pairs: 7, startS: 0.06, endS: 0.92, leftKind: 'arch', rightKind: 'banner', lateralMin: 1.52, lateralMax: 2.02, scaleMin: 1.0, scaleMax: 1.45, colors: ['#ec4899', '#22d3ee', '#a855f7'] },
@@ -2355,7 +2355,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.87, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, -0.76], [0.46, 0.76], [0.68, -0.74], [0.90, 0.72]],
-    boostPads: [[0.18, 0.0, 2], [0.50, 0.2, 2], [0.78, 0.0, 3], [0.92, 0.0, 2]],
+    boostPads: [[0.18, 0.0, 1], [0.50, 0.2, 1], [0.78, 0.0, 3], [0.92, 0.0, 1]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'pillar', rightKind: 'crystal', lateralMin: 1.54, lateralMax: 2.22, scaleMin: 1.0, scaleMax: 1.75, colors: ['#7dd3fc', '#94a3b8', '#fbbf24'] },
       { pairs: 7, startS: 0.06, endS: 0.90, leftKind: 'arch', rightKind: 'pine', lateralMin: 1.56, lateralMax: 2.26, scaleMin: 1.0, scaleMax: 1.65, colors: ['#38bdf8', '#1e3a8a', '#e2e8f0'] },
@@ -2410,7 +2410,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.87, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, -0.74], [0.46, 0.76], [0.70, -0.74], [0.90, 0.7]],
-    boostPads: [[0.19, 0.0, 2], [0.50, -0.2, 2], [0.78, 0.0, 3], [0.92, 0.0, 2]],
+    boostPads: [[0.19, 0.0, 1], [0.50, -0.2, 1], [0.78, 0.0, 3], [0.92, 0.0, 1]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'pillar', rightKind: 'volcano', lateralMin: 1.65, lateralMax: 2.38, scaleMin: 1.0, scaleMax: 1.8, colors: ['#f59e0b', '#ef4444', '#27272a'] },
       { pairs: 7, startS: 0.06, endS: 0.92, leftKind: 'arch', rightKind: 'lamp', lateralMin: 1.5, lateralMax: 2.0, scaleMin: 1.0, scaleMax: 1.45, colors: ['#f59e0b', '#ef4444'] },
@@ -2439,7 +2439,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
     elevationPeak: 0,
     patches: [
       { from: 0.20, to: 0.34, isColorSwitch: true, offroadSurface: GroundType.Nothing, offroadMargin: 4 },
-      { from: 0.54, to: 0.68, surface: GroundType.BoostZone, boostTier: 2 },
+      { from: 0.54, to: 0.68, surface: GroundType.BoostZone, boostTier: 1 },
       { from: 0.78, to: 0.88, isColorSwitch: true },
     ],
     themeOverrides: {
@@ -2465,7 +2465,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.88, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.18, -0.74], [0.44, 0.76], [0.70, -0.72], [0.91, 0.68]],
-    boostPads: [[0.16, 0.0, 2], [0.48, 0.25, 2], [0.60, 0.0, 3], [0.92, -0.2, 2], [0.95, 0.2, 3]],
+    boostPads: [[0.16, 0.0, 1], [0.48, 0.25, 1], [0.60, 0.0, 3], [0.92, -0.2, 1], [0.95, 0.2, 3]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'crystal', rightKind: 'ringGate', lateralMin: 1.54, lateralMax: 2.24, scaleMin: 1.0, scaleMax: 1.8, colors: ['#fde047', '#22d3ee', '#f472b6'] },
       { pairs: 7, startS: 0.07, endS: 0.92, leftKind: 'ship', rightKind: 'arch', lateralMin: 1.66, lateralMax: 2.34, scaleMin: 1.0, scaleMax: 1.75, colors: ['#fde047', '#a855f7', '#22d3ee'] },
@@ -2521,7 +2521,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.87, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.22, -0.8], [0.36, -1.32], [0.65, 0.0], [0.89, 0.75]],
-    boostPads: [[0.24, 0.0, 2], [0.35, -1.28, 3], [0.60, 0.0, 3], [0.92, 0.0, 2]],
+    boostPads: [[0.24, 0.0, 1], [0.35, -1.28, 3], [0.60, 0.0, 3], [0.92, 0.0, 1]],
     ramps: [[0.64, 0.0]],
     sceneryLayers: [
       { pairs: 11, startS: 0.02, endS: 0.96, leftKind: 'palm', rightKind: 'cactus', lateralMin: 1.6, lateralMax: 2.36, scaleMin: 1.0, scaleMax: 1.7, colors: ['#22c55e', '#d97706', '#06b6d4'] },
@@ -2551,7 +2551,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
     patches: [
       { from: 0.24, to: 0.38, surface: GroundType.ShallowWater },
       { from: 0.56, to: 0.68, offroadSurface: GroundType.Grass, offroadMargin: 18 },
-      { from: 0.76, to: 0.84, surface: GroundType.BoostZone, boostTier: 2 },
+      { from: 0.76, to: 0.84, surface: GroundType.BoostZone, boostTier: 1 },
     ],
     themeOverrides: {
       skyTop: '#1e1038',
@@ -2577,7 +2577,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.87, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, 0.78], [0.46, -0.76], [0.63, 1.32], [0.89, -0.72]],
-    boostPads: [[0.18, 0.0, 2], [0.61, 1.28, 3], [0.78, 0.0, 2], [0.92, 0.0, 2]],
+    boostPads: [[0.18, 0.0, 1], [0.61, 1.28, 3], [0.78, 0.0, 1], [0.92, 0.0, 1]],
     sceneryLayers: [
       { pairs: 11, startS: 0.02, endS: 0.96, leftKind: 'mushroom', rightKind: 'tree', lateralMin: 1.56, lateralMax: 2.34, scaleMin: 1.0, scaleMax: 1.85, colors: ['#e63946', '#a855f7', '#2d9d4e'] },
       { pairs: 7, startS: 0.06, endS: 0.92, leftKind: 'lamp', rightKind: 'rock', lateralMin: 1.62, lateralMax: 2.28, scaleMin: 1.0, scaleMax: 1.55, colors: ['#ffe066', '#5c4033', '#2d9d4e'] },
@@ -2635,7 +2635,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.86, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.19, 0.74], [0.43, -0.76], [0.63, 0.72], [0.90, -0.68]],
-    boostPads: [[0.40, 0.0, 2], [0.64, 0.0, 3], [0.87, -0.25, 2], [0.91, 0.25, 2], [0.95, 0.0, 3]],
+    boostPads: [[0.40, 0.0, 1], [0.64, 0.0, 3], [0.87, -0.25, 1], [0.91, 0.25, 1], [0.95, 0.0, 3]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'arch', rightKind: 'pillar', lateralMin: 1.5, lateralMax: 2.15, scaleMin: 1.0, scaleMax: 1.7, colors: ['#b91c1c', '#ffd700', '#6b635e'] },
       { pairs: 7, startS: 0.07, endS: 0.92, leftKind: 'banner', rightKind: 'lamp', lateralMin: 1.54, lateralMax: 2.1, scaleMin: 1.0, scaleMax: 1.5, colors: ['#ffd700', '#b91c1c', '#ff8811'] },
@@ -2690,7 +2690,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.88, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, 0.78], [0.46, -0.76], [0.60, 0.0], [0.74, 1.32]],
-    boostPads: [[0.20, 0.0, 2], [0.54, 0.0, 3], [0.72, 1.28, 3], [0.92, 0.0, 2]],
+    boostPads: [[0.20, 0.0, 1], [0.54, 0.0, 3], [0.72, 1.28, 3], [0.92, 0.0, 1]],
     ramps: [[0.59, 0.0]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'palm', rightKind: 'lamp', lateralMin: 1.6, lateralMax: 2.34, scaleMin: 1.0, scaleMax: 1.75, colors: ['#22c55e', '#fb7185', '#38bdf8'] },
@@ -2720,7 +2720,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
     patches: [
       { from: 0.28, to: 0.42, offroadSurface: GroundType.Stuck, offroadMargin: 12 },
       { from: 0.56, to: 0.62, isJumpRamp: true, rampImpulse: 13.2, wallLeft: true, wallRight: true },
-      { from: 0.72, to: 0.82, surface: GroundType.BoostZone, boostTier: 2, offroadSurface: GroundType.Grass, offroadMargin: 18 },
+      { from: 0.72, to: 0.82, surface: GroundType.BoostZone, boostTier: 1, offroadSurface: GroundType.Grass, offroadMargin: 18 },
     ],
     themeOverrides: {
       skyTop: '#1d4ed8',
@@ -2745,7 +2745,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.88, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, 0.78], [0.46, -0.76], [0.60, 0.0], [0.76, 1.32]],
-    boostPads: [[0.22, 0.0, 2], [0.54, 0.0, 3], [0.74, 1.28, 3], [0.92, 0.0, 2]],
+    boostPads: [[0.22, 0.0, 1], [0.54, 0.0, 3], [0.74, 1.28, 3], [0.92, 0.0, 1]],
     ramps: [[0.59, 0.0]],
     sceneryLayers: [
       { pairs: 12, startS: 0.02, endS: 0.96, leftKind: 'pine', rightKind: 'tree', lateralMin: 1.56, lateralMax: 2.36, scaleMin: 1.1, scaleMax: 2.0, colors: ['#14532d', '#166534', '#15803d'] },
@@ -2800,7 +2800,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.89, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.19, -0.78], [0.40, 0.78], [0.53, 0.0], [0.91, -0.68]],
-    boostPads: [[0.20, 0.0, 2], [0.46, 0.0, 3], [0.69, 0.0, 3], [0.93, 0.0, 2]],
+    boostPads: [[0.20, 0.0, 1], [0.46, 0.0, 3], [0.69, 0.0, 3], [0.93, 0.0, 1]],
     ramps: [[0.51, 0.0]],
     sceneryLayers: [
       { pairs: 12, startS: 0.02, endS: 0.96, leftKind: 'palm', rightKind: 'tree', lateralMin: 1.6, lateralMax: 2.38, scaleMin: 1.0, scaleMax: 1.75, colors: ['#16a34a', '#22c55e', '#4ade80'] },
@@ -2832,7 +2832,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
     elevationPeak: 24,
     elevationProfile: 'ridge',
     patches: [
-      { from: 0.32, to: 0.44, surface: GroundType.BoostZone, boostTier: 2 },
+      { from: 0.32, to: 0.44, surface: GroundType.BoostZone, boostTier: 1 },
       { from: 0.56, to: 0.62, isJumpRamp: true, rampImpulse: 13.5 },
     ],
     themeOverrides: {
@@ -2859,7 +2859,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.88, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.22, -0.76], [0.48, 0.76], [0.60, 0.0], [0.84, -0.74]],
-    boostPads: [[0.24, 0.0, 2], [0.54, 0.0, 3], [0.76, 0.25, 2], [0.92, 0.0, 3]],
+    boostPads: [[0.24, 0.0, 1], [0.54, 0.0, 3], [0.76, 0.25, 1], [0.92, 0.0, 3]],
     ramps: [[0.59, 0.0]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'volcano', rightKind: 'rock', lateralMin: 1.75, lateralMax: 2.42, scaleMin: 1.1, scaleMax: 2.0, colors: ['#dc2626', '#44403c', '#f97316'] },
@@ -2915,7 +2915,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.88, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, -0.78], [0.48, 0.0], [0.68, -1.32], [0.89, 0.74]],
-    boostPads: [[0.22, 0.0, 2], [0.42, 0.0, 3], [0.66, -1.28, 3], [0.76, 0.0, 2], [0.92, 0.0, 2]],
+    boostPads: [[0.22, 0.0, 1], [0.42, 0.0, 3], [0.66, -1.28, 3], [0.76, 0.0, 1], [0.92, 0.0, 1]],
     ramps: [[0.47, 0.0], [0.81, 0.0]],
     sceneryLayers: [
       { pairs: 11, startS: 0.02, endS: 0.96, leftKind: 'cactus', rightKind: 'rock', lateralMin: 1.62, lateralMax: 2.38, scaleMin: 1.1, scaleMax: 1.95, colors: ['#2ea848', '#b45309', '#9a3412'] },
@@ -2971,7 +2971,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.88, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, -0.76], [0.46, 0.76], [0.60, 0.0], [0.89, 0.72]],
-    boostPads: [[0.22, 0.0, 2], [0.54, 0.0, 3], [0.82, -0.25, 2], [0.92, 0.0, 2]],
+    boostPads: [[0.22, 0.0, 1], [0.54, 0.0, 3], [0.82, -0.25, 1], [0.92, 0.0, 1]],
     ramps: [[0.59, 0.0]],
     sceneryLayers: [
       { pairs: 11, startS: 0.02, endS: 0.96, leftKind: 'pine', rightKind: 'rock', lateralMin: 1.58, lateralMax: 2.34, scaleMin: 1.0, scaleMax: 1.9, colors: ['#166534', '#cbd5e1', '#94a3b8'] },
@@ -3030,7 +3030,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.85, 0.94, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.25, -0.74], [0.45, 0.76], [0.58, 0.74], [0.89, -0.7]],
-    boostPads: [[0.16, 0.0, 2], [0.46, 0.0, 2], [0.64, 0.0, 3], [0.91, 0.0, 3]],
+    boostPads: [[0.16, 0.0, 1], [0.46, 0.0, 1], [0.64, 0.0, 3], [0.91, 0.0, 3]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'building', rightKind: 'pillar', lateralMin: 1.64, lateralMax: 2.34, scaleMin: 1.0, scaleMax: 1.9, colors: ['#475569', '#f97316', '#38bdf8'] },
       { pairs: 7, startS: 0.07, endS: 0.92, leftKind: 'ship', rightKind: 'arch', lateralMin: 1.66, lateralMax: 2.34, scaleMin: 1.0, scaleMax: 1.75, colors: ['#f97316', '#38bdf8', '#fbbf24'] },
@@ -3086,7 +3086,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.88, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, 0.78], [0.46, -0.76], [0.60, 0.0], [0.88, 0.74]],
-    boostPads: [[0.20, 0.0, 2], [0.54, 0.0, 3], [0.78, -0.25, 2], [0.92, 0.0, 2]],
+    boostPads: [[0.20, 0.0, 1], [0.54, 0.0, 3], [0.78, -0.25, 1], [0.92, 0.0, 1]],
     ramps: [[0.59, 0.0]],
     sceneryLayers: [
       { pairs: 11, startS: 0.02, endS: 0.96, leftKind: 'lamp', rightKind: 'palm', lateralMin: 1.56, lateralMax: 2.3, scaleMin: 1.0, scaleMax: 1.7, colors: ['#fde047', '#38bdf8', '#1e40af'] },
@@ -3146,7 +3146,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.88, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, 0.76], [0.48, -0.76], [0.74, 0.74], [0.91, -0.7]],
-    boostPads: [[0.18, 0.0, 2], [0.50, 0.0, 2], [0.84, 0.0, 3], [0.93, 0.0, 2]],
+    boostPads: [[0.18, 0.0, 1], [0.50, 0.0, 1], [0.84, 0.0, 3], [0.93, 0.0, 1]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'crystal', rightKind: 'pillar', lateralMin: 1.54, lateralMax: 2.26, scaleMin: 1.0, scaleMax: 1.85, colors: ['#7dd3fc', '#fde047', '#818cf8'] },
       { pairs: 7, startS: 0.06, endS: 0.92, leftKind: 'ringGate', rightKind: 'building', lateralMin: 1.72, lateralMax: 2.38, scaleMin: 1.0, scaleMax: 1.85, colors: ['#38bdf8', '#4338ca', '#fde047'] },
@@ -3205,7 +3205,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.86, 0.95, 4, 0.0, 0.0],
     ],
     goldenShrooms: [[0.19, 0.74], [0.49, -0.74], [0.68, 0.0], [0.90, 0.7]],
-    boostPads: [[0.18, 0.0, 2], [0.61, 0.0, 3], [0.80, -0.25, 2], [0.92, 0.25, 3]],
+    boostPads: [[0.18, 0.0, 1], [0.61, 0.0, 3], [0.80, -0.25, 1], [0.92, 0.25, 3]],
     ramps: [[0.67, 0.0]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'ringGate', rightKind: 'crystal', lateralMin: 1.54, lateralMax: 2.24, scaleMin: 1.0, scaleMax: 1.85, colors: ['#f472b6', '#38bdf8', '#c084fc'] },
@@ -3238,7 +3238,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       { from: 0.16, to: 0.28, surface: GroundType.RechargeZone },
       { from: 0.34, to: 0.46, isColorSwitch: true },
       { from: 0.52, to: 0.58, isJumpRamp: true, rampImpulse: 13.6 },
-      { from: 0.60, to: 0.66, surface: GroundType.BoostZone, boostTier: 2 },
+      { from: 0.60, to: 0.66, surface: GroundType.BoostZone, boostTier: 1 },
       { from: 0.68, to: 0.73, isCannon: true, cannonTargetS: 0.91 },
     ],
     themeOverrides: {
@@ -3266,7 +3266,7 @@ const WAVE2_BLUEPRINTS: Record<string, TrackBlueprint> = {
       [0.89, 0.96, 6, 0.0, 0.0],
     ],
     goldenShrooms: [[0.20, -0.76], [0.42, 0.76], [0.56, 0.0], [0.92, -0.68]],
-    boostPads: [[0.26, 0.0, 2], [0.50, 0.0, 3], [0.68, 0.0, 3], [0.91, -0.25, 2], [0.95, 0.25, 3]],
+    boostPads: [[0.26, 0.0, 1], [0.50, 0.0, 3], [0.68, 0.0, 3], [0.91, -0.25, 1], [0.95, 0.25, 3]],
     ramps: [[0.55, 0.0]],
     sceneryLayers: [
       { pairs: 10, startS: 0.02, endS: 0.96, leftKind: 'ringGate', rightKind: 'crystal', lateralMin: 1.54, lateralMax: 2.26, scaleMin: 1.0, scaleMax: 1.9, colors: ['#fde047', '#38bdf8', '#f472b6'] },

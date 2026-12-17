@@ -263,6 +263,7 @@ function detonatePineapple(
   for (let i = 0; i < state.karts.length; i++) {
     const k = state.karts[i];
     if (!k.alive || k.battleEliminated || k.respawnTimer > 0 || k.cannonTimer > 0) continue;
+    if (k.id === source.ownerKartId && source.armDelayTicks > 0) continue;
     const dx = k.x - x;
     const dz = k.z - z;
     const dist = Math.hypot(dx, dz);
@@ -484,7 +485,7 @@ export function applyWeaponImpactToKart(
     victim.vz += knockZ * 9;
   }
 
-  victim.invulnTimer = 1.5;
+  victim.invulnTimer = Math.max(victim.invulnTimer, victim.spinoutTimer + 0.5);
   victim.hitFlashTimer = 0.45;
 
   state.events.push({
@@ -696,9 +697,12 @@ export function stepProjectiles(
     } else if (p.y < wallRes.y + 0.6) {
       p.y = wallRes.y + 0.6;
       if (p.kind === 'pineapple') {
-        if (p.bouncesLeft > 0) {
+        // Uphill slopes can catch a rising lob immediately after throw; only count downward impacts as bounces
+        if (p.vy > 0 && p.armDelayTicks > 0) {
+          p.vy = Math.max(p.vy, 5.5);
+        } else if (p.bouncesLeft > 0) {
           p.bouncesLeft--;
-          p.vy = Math.abs(p.vy) * 0.45;
+          p.vy = Math.max(4.0, Math.abs(p.vy) * 0.45);
           p.vx *= 0.65;
           p.vz *= 0.65;
         } else {
@@ -967,8 +971,7 @@ export function stepTrackPickups(state: SimState, quotas: TrackPickupQuotas = {}
 
         kart.goldenShrooms++;
         const reachedGoal =
-          state.mode === 'mission' ||
-          (goldenShroomQuota > 0 && kart.goldenShrooms >= goldenShroomQuota);
+          goldenShroomQuota > 0 && kart.goldenShrooms === goldenShroomQuota;
 
         state.events.push({
           type: 'goldenShroomCollect',

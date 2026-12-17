@@ -84,9 +84,9 @@ export function computeAiSpeedFactor(
   const cpuClassRefMult = AI_RUBBERBAND_CONFIG.cpuEngineSpeedMultiplier[sc][2]; // 3-star class reference
   const classEngineRatio = cpuClassRefMult / humanMult;
   // Calibrate class bias so 25cc/50cc are welcoming, 100cc beats passive drivers cleanly, and 150cc is ruthless
-  const classPaceBias = sc === 0 ? 0.91 : sc === 1 ? 0.945 : sc === 2 ? 0.965 : 0.955;
-  // Spread the 7 CPU slots realistically from fierce front-runners (tier 0..2) to back-markers (tier 5..7)
-  const tierSpread = 1.0 + (2.0 - tier) * 0.014;
+  const classPaceBias = sc === 0 ? 0.90 : sc === 1 ? 0.922 : sc === 2 ? 0.958 : 0.935;
+  // Spread the 7 CPU slots realistically while keeping the pack cohesive (no runaway leaders or stalled back-markers)
+  const tierSpread = 1.0 + (2.5 - tier) * 0.009;
   const basePace = classEngineRatio * classPaceBias * tierSpread;
 
   // 2. Find leading human racer (rank, progress, Super Golden status)
@@ -135,19 +135,31 @@ export function computeAiSpeedFactor(
   if (humanBestRank === kart.rank + 1) {
     // Retail: CPU immediately ahead of human eases elastic surge (0.2x) for fair overtaking duels
     elasticAdj *= AI_RUBBERBAND_CONFIG.aheadOfHumanEaseMultiplier;
+    if (gap < -0.07) {
+      const aheadEase = sc === 0 ? -1.0 : sc === 1 ? -0.8 : sc === 2 ? -0.75 : -0.60;
+      elasticAdj = Math.min(elasticAdj, aheadEase * clamp((-gap - 0.07) / 0.11, 0, 1));
+    }
   } else if (humanBestRank === 1 && kart.rank > 1) {
     // Retail: Human in 1st triggers elastic catchup surge!
     // Scale smoothly with gap so bumper-to-bumper stays fair while big leads get hunted down.
     const catchupMult = isUltra
       ? (AI_RUBBERBAND_CONFIG.catchupMultiplier[sc] ?? 3.5)
       : AI_RUBBERBAND_CONFIG.superCatchupMultiplier;
-    const gapIntensity = clamp(0.45 + Math.max(0, gap) * 6.0, 0.45, 1.4);
+    const gapIntensity = clamp(0.60 + Math.max(0, gap) * 6.5, 0.60, 1.55);
     elasticAdj *= catchupMult * gapIntensity;
   } else if (humanBestRank > 4 && kart.rank === 1) {
     // Retail: Human struggling in 5th..8th -> 1st-place CPU eases off slightly
     // (gentle on 25cc/50cc, much tighter on 100cc/150cc so passive drivers still lose decisively!)
-    const leaderEase = sc === 0 ? -1.4 : sc === 1 ? -1.0 : sc === 2 ? -0.45 : -0.15;
+    const leaderEase = sc === 0 ? -1.4 : sc === 1 ? -1.0 : sc === 2 ? -0.55 : -0.46;
     elasticAdj = leaderEase;
+  } else if (kart.rank < humanBestRank && gap < -0.04) {
+    // CPUs already ahead of the human should not peloton-leapfrog away with full positive catchup
+    elasticAdj *= AI_RUBBERBAND_CONFIG.aheadOfHumanEaseMultiplier;
+    const leadGapThreshold = sc <= 2 ? -0.09 : -0.10;
+    if (gap < leadGapThreshold) {
+      const leadCap = sc === 0 ? -1.0 : sc === 1 ? -0.8 : sc === 2 ? -0.75 : -0.48;
+      elasticAdj = Math.min(elasticAdj, leadCap * clamp((-gap + leadGapThreshold) / 0.11, 0, 1));
+    }
   } else if (gap < -0.18 && sc <= 1) {
     // Mild ease on 25cc/50cc if CPU is way ahead of a beginner
     elasticAdj = Math.min(elasticAdj, -0.45);
@@ -156,7 +168,7 @@ export function computeAiSpeedFactor(
   // Retail CarMovementUltra converts elasticAdjustment via +elasticAdjustment * 40 on ~400 speedToMoveMax (~10% per 1.0)
   const elasticFactor = 1 + (elasticAdj * AI_RUBBERBAND_CONFIG.elasticSpeedToMoveScale) / 400;
   const maxFactor = sc === 0 ? 1.14 : sc === 1 ? 1.22 : sc === 2 ? 1.32 : 1.40;
-  const minFactor = sc === 0 ? 0.80 : sc === 1 ? 0.85 : sc === 2 ? 0.92 : 0.98;
+  const minFactor = sc === 0 ? 0.80 : sc === 1 ? 0.85 : sc === 2 ? 0.88 : 0.90;
   return clamp(basePace * elasticFactor, minFactor, maxFactor);
 }
 

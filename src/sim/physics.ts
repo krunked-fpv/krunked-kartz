@@ -572,6 +572,7 @@ export function stepKartPhysics(
     surfaceType = GroundType.Road;
   }
 
+  const prevGroundType = kart.groundType;
   if (kart.grounded) {
     kart.groundType = surfaceType;
   }
@@ -585,7 +586,7 @@ export function stepKartPhysics(
       triggerPitfallRespawn(kart, state);
       return proj;
     }
-    if (surfaceProfile.isBoost) {
+    if (surfaceProfile.isBoost && prevGroundType !== GroundType.BoostZone) {
       const padTier = proj?.sample.boostTier ?? (BOOST_CONFIG.padDefaultTier as 1 | 2 | 3);
       triggerBoostPad(kart, state, padTier, BOOST_CONFIG.tierLifeSec[padTier]);
     }
@@ -623,7 +624,12 @@ export function stepKartPhysics(
       const dz = kart.z - pad.z;
       if (dx * dx + dz * dz <= pad.radius * pad.radius) {
         if (pad.kind === 'boostPad') {
-          triggerBoostPad(kart, state, pad.tier, BOOST_CONFIG.tierLifeSec[pad.tier]);
+          const prevDx = kart.prevX - pad.x;
+          const prevDz = kart.prevZ - pad.z;
+          const wasInsidePad = prevDx * prevDx + prevDz * prevDz <= pad.radius * pad.radius;
+          if (!wasInsidePad) {
+            triggerBoostPad(kart, state, pad.tier, BOOST_CONFIG.tierLifeSec[pad.tier]);
+          }
         } else if (pad.kind === 'ramp' && kart.forwardSpeed > 14 && kart.vy <= 1) {
           kart.vy = 11.8;
           kart.grounded = false;
@@ -631,11 +637,9 @@ export function stepKartPhysics(
           kart.squashY = 1.25;
           openRampTrickWindow(kart);
         } else if (pad.kind === 'hazard' && !boostImmune && kart.invulnTimer <= 0) {
-          kart.spinoutTimer = Math.max(
-            kart.spinoutTimer,
-            kart.isHuman ? BOOST_CONFIG.spinoutHumanSec : BOOST_CONFIG.spinoutCpuSec
-          );
-          kart.invulnTimer = 1.4;
+          const spinSec = kart.isHuman ? BOOST_CONFIG.spinoutHumanSec : BOOST_CONFIG.spinoutCpuSec;
+          kart.spinoutTimer = Math.max(kart.spinoutTimer, spinSec);
+          kart.invulnTimer = Math.max(kart.invulnTimer, spinSec + 1.2);
           kart.ringChain = 0;
           kart.speedToMove *= 0.45;
           kart.gear = 0;
@@ -966,7 +970,7 @@ export function stepSlipstreams(state: SimState, era: EraId = 'super16'): void {
     }
 
     let inSlipstream = false;
-    if (kart.forwardSpeed >= 20) {
+    if (kart.forwardSpeed >= 20 && kart.boostTimer <= 0 && kart.goldenTimer <= 0) {
       const fwd = forwardFromYaw(kart.yaw);
       const right = rightFromYaw(kart.yaw);
 

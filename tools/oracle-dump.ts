@@ -188,7 +188,11 @@ export interface OracleDocument {
     speedClasses: {
       provenance: ProvenanceTag;
       count: number;
-      classes: typeof SPEED_CLASSES;
+      speedMultipliers: number[];
+      simConfig: {
+        provenance: ProvenanceTag;
+        classes: typeof SPEED_CLASSES;
+      };
     };
     gearboxCurve: {
       provenance: ProvenanceTag;
@@ -197,25 +201,38 @@ export interface OracleDocument {
     };
     handling: {
       provenance: ProvenanceTag;
-      starTurnMultipliers: typeof STAR_TURN_MULTIPLIERS;
-      config: typeof HANDLING_CONFIG;
+      config: {
+        turningSidewaysForce: number;
+        steeringMultiplier2022: number;
+      };
+      simConfig: {
+        provenance: ProvenanceTag;
+        starTurnMultipliers: typeof STAR_TURN_MULTIPLIERS;
+        config: typeof HANDLING_CONFIG;
+      };
     };
     drift: {
       provenance: ProvenanceTag;
       retailDriftBoostTimerGoalSec: number | null;
-      config: typeof DRIFT_CONFIG;
+      simConfig: {
+        provenance: ProvenanceTag;
+        config: typeof DRIFT_CONFIG;
+      };
     };
     boostBalance: {
       provenance: ProvenanceTag;
       retailSuperGoldenLifeSec: number | null;
       retailTurboPadTierCounts: Record<string, number>;
-      boost3IsTier3NotGolden: boolean;
-      goldenTrigger: 'goldenShroomGoal';
-      ringGrantsPerPickupBoost: boolean;
-      ringGoalGrantsTier1Boost: boolean;
-      goldenBoostLifeSec: number;
-      boostConfig: typeof BOOST_CONFIG;
-      trickConfig: typeof TRICK_CONFIG;
+      simConfig: {
+        provenance: ProvenanceTag;
+        boost3IsTier3NotGolden: boolean;
+        goldenTrigger: 'goldenShroomGoal';
+        ringGrantsPerPickupBoost: boolean;
+        ringGoalGrantsTier1Boost: boolean;
+        goldenBoostLifeSec: number;
+        boostConfig: typeof BOOST_CONFIG;
+        trickConfig: typeof TRICK_CONFIG;
+      };
     };
     slipstream: {
       provenance: ProvenanceTag;
@@ -235,7 +252,23 @@ export interface OracleDocument {
     };
     aiRubberband: {
       provenance: ProvenanceTag;
-      config: typeof AI_RUBBERBAND_CONFIG;
+      config: {
+        turningSidewaysForce: readonly number[];
+        elastic25cc: readonly number[];
+        elastic50cc: readonly number[];
+        elastic100cc: readonly number[];
+        elastic150cc: readonly number[];
+        ultraElastic: readonly number[];
+        catchupMultiplier: readonly number[];
+      };
+      simConfig: {
+        provenance: ProvenanceTag;
+        speedClassElasticScale: typeof AI_RUBBERBAND_CONFIG.speedClassElasticScale;
+        superCatchupMultiplier: number;
+        aheadOfHumanEaseMultiplier: number;
+        elasticSpeedToMoveScale: number;
+        cpuEngineSpeedMultiplier: typeof AI_RUBBERBAND_CONFIG.cpuEngineSpeedMultiplier;
+      };
     };
     cupScoring: {
       provenance: ProvenanceTag;
@@ -247,7 +280,15 @@ export interface OracleDocument {
     };
     spritesheet: {
       provenance: ProvenanceTag;
-      config: typeof SPRITESHEET_CONFIG;
+      extractedDimensions: {
+        pmap512Count: number;
+        palette8x8Count: number;
+        rouletteDimensions: { width: number; height: number; format: string } | null;
+      };
+      simConfig: {
+        provenance: ProvenanceTag;
+        config: typeof SPRITESHEET_CONFIG;
+      };
     };
   };
 }
@@ -892,14 +933,16 @@ export function buildOracleDocument(): OracleDocument {
             }
             const tsf = found8.find((a) => a[0] === 21);
             const ultra = found8.find((a) => a[0] === 0 && Math.abs(a[1] - 0.7) < 0.01);
-            const e25 = found8.find((a) => a[0] === 0 && Math.abs(a[1] - 0.25) < 0.01);
+            const e25Matches = found8.filter((a) => a[0] === 0 && Math.abs(a[1] - 0.25) < 0.01);
+            const e25 = e25Matches[0];
+            const e50 = e25Matches[1] ?? e25;
             const e100 = found8.find((a) => a[0] === 0 && Math.abs(a[1] - 0.35) < 0.01);
             const e150 = found8.find((a) => a[0] === 0 && Math.abs(a[1] - 0.55) < 0.01);
-            if (tsf && ultra && e25 && e100 && e150 && catchup4) {
+            if (tsf && ultra && e25 && e50 && e100 && e150 && catchup4) {
               extractedCpuElastic = {
                 turningSidewaysForce: tsf,
                 elastic25cc: e25,
-                elastic50cc: e25,
+                elastic50cc: e50,
                 elastic100cc: e100,
                 elastic150cc: e150,
                 ultraElastic: ultra,
@@ -959,6 +1002,18 @@ export function buildOracleDocument(): OracleDocument {
   const powerupsProvenance: ProvenanceTag = extractedPowerupPools ? 'extracted' : 'measured';
   const aiRubberbandProvenance: ProvenanceTag = extractedCpuElastic ? 'extracted' : 'measured';
 
+  const resolvedSpeedMultipliers: number[] =
+    extractedSpeedMultipliers ?? SPEED_CLASSES.map((c) => c.speedMultiplier);
+  const resolvedCpuElastic = extractedCpuElastic ?? {
+    turningSidewaysForce: AI_RUBBERBAND_CONFIG.turningSidewaysForce,
+    elastic25cc: AI_RUBBERBAND_CONFIG.elastic25cc,
+    elastic50cc: AI_RUBBERBAND_CONFIG.elastic50cc,
+    elastic100cc: AI_RUBBERBAND_CONFIG.elastic100cc,
+    elastic150cc: AI_RUBBERBAND_CONFIG.elastic150cc,
+    ultraElastic: AI_RUBBERBAND_CONFIG.ultraElastic,
+    catchupMultiplier: AI_RUBBERBAND_CONFIG.catchupMultiplier,
+  };
+
   return {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
@@ -1009,8 +1064,12 @@ export function buildOracleDocument(): OracleDocument {
       },
       speedClasses: {
         provenance: speedClassProvenance,
-        count: SPEED_CLASSES.length,
-        classes: SPEED_CLASSES,
+        count: resolvedSpeedMultipliers.length,
+        speedMultipliers: resolvedSpeedMultipliers,
+        simConfig: {
+          provenance: 'measured',
+          classes: SPEED_CLASSES,
+        },
       },
       gearboxCurve: {
         provenance: 'measured',
@@ -1019,25 +1078,40 @@ export function buildOracleDocument(): OracleDocument {
       },
       handling: {
         provenance: handlingProvenance,
-        starTurnMultipliers: STAR_TURN_MULTIPLIERS,
-        config: HANDLING_CONFIG,
+        config: {
+          turningSidewaysForce:
+            extractedTurningSidewaysForce ?? HANDLING_CONFIG.turningSidewaysForce,
+          steeringMultiplier2022:
+            extractedSteeringMult2022 ?? HANDLING_CONFIG.steeringMultiplier2022,
+        },
+        simConfig: {
+          provenance: 'measured',
+          starTurnMultipliers: STAR_TURN_MULTIPLIERS,
+          config: HANDLING_CONFIG,
+        },
       },
       drift: {
         provenance: driftProvenance,
         retailDriftBoostTimerGoalSec: extractedDriftGoalSec,
-        config: DRIFT_CONFIG,
+        simConfig: {
+          provenance: 'measured',
+          config: DRIFT_CONFIG,
+        },
       },
       boostBalance: {
         provenance: boostBalanceProvenance,
         retailSuperGoldenLifeSec: extractedSuperGoldenLifeSec,
         retailTurboPadTierCounts: extractedTurboPadCounts,
-        boost3IsTier3NotGolden: true,
-        goldenTrigger: 'goldenShroomGoal',
-        ringGrantsPerPickupBoost: false,
-        ringGoalGrantsTier1Boost: true,
-        goldenBoostLifeSec: GOLDEN_BOOST_LIFE_SEC,
-        boostConfig: BOOST_CONFIG,
-        trickConfig: TRICK_CONFIG,
+        simConfig: {
+          provenance: 'measured',
+          boost3IsTier3NotGolden: true,
+          goldenTrigger: 'goldenShroomGoal',
+          ringGrantsPerPickupBoost: false,
+          ringGoalGrantsTier1Boost: true,
+          goldenBoostLifeSec: GOLDEN_BOOST_LIFE_SEC,
+          boostConfig: BOOST_CONFIG,
+          trickConfig: TRICK_CONFIG,
+        },
       },
       slipstream: {
         provenance: 'measured',
@@ -1057,7 +1131,15 @@ export function buildOracleDocument(): OracleDocument {
       },
       aiRubberband: {
         provenance: aiRubberbandProvenance,
-        config: AI_RUBBERBAND_CONFIG,
+        config: resolvedCpuElastic,
+        simConfig: {
+          provenance: 'measured',
+          speedClassElasticScale: AI_RUBBERBAND_CONFIG.speedClassElasticScale,
+          superCatchupMultiplier: AI_RUBBERBAND_CONFIG.superCatchupMultiplier,
+          aheadOfHumanEaseMultiplier: AI_RUBBERBAND_CONFIG.aheadOfHumanEaseMultiplier,
+          elasticSpeedToMoveScale: AI_RUBBERBAND_CONFIG.elasticSpeedToMoveScale,
+          cpuEngineSpeedMultiplier: AI_RUBBERBAND_CONFIG.cpuEngineSpeedMultiplier,
+        },
       },
       cupScoring: {
         provenance: 'measured',
@@ -1069,7 +1151,15 @@ export function buildOracleDocument(): OracleDocument {
       },
       spritesheet: {
         provenance: spritesheetProvenance,
-        config: SPRITESHEET_CONFIG,
+        extractedDimensions: {
+          pmap512Count,
+          palette8x8Count,
+          rouletteDimensions,
+        },
+        simConfig: {
+          provenance: 'measured',
+          config: SPRITESHEET_CONFIG,
+        },
       },
     },
   };
