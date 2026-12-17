@@ -4,7 +4,7 @@
 // automatic RGBA + pmap/LUT decoding, accessible focus states, zero clipping.
 // ============================================================================
 
-import { arenaMapSvg, cupPreviewSrc, icon } from './icons.js';
+import { arenaMapSvg, cupPreviewSrc, icon, modeEmblem } from './icons.js';
 import {
   CUP_POINTS,
   DEFAULT_CONTROLLER_SETTINGS,
@@ -438,6 +438,9 @@ export function renderCharacterPreviewCanvas(
 }
 
 export class MenusManager {
+  private readonly curtain: HTMLDivElement;
+  private readonly stage: HTMLDivElement;
+  private titleFocus: string | null = null;
   private readonly overlay: HTMLDivElement;
   private readonly folderInput: HTMLInputElement;
   private readonly packManager: PackManager;
@@ -505,7 +508,16 @@ export class MenusManager {
 
     this.overlay = document.createElement('div');
     this.overlay.className = 'kk-menu-overlay is-visible kk-title-backdrop';
+    this.stage = document.createElement('div');
+    this.stage.className = 'kk-menu-stage';
+    this.curtain = document.createElement('div');
+    this.curtain.className = 'kk-entry-curtain';
+    this.overlay.append(this.stage, this.curtain);
     container.appendChild(this.overlay);
+    this.overlay.addEventListener('focusin', e => {
+      const target = e.target as HTMLElement;
+      if (target !== this.nav.getFocusedElement()) this.nav.setFocusedElement(target, { scroll: false });
+    });
 
     // The overlay and its host are fixed stages, never scrollers. scrollIntoView
     // and native focus can still scroll overflow:hidden boxes, and that offset
@@ -571,8 +583,16 @@ export class MenusManager {
     this.lastFinishSummary = summary;
   }
 
-  showScreen(screen: UiScreenId, save: SaveData, packStatus?: PackManagerStatus): void {
-    const isScreenChange = screen !== this.currentScreen;
+  showScreen(screen: UiScreenId, save: SaveData, packStatus?: PackManagerStatus, instant = false): void {
+    if (screen !== 'title' && this.currentScreen === 'title' && !this.titlePackDrawerOpen) {
+      this.titleFocus = this.nav.captureFocusKey();
+    }
+    const isScreenChange = screen !== this.currentScreen ||
+      (screen === 'title' && this.titlePackDrawerOpen !== this.curtain.inert);
+    if (screen === 'modeSelect') {
+      this.splitHumanCount = Math.max(2, this.splitHumanCount);
+      if (this.destination === 'timeTrial') this.destination = 'quickRace';
+    }
     const preserveKey = isScreenChange ? null : this.nav.captureFocusKey();
 
     if (screen === 'options' && this.currentScreen !== 'options') {
@@ -598,15 +618,18 @@ export class MenusManager {
 
     this.resetLiveDomRefs();
 
+    const showTitle = screen === 'title' && !this.titlePackDrawerOpen;
+    this.setCurtain(showTitle, instant || screen === 'racing');
     if (screen === 'racing') {
       this.nav.clearFocus();
       this.overlay.classList.remove('is-visible');
-      this.overlay.innerHTML = '';
+      this.stage.innerHTML = '';
       return;
     }
 
     this.overlay.className = 'kk-menu-overlay is-visible';
-    if (screen === 'title') {
+    this.overlay.dataset.screen = screen;
+    if (showTitle) {
       this.overlay.classList.add('kk-title-backdrop');
     } else if (screen === 'trophyRoom') {
       this.overlay.classList.add('kk-trophy-overlay');
@@ -614,18 +637,41 @@ export class MenusManager {
       this.overlay.classList.add('kk-menu-backdrop');
     }
 
-    this.animateNextRender = isScreenChange;
+    this.animateNextRender = isScreenChange && !instant;
     this.renderCurrent(save);
     this.animateNextRender = false;
     this.nav.syncFocus({
       preferPrimary: isScreenChange,
-      preserveKey,
+      preserveKey: showTitle && (isScreenChange || !preserveKey) ? this.titleFocus : preserveKey,
       // On a short touch screen the primary button can be below the
       // fold. Keep the race name and rules visible when opening a list.
       scroll: isScreenChange && this.lastInputStatus.activeDevice !== 'touch',
     });
     pinStageScroll(this.overlay);
     this.updateInputStatus(this.lastInputStatus);
+  }
+
+  // Keep the same composited layer through both directions, even on a quick Back.
+  private setCurtain(visible: boolean, instant: boolean): void {
+    const inactive = visible ? this.stage : this.curtain;
+    if (inactive.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+    this.stage.inert = visible;
+    this.stage.setAttribute('aria-hidden', String(visible));
+    this.curtain.inert = !visible;
+    this.curtain.setAttribute('aria-hidden', String(!visible));
+    this.curtain.style.pointerEvents = visible ? 'auto' : 'none';
+    if (instant) this.curtain.style.transition = 'none';
+    this.curtain.classList.toggle('is-rolled-up', !visible);
+    if (instant) {
+      void this.curtain.offsetWidth;
+      this.curtain.style.removeProperty('transition');
+    }
+    if (visible) {
+      const clear = () => { if (this.stage.inert) this.stage.replaceChildren(); };
+      const roll = this.curtain.getAnimations().find(a => a instanceof CSSTransition);
+      if (roll) void roll.finished.then(clear, clear);
+      else clear();
+    }
   }
 
   refresh(save: SaveData, packStatus: PackManagerStatus): void {
@@ -819,7 +865,7 @@ export class MenusManager {
     // Settings, roster and horizontal filters are rebuilt on selection.
     // Keep the control under the thumb instead of jumping back to the top.
     const scrollers = ['.kk-options-body', '.kk-char-grid', '.kk-char-detail',
-      '.kk-battle-filters', '.kk-screen-shell > .kk-tabs'];
+      '.kk-race-settings', '.kk-battle-filters', '.kk-screen-shell > .kk-tabs'];
     const positions = scrollers.map(selector => {
       const target = this.overlay.querySelector(selector);
       return target && (target.scrollTop || target.scrollLeft)
@@ -1034,7 +1080,7 @@ export class MenusManager {
     const initH = Math.max(240, this.overlay.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 720));
     canvas.width = initW;
     canvas.height = initH;
-    this.overlay.prepend(canvas);
+    this.stage.prepend(canvas);
     this.confettiCanvas = canvas;
 
     const ctx = canvas.getContext('2d');
@@ -1150,7 +1196,8 @@ export class MenusManager {
   private renderCurrent(save: SaveData): void {
     switch (this.currentScreen) {
       case 'title':
-        this.renderTitle(save);
+        if (this.titlePackDrawerOpen) this.renderPackSettings(save);
+        else this.renderTitle(save);
         break;
       case 'modeSelect':
         this.renderSplitScreenSetup(save);
@@ -1187,6 +1234,19 @@ export class MenusManager {
         break;
       default:
         break;
+    }
+    const header = this.stage.querySelector('.kk-screen-header');
+    const back = this.stage.querySelector<HTMLButtonElement>('.kk-screen-footer [data-nav-back]');
+    if (header && back && this.currentScreen !== 'raceResults' && this.currentScreen !== 'cupPodium') {
+      back.classList.remove('kk-btn-primary');
+      back.innerHTML = icon('left') + ' BACK';
+      header.prepend(back);
+      if (!header.querySelector('.kk-tabs, .kk-pill')) {
+        const status = document.createElement('span');
+        status.className = 'kk-pill kk-session';
+        status.textContent = this.currentScreen === 'options' ? 'AUTO SAVE' : this.splitHumanCount + 'P';
+        header.appendChild(status);
+      }
     }
   }
 
@@ -1286,225 +1346,126 @@ export class MenusManager {
   // ---------------------------------------------------------------------------
 
   private renderTitle(save: SaveData): void {
-    const trophies = Object.values(save.cupTrophies).filter((t) => t !== 'none').length;
-    const maxCupTrophies = CUPS.length * SPEED_CLASSES.length * 2;
-    const medals = Object.values(save.missionMedals).filter((m) => m !== 'none').length;
-
-    this.overlay.innerHTML = '';
-    const layout = document.createElement('div');
-    layout.className = `kk-title-layout${this.animateNextRender ? ' is-entering' : ''}`;
-
-    const top = document.createElement('div');
-    top.className = 'kk-title-top';
-
-    const logoWrap = document.createElement('div');
-    logoWrap.className = 'kk-logo-wrap';
-    logoWrap.innerHTML = `
-      <div class="kk-logo-kicker"><span>Multi-era arcade kart racer</span></div>
-      <h1 class="kk-logo-title">KRUNKED KARTZ</h1>
-      <div class="kk-logo-stripe" aria-hidden="true"></div>
-      <div class="kk-logo-sub">${CUPS.length} Cups • ${TRACKS.length} Tracks • ${ARENAS.length} Arenas • ${MISSIONS.length} Missions • ${CHARACTERS.length} Racers • 1P–4P Split-Screen</div>
-    `;
-
-    const topRight = document.createElement('div');
-    topRight.style.display = 'flex';
-    topRight.style.flexDirection = 'column';
-    topRight.style.alignItems = 'flex-end';
-    topRight.style.gap = '8px';
-
-    const pillsRow = document.createElement('div');
-    pillsRow.style.display = 'flex';
-    pillsRow.style.gap = '8px';
-    pillsRow.style.flexWrap = 'wrap';
-    pillsRow.style.justifyContent = 'flex-end';
-    pillsRow.innerHTML = `
-      <span class="kk-pill kk-medal-gold">${icon('cup')} ${trophies}/${maxCupTrophies} CUPS</span>
-      <span class="kk-pill kk-pill-ultra64">${icon('star')} ${medals}/${MISSIONS.length} MISSIONS</span>
-      <span class="kk-pill">${icon('kart')} ${save.unlockedCharacters.length}/${CHARACTERS.length} RACERS</span>
-    `;
-
-    const deviceRow = document.createElement('div');
-    deviceRow.style.display = 'flex';
-    deviceRow.style.alignItems = 'center';
-    deviceRow.style.gap = '8px';
-    deviceRow.style.flexWrap = 'wrap';
-    deviceRow.style.justifyContent = 'flex-end';
-
-    const badge = formatInputBadgeSummary(this.lastInputStatus);
-    const isConn = this.lastInputStatus.connectedControllers.length > 0;
-    const deviceBadge = document.createElement('span');
-    deviceBadge.className = `kk-prompt-badge${isConn ? ' is-connected' : ''}`;
-    deviceBadge.innerHTML = badge.label;
-    this.titleDeviceBadgeEl = deviceBadge;
-    this.lastTitleBadgeKey = `${badge.label}|${badge.styleClass}|${isConn ? 1 : 0}`;
-
-    deviceRow.appendChild(deviceBadge);
-    deviceRow.appendChild(this.createFullscreenButton('title-fullscreen', true));
-
-    topRight.appendChild(pillsRow);
-    topRight.appendChild(deviceRow);
-
-    top.appendChild(logoWrap);
-    top.appendChild(topRight);
-
-    const center = document.createElement('div');
-    center.className = 'kk-title-center';
-
-    const nav = document.createElement('div');
-    nav.className = 'kk-title-nav';
-
-    const menuItems: Array<{ id: string; label: string; primary?: boolean; action: () => void }> = [
-      {
-        id: 'title-gp',
-        label: `${icon('cup')} GRAND PRIX`,
-        primary: true,
-        action: () => {
-          this.destination = 'grandPrix';
-          this.splitHumanCount = 1;
-          this.activePickerSlot = 0;
-          this.cb.navigate('characterSelect');
-        },
-      },
-      {
-        id: 'title-quick',
-        label: `${icon('flag')} QUICK RACE`,
-        action: () => {
-          this.destination = 'quickRace';
-          this.splitHumanCount = 1;
-          this.activePickerSlot = 0;
-          this.cb.navigate('characterSelect');
-        },
-      },
-      {
-        id: 'title-tt',
-        label: `${icon('clock')} TIME TRIALS`,
-        action: () => {
-          this.destination = 'timeTrial';
-          this.splitHumanCount = 1;
-          this.activePickerSlot = 0;
-          this.cb.navigate('characterSelect');
-        },
-      },
-      {
-        id: 'title-battle',
-        label: `${icon('burst')} BATTLE MANIA`,
-        action: () => {
-          this.destination = 'battle';
-          this.splitHumanCount = 1;
-          this.battlePlayers = 1;
-          this.activePickerSlot = 0;
-          this.cb.navigate('battleSelect');
-        },
-      },
-      {
-        id: 'title-missions',
-        label: `${icon('target')} MISSION MANIA`,
-        action: () => this.cb.navigate('missionSelect'),
-      },
-      {
-        id: 'title-split',
-        label: `${icon('pad')} SPLIT-SCREEN`,
-        action: () => {
-          this.splitHumanCount = Math.max(2, this.splitHumanCount);
-          this.cb.navigate('modeSelect');
-        },
-      },
-      {
-        id: 'title-trophy',
-        label: `${icon('hall')} TROPHY ROOM`,
-        action: () => {
-          this.trophySelectedCharId = save.selectedCharacterId;
-          this.cb.selectTrophyCharacter(this.trophySelectedCharId);
-          this.cb.navigate('trophyRoom');
-        },
-      },
-      {
-        id: 'title-options',
-        label: `${icon('gear')} OPTIONS`,
-        action: () => this.cb.navigate('options'),
-      },
-    ];
-
-    for (let idx = 0; idx < menuItems.length; idx++) {
-      const item = menuItems[idx];
-      const btn = document.createElement('button');
-      btn.className = `kk-btn${item.primary ? ' kk-btn-primary kk-title-cta' : ''}`;
-      btn.style.setProperty('--stagger-idx', String(idx));
-      btn.setAttribute('data-nav-id', item.id);
-      if (item.primary) {
-        btn.setAttribute('data-nav-primary', 'true');
-      }
-      btn.innerHTML = item.label;
-      btn.onclick = () => {
-        this.cb.playUiSound('confirm');
-        item.action();
-      };
-      nav.appendChild(btn);
-    }
-
-    center.appendChild(nav);
-
-    const bottomRow = document.createElement('div');
-    bottomRow.className = 'kk-title-bottom-row';
-    bottomRow.appendChild(
-      this.createPromptBar({
-        hasBack: false,
-        hasTabs: false,
-        confirmLabel: 'Open Mode',
-        startLabel: 'Start',
-      })
-    );
-
-    // Compact corner toggle pill for Art Pack ("ART PACK: BUILT-IN" / "CUSTOM")
-    // Expands an overlay drawer on click so the live attract race stays unobstructed!
-    const packCorner = document.createElement('div');
-    packCorner.className = 'kk-pack-corner-wrap';
-
-    const isCustomPack = this.lastPackStatus.mode === 'custom';
-    if (this.titlePackDrawerOpen) {
-      const drawer = document.createElement('div');
-      drawer.className = 'kk-pack-drawer-overlay';
-      drawer.setAttribute('role', 'dialog');
-      drawer.setAttribute('aria-label', 'Art Pack Settings');
-
-      const dHead = document.createElement('div');
-      dHead.className = 'kk-pack-drawer-head';
-      const dTitle = document.createElement('span');
-      dTitle.textContent = 'ART PACK & CUSTOM ASSETS';
-      const dClose = document.createElement('button');
-      dClose.className = 'kk-btn kk-btn-sm';
-      dClose.textContent = '×';
-      dClose.setAttribute('aria-label', 'Close Art Pack Drawer');
-      dClose.onclick = () => {
-        this.cb.playUiSound('back');
-        this.titlePackDrawerOpen = false;
-        this.renderTitle(save);
-      };
-      dHead.appendChild(dTitle);
-      dHead.appendChild(dClose);
-
-      drawer.appendChild(dHead);
-      drawer.appendChild(this.buildPackBarElement());
-      packCorner.appendChild(drawer);
-    }
-
-    const packPill = document.createElement('button');
-    packPill.className = `kk-pack-toggle-pill${isCustomPack ? ' is-custom' : ''}${this.titlePackDrawerOpen ? ' is-open' : ''}`;
-    packPill.setAttribute('data-nav-id', 'title-art-pack');
-    packPill.setAttribute('aria-expanded', this.titlePackDrawerOpen ? 'true' : 'false');
-    packPill.innerHTML = `${icon('pack')} ART PACK: ${isCustomPack ? 'CUSTOM' : 'BUILT-IN'}`;
-    packPill.onclick = () => {
-      this.cb.playUiSound('toggle');
-      this.titlePackDrawerOpen = !this.titlePackDrawerOpen;
-      this.renderTitle(save);
+    this.curtain.innerHTML = '';
+    const hero = document.createElement('div');
+    hero.className = 'kk-stadium';
+    const image = document.createElement('img');
+    image.alt = 'KRUNKED KARTZ — Violet, krunked, Mowissa and Ozias';
+    image.fetchPriority = 'high';
+    image.draggable = false;
+    image.onerror = () => {
+      const fallback = document.createElement('h1');
+      fallback.textContent = 'KRUNKED KARTZ';
+      image.replaceWith(fallback);
     };
-    packCorner.appendChild(packPill);
-    bottomRow.appendChild(packCorner);
+    image.src = 'ui/title-banner.webp';
+    hero.appendChild(image);
 
-    layout.appendChild(top);
-    layout.appendChild(center);
-    layout.appendChild(bottomRow);
-    this.overlay.appendChild(layout);
+    const trophies = Object.values(save.cupTrophies).filter(t => t !== 'none').length;
+    const medals = Object.values(save.missionMedals).filter(m => m !== 'none').length;
+    const stats = document.createElement('div');
+    stats.className = 'kk-entry-stats';
+    stats.innerHTML = `
+      <span>${icon('cup')} ${trophies}/${CUPS.length * SPEED_CLASSES.length * 2} Cups</span>
+      <span>${icon('star')} ${medals}/${MISSIONS.length} Missions</span>
+      <span>${icon('kart')} ${save.unlockedCharacters.length}/${CHARACTERS.length} Racers</span>`;
+    const system = document.createElement('div');
+    system.className = 'kk-entry-system';
+    this.titleDeviceBadgeEl = document.createElement('span');
+    system.append(this.titleDeviceBadgeEl, this.createFullscreenButton('title-fullscreen'));
+    hero.append(stats, system);
+
+    const dock = document.createElement('div');
+    dock.className = 'kk-dock';
+    const modes = document.createElement('div');
+    modes.className = 'kk-modes';
+    const tools = document.createElement('div');
+    tools.className = 'kk-utilities';
+    const button = (parent: HTMLElement, id: string, label: string, action: () => void) => {
+      const btn = document.createElement('button');
+      btn.className = 'kk-btn';
+      btn.setAttribute('data-nav-id', 'title-' + id);
+      btn.innerHTML = label;
+      btn.onclick = () => {
+        if (this.nav.getFocusedElement() !== btn) this.nav.setFocusedElement(btn, { scroll: false });
+        this.cb.playUiSound('confirm');
+        action();
+      };
+      parent.appendChild(btn);
+      return btn;
+    };
+    const pick = (destination: PendingDestination) => {
+      this.destination = destination;
+      this.activePickerSlot = 0;
+      if (destination === 'timeTrial') this.splitHumanCount = 1;
+      this.battlePlayers = this.splitHumanCount;
+      this.cb.navigate(destination === 'battle' ? 'battleSelect' : 'characterSelect');
+    };
+    button(modes, 'gp', modeEmblem('cup') + 'GRAND PRIX', () => pick('grandPrix'))
+      .setAttribute('data-nav-primary', 'true');
+    button(modes, 'tt', modeEmblem('clock') + 'TIME TRIALS', () => pick('timeTrial'));
+    button(modes, 'battle', modeEmblem('burst') + 'BATTLE MANIA', () => pick('battle'));
+    button(modes, 'missions', modeEmblem('target') + 'MISSION MANIA', () => this.cb.navigate('missionSelect'));
+
+    button(tools, 'quick', icon('flag') + 'QUICK RACE', () => pick('quickRace'));
+    button(tools, 'trophy', icon('hall') + 'TROPHY ROOM', () => {
+      this.trophySelectedCharId = save.selectedCharacterId;
+      this.cb.selectTrophyCharacter(this.trophySelectedCharId);
+      this.cb.navigate('trophyRoom');
+    });
+    button(tools, 'options', icon('gear') + 'OPTIONS', () => this.cb.navigate('options'));
+
+    const pack = this.lastPackStatus;
+    const custom = pack.mode === 'custom';
+    const packLabel = custom ? 'USE BUILT-IN ART' : pack.customAvailable ? 'USE CUSTOM PACK' : 'LOAD CUSTOM PACK';
+    button(tools, 'art-pack', icon('pack') + packLabel, () => {
+      if (custom || pack.customAvailable) void this.cb.setPackMode(custom ? 'builtin' : 'custom');
+      else this.folderInput.click();
+    }).disabled = pack.loading;
+    const manage = button(tools, 'manage', icon('right'), () => {
+      this.titleFocus = this.nav.captureFocusKey();
+      this.titlePackDrawerOpen = true;
+      this.showScreen('title', save);
+    });
+    manage.title = 'Manage Art Packs';
+    manage.setAttribute('aria-label', manage.title);
+
+    button(tools, 'split', icon('pad') + 'SPLIT-SCREEN', () => {
+      this.cb.navigate('modeSelect');
+    });
+    const players = document.createElement('div');
+    players.className = 'kk-player-count';
+    players.setAttribute('data-nav-tabs', 'true');
+    for (const n of [1, 2, 3, 4]) {
+      const btn = button(players, 'p-' + n, n + 'P', () => {
+        this.splitHumanCount = this.battlePlayers = n;
+        this.rerenderPreservingFocus(save);
+      });
+      btn.setAttribute('aria-pressed', String(this.splitHumanCount === n));
+      if (this.splitHumanCount === n) btn.classList.add('kk-btn-active');
+    }
+    tools.appendChild(players);
+    dock.append(modes, tools, this.createPromptBar({ hasBack: false, hasTabs: true,
+      tabsLabel: 'Players', confirmLabel: 'Open Mode', startLabel: 'Start' }));
+    this.curtain.append(hero, dock);
+  }
+
+  private renderPackSettings(save: SaveData): void {
+    this.stage.innerHTML = '';
+    const panel = document.createElement('div');
+    panel.className = 'kk-modal-center kk-pack-settings';
+    panel.innerHTML = '<h2 class="kk-screen-title">ART PACKS</h2>';
+    const back = document.createElement('button');
+    back.className = 'kk-btn';
+    back.innerHTML = icon('left') + ' BACK';
+    back.setAttribute('data-nav-back', 'true');
+    back.onclick = () => {
+      this.cb.playUiSound('back');
+      this.titlePackDrawerOpen = false;
+      this.showScreen('title', save);
+    };
+    panel.append(this.buildPackBarElement(), back);
+    this.stage.appendChild(panel);
   }
 
   // ---------------------------------------------------------------------------
@@ -1512,7 +1473,7 @@ export class MenusManager {
   // ---------------------------------------------------------------------------
 
   private renderSplitScreenSetup(save: SaveData): void {
-    this.overlay.innerHTML = '';
+    this.stage.innerHTML = '';
     const shell = document.createElement('div');
     shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
@@ -1526,11 +1487,7 @@ export class MenusManager {
     `;
 
     const body = document.createElement('div');
-    body.className = 'kk-screen-body';
-    body.style.display = 'grid';
-    body.style.gridTemplateColumns = 'repeat(2, minmax(0, 1fr))';
-    body.style.gap = '14px';
-    body.style.alignContent = 'start';
+    body.className = 'kk-screen-body kk-split-settings';
 
     const leftCard = document.createElement('div');
     leftCard.className = 'kk-opt-section';
@@ -1629,7 +1586,7 @@ export class MenusManager {
     rightCard.innerHTML = `
       <h3>LOCAL CONTROLS REFERENCE</h3>
       <div class="kk-card-meta" style="gap:7px;">
-        <div><strong style="color:#ffd43b;">P1:</strong> WASD • SPACE (Drift) • E (Item) • Q (Rear) • Gamepad #1</div>
+        <div><strong style="color:#ffd43b;">P1:</strong> WASD • ${escapeHtml(formatKeyCodeLabel(save.keyBindings.hopDrift))} (Drift) • ${escapeHtml(formatKeyCodeLabel(save.keyBindings.useItem))} (Item) • ${escapeHtml(formatKeyCodeLabel(save.keyBindings.lookBack))} (Look Behind) • Gamepad #1</div>
         <div><strong style="color:#00e5ff;">P2:</strong> Arrow Keys • R-Shift (Drift) • / or NUM 0 (Item) • Gamepad #2</div>
         <div><strong style="color:#38ff7a;">P3:</strong> I/J/K/L • N/M (Drift) • O/U (Item) • Gamepad #3</div>
         <div><strong style="color:#ff2bd6;">P4:</strong> Numpad 8/4/5/6 • NUM + (Drift) • NUM 9/7 (Item) • Gamepad #4</div>
@@ -1677,7 +1634,7 @@ export class MenusManager {
 
     shell.appendChild(body);
     shell.appendChild(footer);
-    this.overlay.appendChild(shell);
+    this.stage.appendChild(shell);
   }
 
   // ---------------------------------------------------------------------------
@@ -1685,7 +1642,7 @@ export class MenusManager {
   // ---------------------------------------------------------------------------
 
   private renderCharacterSelect(save: SaveData): void {
-    this.overlay.innerHTML = '';
+    this.stage.innerHTML = '';
     const shell = document.createElement('div');
     shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
@@ -1789,7 +1746,9 @@ export class MenusManager {
     turntableRing.className = 'kk-turntable-ring';
     const turntableTag = document.createElement('span');
     turntableTag.className = 'kk-turntable-tag';
-    turntableTag.textContent = '360°';
+    const tier = heroTierForSlot(selectedChar.slotIndex);
+    turntableTag.textContent = tier && resolveEffectiveKartStyle(save.renderSettings, this.packManager.getMode()) === '3d'
+      ? HERO_TIER_NAMES[tier] : '360°';
     const turntableCanvas = document.createElement('canvas');
     turntableCanvas.width = SPRITESHEET_CONFIG.cellSize;
     turntableCanvas.height = SPRITESHEET_CONFIG.cellSize;
@@ -1824,35 +1783,7 @@ export class MenusManager {
     scLabel.textContent = 'Speed class';
     detail.appendChild(scLabel);
 
-    const scTabs = document.createElement('div');
-    scTabs.className = 'kk-tabs';
-    scTabs.setAttribute('data-nav-tabs', 'true');
-    for (const sc of SPEED_CLASSES) {
-      const btn = document.createElement('button');
-      btn.className = `kk-btn kk-btn-sm kk-cc-pill cc-${sc.id}${save.selectedSpeedClass === sc.id ? ' kk-btn-active' : ''}`;
-      btn.setAttribute('data-nav-id', `char-sc-${sc.id}`);
-      btn.textContent = sc.label;
-      btn.onclick = () => {
-        this.cb.playUiSound('toggle');
-        this.cb.selectSpeedClass(sc.id);
-        this.rerenderPreservingFocus({ ...save, selectedSpeedClass: sc.id });
-      };
-      scTabs.appendChild(btn);
-    }
-    detail.appendChild(scTabs);
-
-    // Mirror Mode toggle
-    const mirrorBtn = document.createElement('button');
-    mirrorBtn.className = `kk-btn kk-btn-sm${this.selectedMirror ? ' kk-btn-active' : ''}`;
-    mirrorBtn.setAttribute('data-nav-id', 'char-mirror');
-    mirrorBtn.style.marginTop = '4px';
-    mirrorBtn.textContent = this.selectedMirror ? '⇄ MIRROR MODE: ON' : '⇄ MIRROR MODE: OFF';
-    mirrorBtn.onclick = () => {
-      this.cb.playUiSound('toggle');
-      this.selectedMirror = !this.selectedMirror;
-      this.rerenderPreservingFocus(save);
-    };
-    detail.appendChild(mirrorBtn);
+    detail.appendChild(this.raceSettings(save, 'char'));
 
     charLayout.appendChild(grid);
     charLayout.appendChild(detail);
@@ -1906,7 +1837,7 @@ export class MenusManager {
     shell.appendChild(header);
     shell.appendChild(body);
     shell.appendChild(footer);
-    this.overlay.appendChild(shell);
+    this.stage.appendChild(shell);
 
     // Start live 360° 25-angle turntable AFTER canvas is mounted in DOM
     this.startCharacterTurntable(selectedChar, turntableCanvas, save);
@@ -1916,8 +1847,50 @@ export class MenusManager {
   // 4. CUP SELECT (with Live Era Filter Counts)
   // ---------------------------------------------------------------------------
 
+  private raceSettings(save: SaveData, prefix: 'char' | 'cup' | 'track'): HTMLDivElement {
+    const settings = document.createElement('div');
+    settings.className = 'kk-race-settings';
+    const group = (label: string) => {
+      const tabs = document.createElement('div');
+      tabs.className = 'kk-tabs';
+      tabs.setAttribute('role', 'group');
+      tabs.setAttribute('aria-label', label);
+      tabs.setAttribute('data-nav-tabs', 'true');
+      settings.appendChild(tabs);
+      return tabs;
+    };
+    const choice = (tabs: HTMLElement, id: string, label: string, active: boolean, select: () => void) => {
+      const btn = document.createElement('button');
+      btn.className = 'kk-btn kk-btn-sm' + (active ? ' kk-btn-active' : '');
+      btn.setAttribute('data-nav-id', prefix + '-' + id);
+      btn.setAttribute('aria-pressed', String(active));
+      btn.textContent = label;
+      btn.onclick = () => {
+        this.cb.playUiSound('toggle');
+        select();
+      };
+      tabs.appendChild(btn);
+    };
+    const speeds = group('Speed class');
+    for (const sc of SPEED_CLASSES) {
+      choice(speeds, 'sc-' + sc.id, sc.label, save.selectedSpeedClass === sc.id, () => {
+        this.cb.selectSpeedClass(sc.id);
+        this.rerenderPreservingFocus({ ...save, selectedSpeedClass: sc.id });
+      });
+    }
+    const direction = group('Direction');
+    for (const mirror of [false, true]) {
+      const label = mirror ? 'Mirror' : 'Normal';
+      choice(direction, label.toLowerCase(), label, this.selectedMirror === mirror, () => {
+        this.selectedMirror = mirror;
+        this.rerenderPreservingFocus(save);
+      });
+    }
+    return settings;
+  }
+
   private renderCupSelect(save: SaveData): void {
-    this.overlay.innerHTML = '';
+    this.stage.innerHTML = '';
     const shell = document.createElement('div');
     shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
@@ -1971,7 +1944,8 @@ export class MenusManager {
       };
       tabs.appendChild(btn);
     }
-    header.appendChild(tabs);
+    const filters = this.raceSettings(save, 'cup');
+    filters.prepend(tabs);
 
     const body = document.createElement('div');
     body.className = 'kk-screen-body';
@@ -2038,7 +2012,7 @@ export class MenusManager {
         </div>
         <ol class="kk-cup-tracks">${trackListHtml}</ol>
         <div class="kk-cup-foot">
-          <span class="kk-pill${trophy === 'none' ? ' kk-medal-none' : ` kk-medal-${trophy}`}" title="${modeName} trophy">${icon('cup')} ${trophy === 'none' ? 'Not won yet' : `${formatTrophyLabel(trophy)} trophy`}</span>
+          <strong>${modeName}</strong>
           <span class="kk-pill" title="Trophies won across all ${SPEED_CLASSES.length} speed classes, standard and mirror">${icon('star')} ${earnedClassCount}/${classesPerCup} trophies</span>
         </div>
       `;
@@ -2087,10 +2061,10 @@ export class MenusManager {
       })
     );
 
-    shell.appendChild(header);
+    shell.append(header, filters);
     shell.appendChild(body);
     shell.appendChild(footer);
-    this.overlay.appendChild(shell);
+    this.stage.appendChild(shell);
   }
 
   // ---------------------------------------------------------------------------
@@ -2098,7 +2072,7 @@ export class MenusManager {
   // ---------------------------------------------------------------------------
 
   private renderTrackSelect(save: SaveData): void {
-    this.overlay.innerHTML = '';
+    this.stage.innerHTML = '';
     const shell = document.createElement('div');
     shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
@@ -2117,7 +2091,7 @@ export class MenusManager {
 
     const filtered =
       this.trackEraFilter === 'all'
-        ? TRACKS
+        ? [...TRACKS]
         : TRACKS.filter((t) => t.era === this.trackEraFilter);
 
     const header = document.createElement('div');
@@ -2132,7 +2106,7 @@ export class MenusManager {
     const tabs = document.createElement('div');
     tabs.className = 'kk-tabs';
     tabs.setAttribute('data-nav-tabs', 'true');
-    const filters: Array<{ id: EraId | 'all'; label: string; count: number }> = [
+    const trackFilters: Array<{ id: EraId | 'all'; label: string; count: number }> = [
       { id: 'all', label: 'ALL', count: TRACKS.length },
       ...ERA_ORDER.map((era) => ({
         id: era as EraId | 'all',
@@ -2140,7 +2114,7 @@ export class MenusManager {
         count: trackEraCounts[era],
       })),
     ];
-    for (const f of filters) {
+    for (const f of trackFilters) {
       const btn = document.createElement('button');
       btn.className = `kk-btn kk-btn-sm${this.trackEraFilter === f.id ? ' kk-btn-active' : ''}`;
       btn.setAttribute('data-nav-id', `track-era-${f.id}`);
@@ -2153,7 +2127,8 @@ export class MenusManager {
       };
       tabs.appendChild(btn);
     }
-    header.appendChild(tabs);
+    const filters = this.raceSettings(save, 'track');
+    filters.prepend(tabs);
 
     const body = document.createElement('div');
     body.className = 'kk-screen-body';
@@ -2180,6 +2155,7 @@ export class MenusManager {
       grid.appendChild(empty);
     }
 
+    filtered.sort((a, b) => ERA_ORDER.indexOf(a.era) - ERA_ORDER.indexOf(b.era));
     for (let ti = 0; ti < filtered.length; ti++) {
       const tr = filtered[ti];
       const recKey = trackRecordKey(tr.id, this.selectedMirror);
@@ -2192,7 +2168,13 @@ export class MenusManager {
       const cupName = getCupDef(tr.cupId).name;
 
       const card = document.createElement('div');
-      card.className = 'kk-card';
+      card.className = `kk-card kk-track-card kk-era-${tr.era}`;
+      if (!ti || filtered[ti - 1].era !== tr.era) {
+        const divider = document.createElement('h3');
+        divider.className = 'kk-era-heading kk-era-' + tr.era;
+        divider.textContent = ERA_LABELS[tr.era];
+        grid.appendChild(divider);
+      }
       card.innerHTML = `
         <div class="kk-swatch-bar">
           <span style="background:${tr.theme.skyTop};"></span>
@@ -2208,17 +2190,18 @@ export class MenusManager {
           <span class="kk-pill kk-pill-${tr.era}" style="white-space:nowrap;">${ERA_LABELS[tr.era]}</span>
         </div>
         <div class="kk-card-meta">
-          <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-            <span>Par: <strong style="font-family:var(--kk-font-mono);color:#ffd43b;">${formatRaceTime(tr.parTimeSec)}</strong></span>
-            <span>Best: <strong style="font-family:var(--kk-font-mono);color:#ffffff;">${rec?.bestRaceSec ? formatRaceTime(rec.bestRaceSec) : '--:--.--'}</strong></span>
+          <div class="kk-records">
+            <span>Best Race<strong>${rec?.bestRaceSec ? formatRaceTime(rec.bestRaceSec) : '--:--.--'}</strong></span>
+            <span>Best Lap<strong>${rec?.bestLapSec ? formatRaceTime(rec.bestLapSec) : '--:--.--'}</strong></span>
           </div>
-          <div>Best Lap: <strong style="font-family:var(--kk-font-mono);color:#8beeff;">${rec?.bestLapSec ? formatRaceTime(rec.bestLapSec) : '--:--.--'}</strong></div>
+          <div>Par <strong>${formatRaceTime(tr.parTimeSec)}</strong>
+            ${isTT ? `<span class="kk-pill ${hasGhost ? 'kk-pill-ultra64' : 'kk-medal-none'}">${icon('ghost')} ${hasGhost ? 'GHOST READY' : 'NO GHOST'}</span>` : ''}
+          </div>
           <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:2px;">
             <span class="kk-pill${rec?.firstPlaceMet ? ' kk-medal-gold' : ' kk-medal-none'}">${rec?.firstPlaceMet ? '1ST ✓' : '1ST'}</span>
             <span class="kk-pill${parBeat ? ' kk-medal-gold' : ' kk-medal-none'}">${parBeat ? 'PAR ✓' : 'PAR'}</span>
             <span class="kk-pill${rec?.ringGoalMet ? ' kk-medal-gold' : ' kk-medal-none'}">RINGS ${tr.ringQuota}${rec?.ringGoalMet ? ' ✓' : ''}</span>
             <span class="kk-pill${rec?.shroomGoalMet ? ' kk-medal-gold' : ' kk-medal-none'}">SHROOMS ${tr.goldenShroomQuota}${rec?.shroomGoalMet ? ' ✓' : ''}</span>
-            ${isTT && hasGhost ? '<span class="kk-pill kk-pill-ultra64">GHOST ✓</span>' : ''}
           </div>
         </div>
       `;
@@ -2274,10 +2257,10 @@ export class MenusManager {
       })
     );
 
-    shell.appendChild(header);
+    shell.append(header, filters);
     shell.appendChild(body);
     shell.appendChild(footer);
-    this.overlay.appendChild(shell);
+    this.stage.appendChild(shell);
   }
 
   // ---------------------------------------------------------------------------
@@ -2285,7 +2268,7 @@ export class MenusManager {
   // ---------------------------------------------------------------------------
 
   private renderBattleSelect(save: SaveData): void {
-    this.overlay.innerHTML = '';
+    this.stage.innerHTML = '';
     const shell = document.createElement('div');
     shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
@@ -2503,7 +2486,7 @@ export class MenusManager {
     shell.appendChild(descBar);
     shell.appendChild(body);
     shell.appendChild(footer);
-    this.overlay.appendChild(shell);
+    this.stage.appendChild(shell);
   }
 
   // ---------------------------------------------------------------------------
@@ -2511,7 +2494,7 @@ export class MenusManager {
   // ---------------------------------------------------------------------------
 
   private renderMissionSelect(save: SaveData): void {
-    this.overlay.innerHTML = '';
+    this.stage.innerHTML = '';
     const shell = document.createElement('div');
     shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
@@ -2637,7 +2620,9 @@ export class MenusManager {
           : `${m.targetCount}`;
 
       const card = document.createElement('div');
-      card.className = 'kk-card';
+      card.className = 'kk-card kk-mission-card';
+      card.style.setProperty('--era-a', typeStyle.border);
+      const medals = ['bronze', 'silver', 'gold', 'master'] as const;
 
       const head = document.createElement('div');
       head.className = 'kk-card-head';
@@ -2648,7 +2633,7 @@ export class MenusManager {
       left.innerHTML = `
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <span style="font-size:11px;font-weight:900;color:var(--kk-cyan);">MISSION #${String(m.index + 1).padStart(2, '0')}</span>
-          <span class="kk-pill" style="font-size:10px;padding:2px 7px;--edge:${typeStyle.border};color:${typeStyle.color};background:${typeStyle.bg};">${typeLabel}</span>
+          <span class="kk-pill" style="font-size:10px;padding:2px 7px;--edge:${typeStyle.border};color:${typeStyle.color};background:${typeStyle.bg};">${icon(m.missionType === 'bossFight' ? 'crown' : 'target')} ${typeLabel}</span>
         </div>
         <h3 class="kk-card-title">${escapeHtml(m.title)}</h3>
       `;
@@ -2664,9 +2649,11 @@ export class MenusManager {
       meta.innerHTML = `
         <div>${escapeHtml(m.description)}</div>
         <div>Venue: <strong>${escapeHtml(venueName)}</strong> • <strong>${scLabel}</strong></div>
-        <div>Driver: <strong>${escapeHtml(ch.displayName)}</strong> • Target: <strong>${escapeHtml(targetText)}</strong> • Limit: <strong>${m.timeLimitSec}s</strong></div>
-        <div style="font-size:11px;font-family:var(--kk-font-mono);color:#c4d4f5;">BRZ ≤${m.medalTimesSec.bronze}s • SLV ≤${m.medalTimesSec.silver}s • GLD ≤${m.medalTimesSec.gold}s • MST ≤${m.medalTimesSec.master}s</div>
-        <div style="margin-top:2px;"><span class="kk-pill kk-medal-${medal}">${icon('star')} MEDAL: ${formatTrophyLabel(medal)}</span></div>
+        <div>Driver: <strong>${escapeHtml(ch.displayName)}</strong> • Target: <strong>${escapeHtml(targetText)}</strong></div>
+        <span class="kk-pill kk-target-time">${icon('clock')} Time limit ${m.timeLimitSec}s</span>
+        <div class="kk-medal-slots">${medals.map(rank =>
+          `<span class="kk-medal-${rank}${rank === medal ? ' is-earned' : ''}">${rank === medal ? icon('star') : ''}${rank}<b>≤${m.medalTimesSec[rank]}s</b></span>`
+        ).join('')}</div>
       `;
 
       const startBtn = document.createElement('button');
@@ -2675,7 +2662,7 @@ export class MenusManager {
       if (mi === 0) {
         startBtn.setAttribute('data-nav-primary', 'true');
       }
-      startBtn.textContent = 'START MISSION';
+      startBtn.innerHTML = icon('play') + ' LAUNCH';
       startBtn.onclick = () => {
         this.cb.playUiSound('confirm');
         this.cb.startMission(m.id);
@@ -2714,7 +2701,7 @@ export class MenusManager {
     shell.appendChild(filterTabs);
     shell.appendChild(body);
     shell.appendChild(footer);
-    this.overlay.appendChild(shell);
+    this.stage.appendChild(shell);
   }
 
   // ---------------------------------------------------------------------------
@@ -2722,7 +2709,7 @@ export class MenusManager {
   // ---------------------------------------------------------------------------
 
   private renderPaused(): void {
-    this.overlay.innerHTML = '';
+    this.stage.innerHTML = '';
     const modal = document.createElement('div');
     modal.className = `kk-modal-center${this.animateNextRender ? ' is-entering' : ''}`;
     modal.innerHTML = `
@@ -2793,7 +2780,7 @@ export class MenusManager {
       })
     );
 
-    this.overlay.appendChild(modal);
+    this.stage.appendChild(modal);
   }
 
   // ---------------------------------------------------------------------------
@@ -2801,7 +2788,7 @@ export class MenusManager {
   // ---------------------------------------------------------------------------
 
   private renderOptions(save: SaveData): void {
-    this.overlay.innerHTML = '';
+    this.stage.innerHTML = '';
     const shell = document.createElement('div');
     shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
@@ -2825,22 +2812,20 @@ export class MenusManager {
       choices: Array<{ value: T; label: string }>,
       active: T,
       onPick: (val: T) => void,
-      opts?: { markTabs?: boolean; markFirstPrimary?: boolean }
+      opts?: { primary?: boolean }
     ): HTMLDivElement => {
       const row = document.createElement('div');
       row.className = 'kk-opt-row';
       row.innerHTML = `<span>${label}</span>`;
       const wrap = document.createElement('div');
       wrap.className = 'kk-tabs';
-      if (opts?.markTabs) {
-        wrap.setAttribute('data-nav-tabs', 'true');
-      }
+      wrap.setAttribute('data-nav-tabs', 'true');
       for (let i = 0; i < choices.length; i++) {
         const ch = choices[i];
         const b = document.createElement('button');
         b.className = `kk-btn kk-btn-sm${ch.value === active ? ' kk-btn-active' : ''}`;
         b.setAttribute('data-nav-id', `${navPrefix}-${String(ch.value)}`);
-        if (opts?.markFirstPrimary && i === 0) {
+        if (opts?.primary && ch.value === active) {
           b.setAttribute('data-nav-primary', 'true');
         }
         b.textContent = ch.label;
@@ -3085,8 +3070,7 @@ export class MenusManager {
           { value: 'onehand', label: 'ONE-HAND / AUTO-GAS' },
         ],
         cs.gamepadPreset,
-        (gamepadPreset) => this.cb.onUpdateControllerSettings({ gamepadPreset }),
-        { markTabs: true, markFirstPrimary: true }
+        (gamepadPreset) => this.cb.onUpdateControllerSettings({ gamepadPreset })
       )
     );
 
@@ -3258,7 +3242,8 @@ export class MenusManager {
           { value: 120, label: '120 FPS' },
         ],
         rs.targetFps,
-        (targetFps) => this.cb.updateRenderSettings({ targetFps })
+        (targetFps) => this.cb.updateRenderSettings({ targetFps }),
+        { primary: true }
       )
     );
     dispSec.appendChild(
@@ -3439,7 +3424,7 @@ export class MenusManager {
       `${cap(kb.accelerate)}${cap(kb.brake)}${cap(kb.steerLeft)}${cap(kb.steerRight)} Drive`,
       `${cap(kb.hopDrift)} Hop / Drift`,
       `${cap(kb.useItem)} Use Item`,
-      `${cap(kb.lookBack)} Look Behind`,
+      `${cap(kb.lookBack)}${Object.values(kb).includes('KeyX') ? '' : cap('KeyX')} Look Behind`,
       `${cap(kb.cameraToggle)} Camera`,
     ]
       .map((item) => `<span class="kk-key-ref-item">${item}</span>`)
@@ -3473,10 +3458,11 @@ export class MenusManager {
     }
     kbSec.appendChild(kbGrid);
 
-    grid.appendChild(ctrlSec);
     grid.appendChild(dispSec);
     grid.appendChild(audSec);
+    kbSec.classList.add('kk-opt-section--wide');
     grid.appendChild(kbSec);
+    grid.appendChild(ctrlSec);
     body.appendChild(grid);
 
     const footer = document.createElement('div');
@@ -3495,7 +3481,7 @@ export class MenusManager {
       this.createPromptBar({
         hasBack: true,
         hasTabs: true,
-        tabsLabel: 'Preset',
+        tabsLabel: 'Setting',
         backLabel: 'Done',
         extraHint: 'Left/Right adjusts sliders',
       })
@@ -3503,7 +3489,7 @@ export class MenusManager {
 
     shell.appendChild(body);
     shell.appendChild(footer);
-    this.overlay.appendChild(shell);
+    this.stage.appendChild(shell);
   }
 
   // ---------------------------------------------------------------------------
@@ -3511,14 +3497,14 @@ export class MenusManager {
   // ---------------------------------------------------------------------------
 
   private renderRaceResults(save: SaveData): void {
-    this.overlay.innerHTML = '';
+    this.stage.innerHTML = '';
     const shell = document.createElement('div');
     shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
     const sum = this.lastFinishSummary;
     if (!sum) {
       shell.innerHTML = `<div class="kk-modal-center"><h2 class="kk-screen-title">RESULTS</h2></div>`;
-      this.overlay.appendChild(shell);
+      this.stage.appendChild(shell);
       return;
     }
 
@@ -3631,16 +3617,6 @@ export class MenusManager {
 
     body.appendChild(standings);
 
-    if (sum.newlyUnlockedIds.length > 0) {
-      const names = sum.newlyUnlockedIds.map((id) => getCharacterDef(id).displayName).join(', ');
-      const unlockBanner = document.createElement('div');
-      unlockBanner.className = 'kk-pack-bar';
-      unlockBanner.style.marginTop = '12px';
-      unlockBanner.style.setProperty('--edge', '#ffd43b');
-      unlockBanner.innerHTML = `<strong style="color:#ffd43b;">${icon('star')} NEW RACER UNLOCKED: ${escapeHtml(names)}!</strong>`;
-      body.appendChild(unlockBanner);
-    }
-
     const footer = document.createElement('div');
     footer.className = 'kk-screen-footer';
 
@@ -3707,7 +3683,7 @@ export class MenusManager {
     shell.appendChild(header);
     shell.appendChild(body);
     shell.appendChild(footer);
-    this.overlay.appendChild(shell);
+    this.stage.appendChild(shell);
 
     // Trigger celebratory confetti canvas for top-3 race finishes, Time Trials, Battle wins, and Mission Complete!
     const humanTop3 = state.karts.some((k) => k.isHuman && k.rank <= 3);
@@ -3729,7 +3705,7 @@ export class MenusManager {
   // ---------------------------------------------------------------------------
 
   private renderCupPodium(save: SaveData): void {
-    this.overlay.innerHTML = '';
+    this.stage.innerHTML = '';
     const shell = document.createElement('div');
     shell.className = `kk-screen-shell${this.animateNextRender ? ' is-entering' : ''}`;
 
@@ -3818,7 +3794,7 @@ export class MenusManager {
       row.innerHTML = `
         <span class="kk-rank-badge${rankClass}" aria-label="${ord.num}${ord.suffix} place"><b>${ord.num}</b><i>${ord.suffix}</i></span>
         <span class="kk-standing-portrait"></span>
-        <span class="kk-standing-name">${escapeHtml(e.displayName)}</span>
+        <span class="kk-standing-name">${escapeHtml(e.displayName)}${e.isHuman ? ` <span class="kk-pill kk-medal-gold">P${e.slot + 1}</span>` : ''}</span>
         <span class="kk-standing-stat"></span>
         <span class="kk-standing-points">${e.points} <small>pts</small></span>
       `;
@@ -3877,7 +3853,7 @@ export class MenusManager {
     shell.appendChild(header);
     shell.appendChild(body);
     shell.appendChild(footer);
-    this.overlay.appendChild(shell);
+    this.stage.appendChild(shell);
 
     if (turntable && stageCanvas && racers.length) {
       stageCanvas.className = 'kk-podium-model';
@@ -3899,7 +3875,7 @@ export class MenusManager {
   // ---------------------------------------------------------------------------
 
   private renderTrophyRoom(save: SaveData): void {
-    this.overlay.innerHTML = '';
+    this.stage.innerHTML = '';
 
     const maxCupTrophies = CUPS.length * SPEED_CLASSES.length * 2;
     const cupCount = Object.values(save.cupTrophies).filter((r) => r !== 'none').length;
@@ -3950,7 +3926,7 @@ export class MenusManager {
       this.cb.playUiSound('back');
       this.cb.navigate('title');
     };
-    topBar.appendChild(backBtn);
+    topBar.prepend(backBtn);
 
     const bottom = document.createElement('div');
     bottom.className = 'kk-trophy-bottom';
@@ -4049,8 +4025,8 @@ export class MenusManager {
       })
     );
 
-    this.overlay.appendChild(topBar);
-    this.overlay.appendChild(bottom);
+    this.stage.appendChild(topBar);
+    this.stage.appendChild(bottom);
 
     if (activeStripBtn && typeof activeStripBtn.scrollIntoView === 'function') {
       activeStripBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });

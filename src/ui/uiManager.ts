@@ -110,7 +110,7 @@ export class UiManager {
     return this.menus.isRebinding();
   }
 
-  showScreen(screen: UiScreenId, save: SaveData, packStatus?: PackManagerStatus): void {
+  showScreen(screen: UiScreenId, save: SaveData, packStatus?: PackManagerStatus, instant = false): void {
     const showHud = screen === 'racing' || screen === 'paused';
     this.hud.setVisible(showHud);
     this.touchControls.setRacingVisible(screen === 'racing');
@@ -118,7 +118,7 @@ export class UiManager {
       this.touchControls.resetInput();
     }
     this.hud.setTouchOverlayActive(this.touchControls.isVisible());
-    this.menus.showScreen(screen, save, packStatus);
+    this.menus.showScreen(screen, save, packStatus, instant);
     this.syncDrawerSettings(save);
   }
 

@@ -11,7 +11,8 @@ import { KartModelManager, resolveEffectiveKartStyle } from '../src/render/kartM
 import { KartTurntable } from '../src/render/kartTurntable.js';
 import { TrophyRoomScene } from '../src/render/trophyScene.js';
 import { CUP_PREVIEW_KEYS, arenaMapSvg, cupPreviewSrc, icon } from '../src/ui/icons.js';
-import { ARENAS, CUPS } from '../src/data/index.js';
+import { GamepadNavigator } from '../src/ui/gamepadNav.js';
+import { ARENAS, CUPS, MISSIONS, TRACKS } from '../src/data/index.js';
 import {
   HUD_LEGACY_PX, HUD_SIZES, HUD_UNIT_CSS, hudPx, hudUnitPx, injectArcadeStyles,
 } from '../src/ui/styles.js';
@@ -34,7 +35,20 @@ class FakeEl {
   getAttribute(k: string) { return this.attrs[k] ?? null; }
   removeAttribute(k: string) { delete this.attrs[k]; }
   addEventListener() {} removeEventListener() {}
-  querySelector() { return null; } querySelectorAll() { return []; }
+  inert = false;
+  onclick = () => {};
+  contains() { return false; }
+  getAnimations() { return []; }
+  replaceChildren() { this.children = []; }
+  control(id: string): FakeEl {
+    const queue: FakeEl[] = [this];
+    for (const el of queue) {
+      if (el.attrs['data-nav-id'] === id) return el;
+      queue.push(...el.children.filter(c => c instanceof FakeEl));
+    }
+    throw Error('Missing control ' + id);
+  }
+  querySelector(selector: string) { return selector === '.kk-standing-portrait' ? new FakeEl('span') : null; } querySelectorAll() { return []; }
   getContext() { return null; } focus() {} remove() {}
   getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 }; }
   /** Everything a player could read: markup, text, labels. */
@@ -75,7 +89,7 @@ function fakeMenus(extra: Record<string, unknown> = {}) {
   const overlay = new FakeEl('div');
   const cb = new Proxy({}, { get: () => vi.fn() });
   const menu = Object.assign(Object.create(MenusManager.prototype), {
-    overlay, cb, animateNextRender: false, fullscreenBtns: [], promptBarOpts: {},
+    overlay, stage: overlay, cb, animateNextRender: false, fullscreenBtns: [], promptBarOpts: {},
     lastPackStatus: { mode: 'builtin', customAvailable: false, missing: [], loaded: [] },
     lastInputStatus: { activeDevice: 'keyboard', activeGlyphFamily: 'generic', connectedControllers: [] },
     packManager: { getMode: () => 'builtin', getStatus: () => ({ mode: 'builtin' }) },
@@ -374,6 +388,179 @@ describe('Nintendo HUD sizing', () => {
   });
 });
 
+describe('Stadium menus', () => {
+  it('ships the full-size curtain within its download budget', () => {
+    const bytes = readFileSync('public/ui/title-banner.webp');
+    expect(webpSize(bytes)).toEqual({ width: 1920, height: 1080 });
+    expect(bytes.length).toBeLessThanOrEqual(260_000);
+  });
+
+  it('hands off focus and hit testing before the shutter moves, including instant warps', () => {
+    const doc = fakeDocument();
+    vi.stubGlobal('document', doc);
+    const curtain = new FakeEl('div');
+    const stage = new FakeEl('div');
+    const toggle = vi.spyOn(curtain.classList, 'toggle');
+    const { menu } = fakeMenus({ stage, curtain });
+    for (const instant of [false, true]) {
+      menu.setCurtain(false, instant);
+      expect(toggle).toHaveBeenLastCalledWith('is-rolled-up', true);
+      expect(curtain.style.pointerEvents).toBe('none');
+      expect(curtain.getAttribute('aria-hidden')).toBe('true');
+      expect(curtain.inert).toBe(true);
+      expect(stage.inert).toBe(false);
+      menu.setCurtain(true, instant);
+      expect(toggle).toHaveBeenLastCalledWith('is-rolled-up', false);
+      expect(curtain.style.pointerEvents).toBe('auto');
+      expect(curtain.getAttribute('aria-hidden')).toBe('false');
+      expect(curtain.inert).toBe(false);
+      expect(stage.inert).toBe(true);
+    }
+    injectArcadeStyles();
+    const css = doc.head.children[0].textContent;
+    expect(css).toContain('transform: translate3d(0, -100%, 0)');
+    expect(css).toContain('transition: transform 380ms');
+    expect(css).toMatch(/prefers-reduced-motion: reduce\) \{\s*\.kk-menu-overlay \*[^}]*transition: none/);
+  });
+
+  it('keeps the four mode cards, utilities, live pack action and player selector wired', () => {
+    vi.stubGlobal('document', fakeDocument());
+    const save = createDefaultSaveData();
+    const curtain = new FakeEl('div');
+    const cb = { navigate: vi.fn(), playUiSound: vi.fn(), selectTrophyCharacter: vi.fn(),
+      onToggleFullscreen: vi.fn(), setPackMode: vi.fn() };
+    const folderInput = { click: vi.fn() };
+    const { menu } = fakeMenus({ curtain, cb, folderInput, splitHumanCount: 1,
+      nav: { getFocusedElement: vi.fn(), setFocusedElement: vi.fn() },
+      rerenderPreservingFocus: vi.fn() });
+    menu.renderTitle(save);
+    const routes = { gp: 'characterSelect', quick: 'characterSelect', tt: 'characterSelect',
+      battle: 'battleSelect', missions: 'missionSelect', trophy: 'trophyRoom', options: 'options', split: 'modeSelect' };
+    for (const [id, screen] of Object.entries(routes)) {
+      curtain.control('title-' + id).onclick();
+      expect(cb.navigate).toHaveBeenLastCalledWith(screen);
+    }
+    curtain.control('title-fullscreen').onclick();
+    expect(cb.onToggleFullscreen).toHaveBeenCalledOnce();
+    expect(curtain.control('title-manage').title).toBe('Manage Art Packs');
+    for (const count of [1, 2, 3, 4]) {
+      curtain.control('title-p-' + count).onclick();
+      curtain.control('title-gp').onclick();
+      expect(menu.splitHumanCount).toBe(count);
+      curtain.control('title-battle').onclick();
+      expect(menu.battlePlayers).toBe(count);
+    }
+    curtain.control('title-tt').onclick();
+    expect(menu.splitHumanCount).toBe(1);
+    curtain.control('title-art-pack').onclick();
+    expect(folderInput.click).toHaveBeenCalledOnce();
+    for (const mode of ['builtin', 'custom']) {
+      curtain.replaceChildren();
+      menu.lastPackStatus = { mode, customAvailable: true };
+      menu.renderTitle(save);
+      const pack = curtain.control('title-art-pack');
+      expect(pack.innerHTML).toContain(mode === 'builtin' ? 'USE CUSTOM PACK' : 'USE BUILT-IN ART');
+      pack.onclick();
+      expect(cb.setPackMode).toHaveBeenLastCalledWith(mode === 'builtin' ? 'custom' : 'builtin');
+    }
+  });
+
+  it('passes speed and direction through to launches and exposes both kart styles', () => {
+    vi.stubGlobal('document', fakeDocument());
+    const save = createDefaultSaveData();
+    const cb = { playUiSound: vi.fn(), selectSpeedClass: vi.fn(), startTimeTrial: vi.fn(),
+      updateRenderSettings: vi.fn() };
+    const { menu, overlay } = fakeMenus({ cb, destination: 'timeTrial', trackEraFilter: 'all',
+      selectedCharactersBySlot: [save.selectedCharacterId], selectedMirror: false,
+      rerenderPreservingFocus: vi.fn() });
+    for (const prefix of ['char', 'cup', 'track']) {
+      const settings = menu.raceSettings(save, prefix);
+      for (const i of [0, 1, 2, 3]) {
+        settings.control(prefix + '-sc-' + i).onclick();
+        expect(cb.selectSpeedClass).toHaveBeenLastCalledWith(i);
+      }
+      settings.control(prefix + '-normal').onclick();
+      expect(menu.selectedMirror).toBe(false);
+      settings.control(prefix + '-mirror').onclick();
+      expect(menu.selectedMirror).toBe(true);
+    }
+    menu.renderTrackSelect({ ...save, selectedSpeedClass: 3 });
+    overlay.control('track-' + TRACKS[0].id).onclick();
+    expect(cb.startTimeTrial).toHaveBeenCalledWith(TRACKS[0].id, {
+      characterId: save.selectedCharacterId, speedClass: 3, mirror: true,
+    });
+    expect(overlay.dump().match(/Best Race/g)).toHaveLength(48);
+    menu.renderOptions(save);
+    for (const kartStyle of ['2d', '3d']) {
+      overlay.control('opt-kart-style-' + kartStyle).onclick();
+      expect(cb.updateRenderSettings).toHaveBeenLastCalledWith({ kartStyle });
+    }
+    expect(overlay.dump()).toMatch(/>X<\/span> Look Behind/);
+  });
+
+  it('keeps horizontal navigation on the mode row even when utilities are closer', () => {
+    vi.stubGlobal('HTMLInputElement', class {});
+    vi.stubGlobal('HTMLSelectElement', class {});
+    const tile = (left: number, top: number, width: number, height: number) => {
+      const btn = new FakeEl('button');
+      btn.getBoundingClientRect = () => ({ left, top, width, height, right: left + width, bottom: top + height });
+      return Object.assign(btn, { isConnected: true, click: vi.fn() }) as unknown as HTMLElement;
+    };
+    const gp = tile(0, 0, 280, 120);
+    const tt = tile(300, 0, 280, 120);
+    const quick = tile(145, 140, 102, 38);
+    const root = Object.assign(new FakeEl('div'), { contains: () => true });
+    const nav = new GamepadNavigator(root as unknown as HTMLElement);
+    vi.spyOn(nav, 'getFocusableElements').mockReturnValue([gp, tt, quick]);
+    nav.setFocusedElement(gp);
+    nav.handleAction('right');
+    nav.handleAction('confirm');
+    expect(tt.click).toHaveBeenCalledOnce();
+    nav.handleAction('left');
+    expect(nav.getFocusedElement()).toBe(gp);
+    nav.handleAction('down');
+    expect(nav.getFocusedElement()).toBe(quick);
+  });
+
+  it('gives every mission four thresholds, a time limit and a launch action', () => {
+    vi.stubGlobal('document', fakeDocument());
+    const cb = { playUiSound: vi.fn(), startMission: vi.fn() };
+    const { menu, overlay } = fakeMenus({ cb, missionTypeFilter: 'all',
+      getPreviewClone: () => new FakeEl('canvas') });
+    menu.renderMissionSelect(createDefaultSaveData());
+    const text = overlay.dump();
+    expect(text.match(/kk-target-time/g)).toHaveLength(16);
+    for (const medal of ['bronze', 'silver', 'gold', 'master']) {
+      expect(text.match(new RegExp('kk-medal-' + medal, 'g'))).toHaveLength(16);
+    }
+    for (const mission of MISSIONS) {
+      overlay.control('mission-' + mission.id).onclick();
+      expect(cb.startMission).toHaveBeenLastCalledWith(mission.id);
+    }
+  });
+
+  it('builds eight compact ribbons with both record chips and the local player badge', () => {
+    const doc = fakeDocument();
+    vi.stubGlobal('document', doc);
+    const karts = CHARACTERS.slice(0, 8).map((c, i) => ({
+      characterId: c.id, displayName: c.displayName, rank: i + 1, isHuman: i === 1,
+      humanIndex: 0, rings: 0, goldenShrooms: 0, finishTimeSec: 90 + i,
+    }));
+    const { menu, overlay } = fakeMenus({ startConfetti: vi.fn(), lastFinishSummary: {
+      mode: 'quickRace', state: { karts }, isNewBestRace: true, isNewBestLap: true, newlyUnlockedIds: [],
+    } });
+    menu.renderRaceResults(createDefaultSaveData());
+    const text = overlay.dump();
+    expect(text).toContain('NEW RECORD!');
+    expect(text).toContain('NEW BEST LAP!');
+    expect(text).toContain('>P1</span>');
+    expect([...text.matchAll(/aria-label="(\d\w\w) place"/g)].map(m => m[1]))
+      .toEqual(['1ST','2ND','3RD','4TH','5TH','6TH','7TH','8TH']);
+    injectArcadeStyles();
+    expect(doc.head.children[0].textContent).toMatch(/\.kk-menu-overlay \.kk-standing \{[^}]*min-height: 0;[^}]*padding: 2px/);
+  });
+});
+
 describe('Nintendo menus', () => {
   it('ships one light 16:9 in-engine biome postcard per cup', () => {
     expect(CUPS).toHaveLength(12);
@@ -425,6 +612,9 @@ describe('Nintendo menus', () => {
     }
     expect(text).not.toMatch(/Obstacles:|Size:|Pads:/);
     expect(text).toContain('BATTLE! 1P');
+    for (const mode of ['elimination', 'relic', 'gloveKO']) {
+      expect(overlay.control('battle-mode-' + mode)).toBeDefined();
+    }
   });
 
   it('keeps Classic 60 Hz Snap out of main Options and in the F9 Playtest Drawer', () => {

@@ -709,7 +709,7 @@ export class GameApp {
   // Screen Navigation
   // ---------------------------------------------------------------------------
 
-  private openScreen(screen: UiScreenId): void {
+  private openScreen(screen: UiScreenId, instant = false): void {
     const save = this.saveManager.getData();
 
     if (screen === 'title') {
@@ -722,7 +722,7 @@ export class GameApp {
         this.audio.pauseEngine();
         this.audio.setMusicContext('title');
       }
-      this.ui.showScreen('title', save, this.packManager.getStatus());
+      this.ui.showScreen('title', save, this.packManager.getStatus(), instant);
       this.forceRenderNext = true;
       return;
     }
@@ -732,7 +732,7 @@ export class GameApp {
       this.audio.pauseEngine();
       this.audio.setMusicContext('trophy');
       this.renderer.loadTrophyRoomScene(save.cupTrophies, save.missionMedals);
-      this.ui.showScreen('trophyRoom', save, this.packManager.getStatus());
+      this.ui.showScreen('trophyRoom', save, this.packManager.getStatus(), instant);
       this.forceRenderNext = true;
       return;
     }
@@ -751,7 +751,7 @@ export class GameApp {
       }
       this.input.setRacingMode(true);
       this.audio.setGameplayPaused(false);
-      this.ui.showScreen('racing', save, this.packManager.getStatus());
+      this.ui.showScreen('racing', save, this.packManager.getStatus(), instant);
       this.forceRenderNext = true;
       return;
     }
@@ -760,7 +760,7 @@ export class GameApp {
       this.input.setRacingMode(false);
       this.audio.pauseEngine();
       this.audio.setGameplayPaused(true);
-      this.ui.showScreen('paused', save, this.packManager.getStatus());
+      this.ui.showScreen('paused', save, this.packManager.getStatus(), instant);
       this.forceRenderNext = true;
       return;
     }
@@ -769,7 +769,7 @@ export class GameApp {
     if (!this.isAttractMode) {
       this.audio.pauseEngine();
     }
-    this.ui.showScreen(screen, save, this.packManager.getStatus());
+    this.ui.showScreen(screen, save, this.packManager.getStatus(), instant);
     this.forceRenderNext = true;
   }
 
@@ -1564,7 +1564,7 @@ export class GameApp {
         }
       },
       openScreen: (screen) => {
-        this.openScreen(screen);
+        this.openScreen(screen, true);
       },
       forcePowerup: (powerupId: PowerupId, kartSlot = 0) => {
         if (!this.world) return;

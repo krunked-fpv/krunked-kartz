@@ -37,6 +37,18 @@ export function icon(name: keyof typeof shapes): string {
   return `<svg class="kk-icon" viewBox="0 0 16 16" fill="currentColor" fill-rule="evenodd" aria-hidden="true" focusable="false"><path d="${shapes[name]}"/></svg>`;
 }
 
+// Larger, rounded silhouettes for the four enamel mode buttons.
+const emblems = {
+  cup: '<path d="M10 7H4v4q0 8 10 9m16-13h6v4q0 8-10 9M20 25v7M12 35h16"/><path fill="currentColor" stroke="none" d="M9 4h22v8q0 13-11 15Q9 25 9 12Z"/>',
+  clock: '<circle cx="20" cy="23" r="14"/><path d="M16 3h8m-4 0v5m10 5 4-4m-14 6v8l6 3"/>',
+  burst: '<path fill="currentColor" stroke="none" d="M20 0l5 12 13-6-6 13 8 6-12 1 3 11-11-7-10 9 1-13-11-1 9-8L3 6l12 6Z"/>',
+  target: '<circle cx="19" cy="21" r="16"/><circle cx="19" cy="21" r="8"/><path d="M19 21 35 5m-5 0v5h6"/>',
+};
+
+export function modeEmblem(mode: keyof typeof emblems): string {
+  return `<svg class="kk-emblem" viewBox="-2 -2 44 44" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${emblems[mode]}</svg>`;
+}
+
 const INK = '#000';
 const HEX = /^#[0-9a-f]{3,8}$/i;
 

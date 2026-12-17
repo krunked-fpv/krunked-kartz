@@ -155,7 +155,7 @@ export function formatPromptGlyphs(
       nav: 'ARROWS',
       confirm: 'ENTER',
       back: 'ESC',
-      tabs: 'Q / E',
+      tabs: '[ / ]',
       start: 'ENTER',
       gas: 'W / ↑',
       brake: 'S / ↓',
@@ -172,7 +172,7 @@ export function formatPromptGlyphs(
     nav: 'ARROWS',
     confirm: 'ENTER',
     back: 'ESC',
-    tabs: 'Q / E',
+    tabs: '[ / ]',
     start: 'ENTER',
     gas: 'W / ↑',
     brake: 'S / ↓',
@@ -310,13 +310,14 @@ export class GamepadNavigator {
 
     if (opts.scroll !== false && typeof el.scrollIntoView === 'function') {
       try {
-        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        // Scroll the whole selection into view, including the preview above the CTA.
+        (el.closest('.kk-card') ?? el).scrollIntoView({ block: 'nearest', inline: 'nearest' });
       } catch {
         // Ignore environments without ScrollIntoViewOptions
       }
     }
 
-    if (opts.focusDom) {
+    if (opts.focusDom !== false) {
       try {
         el.focus({ preventScroll: true });
       } catch {
@@ -378,7 +379,7 @@ export class GamepadNavigator {
       if (el.getAttribute('data-nav-skip') === 'true') return false;
       if (el.hidden || el.getAttribute('aria-hidden') === 'true') return false;
       if (el.style.display === 'none' || el.style.visibility === 'hidden') return false;
-      if (el.closest('[hidden], [aria-hidden="true"]')) return false;
+      if (el.closest('[inert], [hidden], [aria-hidden="true"]')) return false;
       return true;
     });
 
@@ -566,7 +567,7 @@ export class GamepadNavigator {
   cycleTabs(delta: -1 | 1): boolean {
     const tabGroups = Array.from(
       this.container.querySelectorAll<HTMLElement>('[data-nav-tabs="true"]')
-    );
+    ).filter(group => !group.closest('[inert], [hidden], [aria-hidden="true"]'));
     if (tabGroups.length === 0) return false;
 
     const current = this.getFocusedElement();
@@ -621,6 +622,10 @@ export class GamepadNavigator {
     const dyDir = dir === 'down' ? 1 : dir === 'up' ? -1 : 0;
     const isHorizontal = dxDir !== 0;
 
+    // A narrow utility in the row below can be closer than the next big
+    // mode card. Keep left/right on this row whenever a neighbour exists.
+    let rowNeighbour: HTMLElement | null = null;
+    let rowDistance = Infinity;
     let bestCone: HTMLElement | null = null;
     let bestConeScore = Infinity;
 
@@ -654,6 +659,11 @@ export class GamepadNavigator {
       else if (dir === 'right') edgeDist = Math.max(0, r.left - fromRect.right);
       else edgeDist = Math.max(0, fromRect.left - r.right);
 
+      if (isHorizontal && perpOverlap > 2 && primary < rowDistance) {
+        rowNeighbour = cand;
+        rowDistance = primary;
+      }
+
       // Same-row / same-column cone check
       const inCone = perpOverlap > 2 || perpCenter <= primary * 1.45;
       if (inCone) {
@@ -677,6 +687,7 @@ export class GamepadNavigator {
       }
     }
 
+    if (rowNeighbour) return rowNeighbour;
     if (bestCone) return bestCone;
     if (bestHemisphere) return bestHemisphere;
 
