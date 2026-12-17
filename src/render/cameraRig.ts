@@ -1,9 +1,6 @@
 // ============================================================================
 // KRUNKED KARTZ — MULTI-PLAYER CHASE & COCKPIT CAMERA RIG
-// Implements CAMERA_CONFIG ground truth (48° base FOV, 62° boost, 44° brake,
-// behind-kart offset [0, 1.75, -7.15] with 15.8° pitch perspective, 12° drift
-// roll bank, 12° drift yaw look-ahead, smooth look-back flip & cockpit view)
-// enhanced with arcade tactile juice:
+// Close, kart-relative chase framing and instant rear view.
 //  - Boost launch punch: quick FOV kick + camera pull-back (`triggerBoostKick`),
 //    scaling non-linearly so Tier 3 / golden / trick landings hit hardest
 //  - Trick-landing punch passed in explicitly by the renderer (`triggerTrickLanding`)
@@ -45,7 +42,9 @@ interface PlayerCamState {
   currentYawAheadRad: number;
   yawAheadVel: number;
   shakeAmp: number;
-  lookBackBlend: number;
+  lookingBack: boolean;
+  previousMode: CameraViewMode | null;
+  previousDriftTier: number;
   // Impulse envelopes (critically-damped springs resting at 0)
   kickFov: number;
   kickFovVel: number;
@@ -70,8 +69,8 @@ const DEG2RAD = Math.PI / 180;
 const E = Math.E;
 
 // Spring stiffness (angular frequency, rad/s). Impulse peak occurs at t = 1 / omega.
-const OMEGA_KICK_FOV = 10; // FOV punch peaks at ~0.10 s
-const OMEGA_KICK_DIST = 6.5; // pull-back peaks at ~0.15 s, settles in ~0.8 s
+const OMEGA_KICK_FOV = 15; // peak at 67 ms
+const OMEGA_KICK_DIST = 10; // peak at 100 ms
 const OMEGA_FLINCH = 16;
 const OMEGA_DIP = 9;
 // Critically-damped settle to ~90% takes about 3.9 / omega seconds.
@@ -85,7 +84,9 @@ const OMEGA_YAW_AHEAD = 8;
 const RATE_YAW = 11.5;
 const RATE_POS = 18;
 const RATE_TARGET = 22;
-const RATE_LOOKBACK = 18;
+const CHASE_DISTANCE = 5.15;
+const CHASE_HEIGHT = 2.35;
+const DRIFT_BANK_DEG = 4;
 
 type TrickLandingKart = Pick<KartState, 'id' | 'trickLandingBoostPending' | 'grounded' | 'boostTimer'>;
 
@@ -141,7 +142,9 @@ export class CameraRig {
         currentYawAheadRad: 0,
         yawAheadVel: 0,
         shakeAmp: 0,
-        lookBackBlend: 0,
+        lookingBack: false,
+        previousMode: null,
+        previousDriftTier: 0,
         kickFov: 0,
         kickFovVel: 0,
         kickDist: 0,
@@ -173,7 +176,9 @@ export class CameraRig {
       s.currentYawAheadRad = 0;
       s.yawAheadVel = 0;
       s.shakeAmp = 0;
-      s.lookBackBlend = 0;
+      s.lookingBack = false;
+      s.previousMode = null;
+      s.previousDriftTier = 0;
       s.kickFov = 0;
       s.kickFovVel = 0;
       s.kickDist = 0;
@@ -225,8 +230,8 @@ export class CameraRig {
     if (!s) return;
     const norm = Math.max(0.15, Math.min(1.1, tier / 3));
     const curve = Math.pow(norm, 1.35);
-    const fovPeak = 1.6 + 5.4 * curve; // ~2.9° (T1) .. ~7° (T3)
-    const distPeak = 0.22 + 0.85 * curve; // ~0.45 m (T1) .. ~1.07 m (T3)
+    const fovPeak = 2.4 + 5.1 * curve;
+    const distPeak = 0.18 + 0.52 * curve;
     s.kickFovVel = Math.max(s.kickFovVel, CameraRig.impulseFor(fovPeak, OMEGA_KICK_FOV));
     s.kickDistVel = Math.max(s.kickDistVel, CameraRig.impulseFor(distPeak, OMEGA_KICK_DIST));
   }
@@ -288,13 +293,19 @@ export class CameraRig {
       st.rollVel = 0;
       st.currentYawAheadRad = 0;
       st.yawAheadVel = 0;
-      st.lookBackBlend = lookBack ? 1 : 0;
       st.prevGrounded = kart.grounded;
       st.airTimeSec = 0;
       st.prevPhase = phase ?? null;
       st.victoryBlend = 0;
       st.victoryTime = 0;
     }
+
+    // At 30 FPS another sim tick can replace the release event before rendering.
+    // The same-frame event and this fallback share a max (non-additive) impulse.
+    if (st.previousDriftTier > 0 && !kart.prevHopInput && kart.driftState === 'none' && kart.boostTimer > 0) {
+      this.triggerBoostKick(idx, st.previousDriftTier);
+    }
+    st.previousDriftTier = kart.driftTier;
 
     // Countdown -> Racing transition snap!
     if (st.prevPhase === 'countdown' && phase === 'racing') {
@@ -353,7 +364,10 @@ export class CameraRig {
 
     // Smooth victory cruise state
     const inVictory = (kart.finished || phase === 'finished') && cameraMode === 'chase' && !lookBack;
-    if (inVictory) {
+    if (lookBack) {
+      st.victoryBlend = 0;
+      st.victoryTime = 0;
+    } else if (inVictory) {
       st.victoryBlend = Math.min(1, st.victoryBlend + safeDt * 1.15);
       st.victoryTime += safeDt;
     } else {
@@ -389,15 +403,15 @@ export class CameraRig {
     // Additive punch (boost kick) & impact flinch on top of the smoothed base
     st.currentFov = Math.max(40, Math.min(70, st.baseFov + st.kickFov - st.flinchFov));
 
-    // Drift roll bank (±12°) & drift yaw look-ahead (±12°)
+    // Drift roll bank (±4°) & drift yaw look-ahead (±12°)
     let targetRollDeg = 0;
     let targetYawAheadDeg = kart.visualSteer * CAMERA_CONFIG.normalSteerYawDeg;
     if (!inCountdown && !inVictory) {
       if (kart.driftState === 'left') {
-        targetRollDeg = -CAMERA_CONFIG.driftRollTiltDeg;
+        targetRollDeg = DRIFT_BANK_DEG;
         targetYawAheadDeg = CAMERA_CONFIG.driftYawTiltDeg;
       } else if (kart.driftState === 'right') {
-        targetRollDeg = CAMERA_CONFIG.driftRollTiltDeg;
+        targetRollDeg = -DRIFT_BANK_DEG;
         targetYawAheadDeg = -CAMERA_CONFIG.driftYawTiltDeg;
       }
     }
@@ -417,10 +431,11 @@ export class CameraRig {
     st.currentYawAheadRad = this.springX;
     st.yawAheadVel = this.springV;
 
-    // Smooth look-back flip
-    const targetBack = lookBack ? 1 : 0;
-    st.lookBackBlend += (targetBack - st.lookBackBlend) * (1 - Math.exp(-RATE_LOOKBACK * safeDt));
-    const backSign = st.lookBackBlend > 0.5 ? -1 : 1;
+    // Switch both endpoints together. Never lerp the eye through the driver.
+    const cut = st.lookingBack !== lookBack || st.previousMode !== cameraMode;
+    st.lookingBack = lookBack;
+    st.previousMode = cameraMode;
+    const backSign = lookBack ? -1 : 1;
 
     // Decay impact shake
     st.shakeAmp = Math.max(0, st.shakeAmp - safeDt * 1.45);
@@ -433,25 +448,26 @@ export class CameraRig {
     const rightX = -Math.cos(effYaw);
     const rightZ = Math.sin(effYaw);
 
+    // XZ are offsets from the interpolated kart. World-space lerp added several
+    // metres of chase distance at speed and pulled the rear camera into the driver.
     if (cameraMode === 'cockpit') {
       // First-Person Cockpit camera seated right above steering wheel!
       this.desiredPos.set(
-        kx + fwdX * 0.45 * backSign + rightX * shakeX,
+        fwdX * 0.45 * backSign + rightX * shakeX,
         ky + 1.32 + st.landingDip * 0.45 + shakeY,
-        kz + fwdZ * 0.45 * backSign + rightZ * shakeX
+        fwdZ * 0.45 * backSign + rightZ * shakeX
       );
       this.desiredTarget.set(
-        kx + fwdX * 22.0 * backSign,
+        fwdX * 22.0 * backSign,
         ky + 1.08 + st.landingDip * 0.25,
-        kz + fwdZ * 22.0 * backSign
+        fwdZ * 22.0 * backSign
       );
       st.smoothPos.copy(this.desiredPos);
       st.smoothTarget.copy(this.desiredTarget);
     } else {
-      // Chase Camera matching CAMERA_CONFIG offset [0, 1.75, -7.15] + pitchDownDeg 15.8°
-      const backDist = Math.abs(CAMERA_CONFIG.localOffset[2]); // 7.15
-      const pitchRad = CAMERA_CONFIG.pitchDownDeg * DEG2RAD;
-      const baseHeight = CAMERA_CONFIG.localOffset[1] + backDist * Math.sin(pitchRad) * 0.56; // ~2.84m
+      // Vertical FOV keeps the kart's screen height consistent from 16:10 to ultrawide.
+      const backDist = CHASE_DISTANCE;
+      const baseHeight = CHASE_HEIGHT;
 
       // Apply countdown dramatic low/close sweep + boost punch pull-back + landing dip.
       // Distance follows the smoothed base FOV (not the kick) so the punch reads as a
@@ -459,12 +475,12 @@ export class CameraRig {
       const camHeight = baseHeight - countdownIntro * 0.62 + st.landingDip + st.kickDist * 0.12;
       const camDist =
         backDist * (1.0 + (st.baseFov - CAMERA_CONFIG.baseFovDeg) * 0.0055) -
-        countdownIntro * 1.45 +
+        countdownIntro * 0.65 +
         st.kickDist;
 
       const latOffset =
         backSign > 0
-          ? Math.sin(st.currentYawAheadRad) * 1.35 + countdownIntro * 0.72
+          ? -Math.sin(st.currentYawAheadRad) * 2.1 + countdownIntro * 0.72
           : 0;
 
       if (st.victoryBlend > 0.001) {
@@ -480,39 +496,36 @@ export class CameraRig {
         const vHeight = baseHeight - 0.52 * vEase + st.landingDip;
 
         this.desiredPos.set(
-          kx - oFwdX * vDist + rightX * shakeX,
+          -oFwdX * vDist + rightX * shakeX,
           ky + vHeight + shakeY,
-          kz - oFwdZ * vDist + rightZ * shakeX
+          -oFwdZ * vDist + rightZ * shakeX
         );
 
         const lookFwdYaw = st.smoothYaw + st.currentYawAheadRad;
         const lookDist = 4.8 * (1 - vEase);
         this.desiredTarget.set(
-          kx + Math.sin(lookFwdYaw) * lookDist,
+          Math.sin(lookFwdYaw) * lookDist,
           ky + 0.55 + 0.45 * vEase,
-          kz + Math.cos(lookFwdYaw) * lookDist
+          Math.cos(lookFwdYaw) * lookDist
         );
       } else {
         this.desiredPos.set(
-          kx - fwdX * camDist * backSign - rightX * latOffset + rightX * shakeX,
+          -fwdX * camDist * backSign - rightX * latOffset + rightX * shakeX,
           ky + camHeight + shakeY,
-          kz - fwdZ * camDist * backSign - rightZ * latOffset + rightZ * shakeX
+          -fwdZ * camDist * backSign - rightZ * latOffset + rightZ * shakeX
         );
 
         // Look ahead of the kart along forward vector pitched cleanly down
         const lookYaw = st.smoothYaw + (backSign > 0 ? st.currentYawAheadRad : 0);
-        const lookAheadDist = 4.8 - countdownIntro * 2.2;
+        const lookAheadDist = 3.4 - countdownIntro * 1.6;
         this.desiredTarget.set(
-          kx + Math.sin(lookYaw) * lookAheadDist * backSign,
-          ky + 0.55 + countdownIntro * 0.42 + st.landingDip * 0.35,
-          kz + Math.cos(lookYaw) * lookAheadDist * backSign
+          Math.sin(lookYaw) * lookAheadDist * backSign,
+          ky + 0.85 + countdownIntro * 0.12 + st.landingDip * 0.35,
+          Math.cos(lookYaw) * lookAheadDist * backSign
         );
       }
 
-      if (
-        st.smoothPos.lengthSq() < 1e-4 ||
-        st.smoothPos.distanceToSquared(this.desiredPos) > 400
-      ) {
+      if (cut || st.smoothPos.distanceToSquared(this.desiredPos) > 400) {
         st.smoothPos.copy(this.desiredPos);
         st.smoothTarget.copy(this.desiredTarget);
       } else {
@@ -522,9 +535,14 @@ export class CameraRig {
     }
 
     cam.position.copy(st.smoothPos);
+    this.desiredTarget.copy(st.smoothTarget);
+    cam.position.x += kx;
+    cam.position.z += kz;
+    this.desiredTarget.x += kx;
+    this.desiredTarget.z += kz;
 
     // Build lookAt orientation then apply smooth drift roll bank around camera local Z
-    this.rollMatrix.lookAt(cam.position, st.smoothTarget, this.upVec);
+    this.rollMatrix.lookAt(cam.position, this.desiredTarget, this.upVec);
     cam.quaternion.setFromRotationMatrix(this.rollMatrix);
 
     const rollAmount =

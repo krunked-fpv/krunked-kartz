@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Vector3 } from 'three';
+import { CameraRig } from '../src/render/cameraRig.js';
+import { createSimWorld } from '../src/sim/index.js';
+import { CHARACTERS, TRACKS } from '../src/data/index.js';
 import {
   DEFAULT_CONTROLLER_SETTINGS,
   DEFAULT_KEY_BINDINGS,
@@ -447,6 +451,68 @@ describe('TouchpadDriver (two-finger wheel & canvas pointer-drag steering)', () 
   });
 });
 
+describe('Chase framing', () => {
+  function chase(aspect: number) {
+    const rig = new CameraRig();
+    const kart = createSimWorld({
+      mode: 'timeTrial', seed: 18, humanCount: 1, totalKarts: 1, track: TRACKS[0], characters: CHARACTERS,
+    }).state.karts[0];
+    Object.assign(kart, { x: 0, y: 0, z: 0, yaw: 0, prevYaw: 0, forwardSpeed: 60, gear: 6 });
+    function frame(back = false) {
+      kart.z++;
+      const cam = rig.updatePlayerCamera(0, kart, 1, 1 / 60, aspect, 'chase', back, kart.z / 60, 'racing');
+      cam.updateMatrixWorld();
+      return cam;
+    }
+    for (let i = 0; i < 90; i++) frame();
+    return { kart, frame };
+  }
+
+  it.each([16 / 10, 16 / 9, 21 / 9, 32 / 9])('keeps the chassis and horizon in frame at speed, aspect %f', aspect => {
+    const { kart, frame } = chase(aspect);
+    const cam = frame();
+    expect(cam.aspect).toBeCloseTo(aspect);
+    expect(cam.position.y).toBeCloseTo(2.35);
+    expect(kart.z - cam.position.z).toBeCloseTo(5.29, 1);
+    // Normalized device coordinates (bottom -1, top +1).
+    const rearTire = new Vector3(0, 0, kart.z - 1).project(cam);
+    const helmet = new Vector3(0, 1.55, kart.z).project(cam);
+    expect(rearTire.y).toBeGreaterThan(-0.95);
+    expect(rearTire.y).toBeLessThan(-0.58);
+    expect(helmet.y - rearTire.y).toBeGreaterThan(0.65);
+    expect(new Vector3(0, 0, kart.z + 200).project(cam).y).toBeLessThan(0.55);
+    for (const back of [true, true, false, true, false]) {
+      const view = frame(back);
+      const sign = back ? -1 : 1;
+      expect((kart.z - view.position.z) * sign).toBeCloseTo(5.29, 1);
+      expect(view.getWorldDirection(new Vector3()).z * sign).toBeGreaterThan(0.95);
+    }
+  });
+
+  it('swings outside a right drift, banks inward, then punches and settles on release', () => {
+    const { kart, frame } = chase(1.6);
+    kart.driftState = 'right';
+    kart.driftTier = 3;
+    for (let i = 0; i < 60; i++) frame();
+    const cam = frame();
+    expect(cam.position.x).toBeGreaterThan(0.7);
+    const up = new Vector3(0, 1, 0).applyQuaternion(cam.quaternion);
+    expect(up.x).toBeLessThan(0);
+    const base = cam.fov;
+    kart.driftState = 'none';
+    kart.driftTier = 0;
+    kart.boostTier = 3;
+    kart.boostTimer = 2;
+    for (let i = 0; i < 7; i++) frame();
+    expect(cam.fov).toBeGreaterThan(base + 8);
+    expect(kart.z - cam.position.z).toBeGreaterThan(5.7);
+    kart.boostTimer = 0;
+    for (let i = 0; i < 120; i++) frame();
+    expect(cam.fov).toBeCloseTo(base, 1);
+    expect(cam.position.x).toBeCloseTo(0, 2);
+  });
+});
+
 describe('InputManager integration (multi-device merge, auto-accel, toasts, haptics, Tesla)', () => {
   let mockWin: MockWindowTarget;
   let mockPads: Array<GamepadLike | null>;
@@ -465,6 +531,52 @@ describe('InputManager integration (multi-device merge, auto-accel, toasts, hapt
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('holds X for rear view without using an item, including between sim ticks', () => {
+    const im = new InputManager(DEFAULT_KEY_BINDINGS, DEFAULT_CONTROLLER_SETTINGS);
+    im.setRacingMode(true);
+    const press = (code: string) => mockWin.dispatch('keydown', { code, target: null, preventDefault: vi.fn() });
+    press('KeyX');
+    expect(im.getLookBackMask(1)).toBe(1);
+    for (let i = 0; i < 3; i++) {
+      expect(im.pollInputs(1)[0]).toMatchObject({
+        lookBack: true, useItem: false, useItemHeld: false, hopDrift: false, aimBackward: false,
+      });
+    }
+    mockWin.dispatch('keyup', { code: 'KeyX' });
+    expect(im.getLookBackMask(1)).toBe(0);
+    expect(im.pollInputs(1)[0].lookBack).toBe(false);
+    for (const code of ['Space', 'ShiftLeft', 'ShiftRight']) {
+      press(code);
+      expect(im.consumeEdgeActions()).toMatchObject({ cameraToggle: false, pause: false });
+      for (let i = 0; i < 2; i++) {
+        expect(im.pollInputs(1)[0]).toMatchObject({
+          hopDrift: true, lookBack: false, useItem: false, useItemHeld: false, aimBackward: false,
+        });
+      }
+      mockWin.dispatch('keyup', { code });
+      expect(im.pollInputs(1)[0].hopDrift).toBe(false);
+    }
+    im.setKeyBindings({ ...DEFAULT_KEY_BINDINGS, brake: 'KeyX' });
+    press('KeyX');
+    expect(im.pollInputs(1)[0]).toMatchObject({ lookBack: false, brake: 1 });
+    im.dispose();
+  });
+
+  it.each(['arcade', 'classic', 'onehand'] as const)('keeps D-pad Up independent of RB on %s', gamepadPreset => {
+    const im = new InputManager(DEFAULT_KEY_BINDINGS, { ...DEFAULT_CONTROLLER_SETTINGS, gamepadPreset });
+    im.setRacingMode(true);
+    mockPads = [makePad({}), makePad({ index: 1, buttons: { 12: true, 5: true } })];
+    im.consumeEdgeActions();
+    expect(im.getLookBackMask(2)).toBe(2);
+    expect(im.getLookBackMask(1)).toBe(1);
+    expect(im.pollInputs(2)[1]).toMatchObject({ lookBack: true, hopDrift: true, useItemHeld: false });
+    mockPads[1] = makePad({ index: 1, buttons: { 5: true } });
+    im.consumeEdgeActions();
+    expect(im.getLookBackMask(2)).toBe(0);
+    expect(im.pollInputs(2)[1]).toMatchObject({ lookBack: false, hopDrift: true });
+    im.dispose();
   });
 
   it('detects Tesla browser, touch capability, hot-plug toasts (event + poll fallback), and 2P compaction', () => {

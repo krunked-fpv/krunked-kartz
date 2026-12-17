@@ -556,7 +556,7 @@ export function mapGamepadToInputFrame(
     hopDrift = n.rb || n.lb || n.west;
     useItemHeld = n.north || n.l3 || n.r3;
     aimBackward = n.dpadDown || n.ly > 0.65 || n.ry > 0.65;
-    lookBack = n.dpadUp || n.ry < -0.65;
+    lookBack = n.ry < -0.65;
   } else {
     // Arcade (default): RT/A gas, LT/B brake, RB/X hop-drift, LB/Y item, D-Down/LStick-Down aim back, L3/R3 look back
     throttle = Math.max(n.rt, n.south ? 1 : 0);
@@ -579,7 +579,8 @@ export function mapGamepadToInputFrame(
     useItem: false,
     useItemHeld,
     aimBackward,
-    lookBack,
+    // D-pad Up is free across all presets, opposite Down for backward aim.
+    lookBack: n.dpadUp || lookBack,
     cameraToggle: false,
   };
 }

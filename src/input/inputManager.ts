@@ -184,6 +184,8 @@ export function formatKeyCodeLabel(code: string): string {
 
 export class InputManager {
   private bindings: KeyBindings;
+  private xAvailable: boolean;
+  private padLookBackMask = 0;
   private controllerSettings: ControllerSettings;
   private readonly keysDown = new Set<string>();
 
@@ -251,6 +253,7 @@ export class InputManager {
     initialControllerSettings: ControllerSettings = DEFAULT_CONTROLLER_SETTINGS
   ) {
     this.bindings = { ...initialBindings };
+    this.xAvailable = !Object.values(initialBindings).includes('KeyX');
     this.controllerSettings = { ...DEFAULT_CONTROLLER_SETTINGS, ...initialControllerSettings };
     this.isTouchCapable = detectTouchCapability();
     this.isTeslaBrowser = detectTeslaBrowser();
@@ -362,6 +365,7 @@ export class InputManager {
 
   setKeyBindings(bindings: KeyBindings): void {
     this.bindings = { ...bindings };
+    this.xAvailable = !Object.values(bindings).includes('KeyX');
   }
 
   getKeyBindings(): KeyBindings {
@@ -542,7 +546,19 @@ export class InputManager {
     };
   }
 
+  // Render frames can fall between sim ticks. Read holds without consuming taps.
+  getLookBackMask(humanCount: number): number {
+    if (!this.racingMode || this.captureMode || humanCount === 0) return 0;
+    let mask = humanCount === 1 ? Number(this.padLookBackMask !== 0) : this.padLookBackMask;
+    if (this.touchState.lookBack || this.keyboardLookingBack()) mask |= 1;
+    if (humanCount >= 2 && this.anyKeyDown(P2_KEYMAP.lookBack)) mask |= 2;
+    if (humanCount >= 3 && this.anyKeyDown(P3_KEYMAP.lookBack)) mask |= 4;
+    if (humanCount >= 4 && this.anyKeyDown(P4_KEYMAP.lookBack)) mask |= 8;
+    return mask & ((1 << humanCount) - 1);
+  }
+
   consumeEdgeActions(): EdgeActions {
+    this.padLookBackMask = 0;
     const pads = this.getConnectedGamepads();
     this.syncConnectedControllers(pads);
     this.pollGamepadMetaEdges(pads);
@@ -1118,8 +1134,7 @@ export class InputManager {
       if (
         code === this.bindings.useItem ||
         code === 'KeyJ' ||
-        code === 'Enter' ||
-        code === 'KeyX'
+        code === 'Enter'
       ) {
         this.pendingUseItemTap[0] = true;
       }
@@ -1159,6 +1174,12 @@ export class InputManager {
     return false;
   }
 
+  private keyboardLookingBack(): boolean {
+    // Keep Tab by default and respect explicit X remaps.
+    return this.keysDown.has(this.bindings.lookBack) ||
+      (this.xAvailable && this.keysDown.has('KeyX'));
+  }
+
   private pollKeyboardForPlayer(playerIdx: number, humanCount: number): InputFrame {
     if (playerIdx === 0) {
       const b = this.bindings;
@@ -1179,7 +1200,7 @@ export class InputManager {
         this.keysDown.has(b.useItem) ||
         (single && (this.keysDown.has('KeyJ') || this.keysDown.has('Enter')));
       const aimBack = this.keysDown.has(b.aimBackward);
-      const lookBack = this.keysDown.has(b.lookBack);
+      const lookBack = this.keyboardLookingBack();
 
       return {
         steer: (right ? 1 : 0) - (left ? 1 : 0),
@@ -1269,6 +1290,7 @@ export class InputManager {
         continue;
       }
       const f = this.pollGamepad(g);
+      if (f.lookBack) this.padLookBackMask |= 1 << p;
       if (f.hopDrift && !this.prevGamepadHopHeld[p]) {
         this.pendingPadHopTap[p] = true;
       }

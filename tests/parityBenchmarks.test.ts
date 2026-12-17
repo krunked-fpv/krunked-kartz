@@ -26,6 +26,7 @@ import {
   triggerDebugPowerup,
 } from '../src/sim/index.js';
 import { computeAiSpeedFactor } from '../src/sim/ai.js';
+import { COUNTER_CURVATURE_GAIN, DRIFT_RADIUS, INNER_CURVATURE_GAIN } from '../src/sim/drift.js';
 import { applyKartBoost } from '../src/sim/physics.js';
 import { buildOracleDocument } from '../tools/oracle-dump.js';
 
@@ -102,12 +103,18 @@ function runHeadlessBenchmarkRace(opts: {
         let driftSteer = steer;
         if (p1.driftState !== 'none') {
           const driftSign = p1.driftState === 'right' ? 1 : -1;
-          driftSteer = Math.max(-1, Math.min(1, -err * 2.5 - driftSign * 0.42));
           const flipped = curveAbs > 0.25 && Math.sign(-curveSigned) !== driftSign;
           const straighten = curveAbs < 0.22 && Math.abs(err) < 0.22;
           const ready =
             (p1.driftTier >= 2 && curveAbs < 0.42) || (p1.driftTier >= 1 && curveAbs < 0.28);
           hopDrift = !(flipped || straighten || ready);
+          if (hopDrift) {
+            // Pure pursuit with the same look-ahead as the passive driver.
+            // Convert the requested curvature to stick input only while drifting.
+            const curvature = -2 * Math.sin(err) * driftSign * DRIFT_RADIUS / lookDist;
+            const gain = curvature >= 1 ? INNER_CURVATURE_GAIN : COUNTER_CURVATURE_GAIN;
+            driftSteer = driftSign * Math.max(-1, Math.min(1, (curvature - 1) / gain));
+          }
         } else if (
           p1.grounded &&
           p1.forwardSpeed > 28 &&

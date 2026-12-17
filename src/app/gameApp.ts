@@ -959,14 +959,7 @@ export class GameApp {
       ? 1
       : Math.max(0, Math.min(1, this.accumulator / SIM_DT));
 
-    let lookBackMask = 0;
-    if (!this.isAttractMode) {
-      for (let i = 0; i < this.latestHumanInputs.length; i++) {
-        if (this.latestHumanInputs[i]?.lookBack) {
-          lookBackMask |= 1 << i;
-        }
-      }
-    }
+    const lookBackMask = this.isAttractMode ? 0 : this.input.getLookBackMask(this.world.state.humanCount);
 
     const effectiveRenderSettings: RenderSettings =
       screen === 'racing' && !this.isAttractMode

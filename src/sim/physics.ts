@@ -5,6 +5,7 @@
 
 import {
   BOOST_CONFIG,
+  DRIFT_CONFIG,
   GEARBOX_CURVE,
   GRAVITY,
   GroundType,
@@ -53,7 +54,8 @@ export interface TrackPadFeature {
   tier: 1 | 2 | 3;
 }
 
-const HOP_GRAVITY = GRAVITY * 3.8; // crisp ~0.37s kart hop
+// Semi-implicit integration lands on tick 16 in every era (keep era-specific lift).
+const HOP_FLIGHT_SEC = 16.5 * SIM_DT;
 const RAMP_GRAVITY = GRAVITY * 2.4; // generous ~1.0s big-air jump ramp hangtime
 const RESPAWN_DURATION_SEC = 0.95; // fast <= 1.2s pitfall/water/lava tow-back
 
@@ -772,8 +774,7 @@ export function stepKartPhysics(
   const targetForwardSpeed = kart.speedToMove * spec.speedMultiplier + boostSpeedBonus;
 
   // 6. Horizontal Velocity Integration (with surface grip, Ice slip & powerslide)
-  const travelYaw = wrapAngle(kart.yaw + driftRes.driftSlideAngleRad);
-  const fwd = forwardFromYaw(travelYaw);
+  const fwd = forwardFromYaw(kart.yaw);
   const right = rightFromYaw(kart.yaw);
 
   const desiredVx = fwd.x * targetForwardSpeed + conveyorPushX;
@@ -785,7 +786,10 @@ export function stepKartPhysics(
   const slipDrag =
     HANDLING_CONFIG.slipSpeedMultiplier * (gearSpec.slipSpeed / 24);
   const baseAlignRate = kart.grounded ? 11.5 * gripFactor * (1 - slipDrag * 0.45) : 1.6;
-  const alignAlpha = clamp(baseAlignRate * SIM_DT, 0.03, 0.92);
+  // A drift hop keeps traction. Ordinary jumps and ramp tricks retain air control.
+  const carving = kart.driftState !== 'none' && (kart.grounded || kart.hopActive);
+  const alignRate = carving ? 22 * (kart.hopActive ? 1 : gripFactor) : baseAlignRate;
+  const alignAlpha = clamp(alignRate * SIM_DT, 0.03, 0.92);
 
   if (kart.spinoutTimer > 0) {
     kart.vx *= 1 - 2.6 * SIM_DT;
@@ -794,12 +798,12 @@ export function stepKartPhysics(
     kart.vx += (desiredVx - kart.vx) * alignAlpha;
     kart.vz += (desiredVz - kart.vz) * alignAlpha;
 
-    // Slight sideways force when carving hard corners on road/drift
-    if (kart.grounded && Math.abs(input.steer) > 0.2 && kart.forwardSpeed > 15) {
+    // Ordinary steering retains its small outward slip.
+    if (!carving && kart.grounded && Math.abs(input.steer) > 0.2 && kart.forwardSpeed > 15) {
       const latPush =
         -input.steer *
         HANDLING_CONFIG.turningSidewaysForce *
-        (kart.driftState !== 'none' ? 1.4 : 0.4) *
+        0.4 *
         (1 - gripFactor * 0.5);
       kart.vx += right.x * latPush * SIM_DT;
       kart.vz += right.z * latPush * SIM_DT;
@@ -811,8 +815,7 @@ export function stepKartPhysics(
   kart.z += kart.vz * SIM_DT;
 
   // Track forward speed along true heading
-  const trueFwd = forwardFromYaw(kart.yaw);
-  kart.forwardSpeed = kart.vx * trueFwd.x + kart.vz * trueFwd.z;
+  kart.forwardSpeed = kart.vx * fwd.x + kart.vz * fwd.z;
   kart.wheelSpinDist += Math.abs(kart.forwardSpeed) * SIM_DT;
   kart.tireFlickerFrame = (Math.floor(
     kart.wheelSpinDist / SPRITESHEET_CONFIG.flickerDistance
@@ -844,7 +847,9 @@ export function stepKartPhysics(
   tryTriggerRampTrick(kart, state, hopRisingEdge, canDrive);
 
   // 8. Vertical Motion, Gravity & Ground Snapping
-  const gravity = kart.hopActive ? HOP_GRAVITY : RAMP_GRAVITY;
+  const gravity = kart.hopActive
+    ? -2 * DRIFT_CONFIG.hopBaseSpeed * DRIFT_CONFIG.hopEraMult[era] / HOP_FLIGHT_SEC
+    : RAMP_GRAVITY;
   if (!kart.grounded) {
     kart.vy += gravity * SIM_DT;
     kart.y += kart.vy * SIM_DT;

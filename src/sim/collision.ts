@@ -99,9 +99,15 @@ export function applyWallDeflect(
       kart.speedToMove *= rubKeep;
       kart.forwardSpeed *= rubKeep;
 
-      if (guideYaw !== null) {
+      if (guideYaw !== null && kart.driftState !== 'none' && myForwardDot < 0) {
+        // A velocity kick alone gets erased by drift grip. Point just clear
+        // of the nearest tangent, including when travelling the wrong way.
+        const tangent = Math.cos(guideYaw - kart.yaw) >= 0 ? guideYaw : guideYaw + Math.PI;
+        const inward = Math.sign(nx * Math.cos(tangent) - nz * Math.sin(tangent));
+        kart.yaw = wrapAngle(tangent + inward * 0.09);
+      } else if (guideYaw !== null) {
         const diff = wrapAngle(guideYaw - kart.yaw);
-        kart.yaw = wrapAngle(kart.yaw + diff * (kart.driftState !== 'none' ? 0.1 : 0.14));
+        kart.yaw = wrapAngle(kart.yaw + diff * 0.14);
       }
     }
   } else {

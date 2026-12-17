@@ -22,13 +22,17 @@ import {
 
 const DEG_TO_RAD = Math.PI / 180;
 const BASE_TURN_RAD_PER_SEC = 0.98;
-const BASE_DRIFT_TURN_RAD_PER_SEC = 0.78;
-const MIN_DRIFT_SPEED = 12.0;
-const DRIFT_STALL_CANCEL_SEC = 0.25; // sustained stall required before cancelling an active drift
+// Radius in metres, so a boost changes the yaw rate without widening the line.
+export const DRIFT_RADIUS = 74;
+export const INNER_CURVATURE_GAIN = 1.2;
+export const COUNTER_CURVATURE_GAIN = 0.94;
+const MIN_DRIFT_SPEED = 8;
+const DRIFT_STALL_CANCEL_SEC = 0.4;
+const LANDING_GRACE_SEC = 0.25;
+const TIER_DURATIONS = [0.45, 0.60, 0.65] as const;
 
 export interface DriftStepResult {
   yawDelta: number;
-  driftSlideAngleRad: number;
   releasedBoostTier: DriftTier;
 }
 
@@ -70,8 +74,10 @@ export function stepHopAndDrift(
 
   let releasedBoostTier: DriftTier = 0;
 
-  if (kart.hopTimer > 0) {
-    kart.hopTimer = Math.max(0, kart.hopTimer - SIM_DT);
+  // Arm once per press. Count down only after touchdown and consume on lock,
+  // so a crash or a ramp trick can't silently restart a held drift.
+  if (!input.hopDrift || !canControl || (!kart.grounded && !kart.hopActive)) {
+    kart.hopTimer = 0;
   }
 
   // 1. Trigger Hop on rising edge of hopDrift while grounded
@@ -80,32 +86,27 @@ export function stepHopAndDrift(
     kart.vy = DRIFT_CONFIG.hopBaseSpeed * eraHopMult;
     kart.grounded = false;
     kart.hopActive = true;
-    kart.hopTimer = 0.36;
+    kart.hopTimer = LANDING_GRACE_SEC;
     kart.squashY = 1.22;
     events.push({ type: 'hop', kartId: kart.id });
-
-    // Snappy drift lock if already steering during hop at speed
-    if (Math.abs(steer) > 0.14 && kart.forwardSpeed >= MIN_DRIFT_SPEED) {
-      kart.driftState = steer > 0 ? 'right' : 'left';
-      kart.driftChargeSec = 0;
-      kart.driftTier = 0;
-    }
   }
 
-  // 2. Initiate drift if holding hopDrift while turning at speed (never hijack an open ramp trick window)
-  const inRampTrickWindow = !kart.grounded && !kart.hopActive && kart.trickWindowTimer > 0;
+  // 2. Steering can arrive before takeoff, during the hop or just after landing.
   if (
-    canControl &&
-    !inRampTrickWindow &&
-    input.hopDrift &&
+    kart.hopTimer > 0 &&
     kart.driftState === 'none' &&
     kart.forwardSpeed >= MIN_DRIFT_SPEED &&
-    Math.abs(steer) > 0.15
+    Math.abs(steer) > 0.14
   ) {
+    kart.hopTimer = 0;
     kart.driftState = steer > 0 ? 'right' : 'left';
     kart.driftChargeSec = 0;
     kart.driftTier = 0;
     kart.driftStallTimer = 0;
+  }
+
+  if (kart.grounded && kart.hopTimer > 0) {
+    kart.hopTimer = kart.hopTimer > SIM_DT + 1e-9 ? kart.hopTimer - SIM_DT : 0;
   }
 
   // 3. Maintain or release active drift
@@ -121,7 +122,7 @@ export function stepHopAndDrift(
     const playerReleased = !input.hopDrift;
 
     if (mustCancel || playerReleased) {
-      if (playerReleased && canControl && kart.driftTier > 0) {
+      if (playerReleased && !mustCancel && kart.driftTier > 0) {
         const tier = kart.driftTier as 1 | 2 | 3;
         const life = BOOST_CONFIG.tierLifeSec[tier];
         const force = SPEED_CLASSES[speedClass].boostForce[tier - 1];
@@ -142,41 +143,23 @@ export function stepHopAndDrift(
       kart.driftTier = 0;
       kart.driftStallTimer = 0;
     } else {
-      // Active drift charging using exact retail 3-stage charge rates ([1.5, 1.0, 0.5] across 1/3, 2/3, 1.0)
+      // Charge from lock, including the hop. Keep the existing HUD scale
+      // (one third per tier), carrying fractional ticks across thresholds.
       const driftSign = kart.driftState === 'right' ? 1 : -1;
-      const innerFactor = clamp(steer * driftSign, -1, 1);
-      const currentRatio = kart.driftChargeSec / DRIFT_CONFIG.chargeGoalSec;
-      const stageRate =
-        currentRatio < DRIFT_CONFIG.tier1Ratio
-          ? DRIFT_CONFIG.stageChargeRates[0]
-          : currentRatio < DRIFT_CONFIG.tier2Ratio
-            ? DRIFT_CONFIG.stageChargeRates[1]
-            : DRIFT_CONFIG.stageChargeRates[2];
-      // Modulate gently by inner steer (+25% full inner, -25% full counter-steer; 1.0x at neutral)
-      const steerMod = 1.0 + 0.25 * innerFactor;
-      const chargeRate = stageRate * steerMod;
-
-      if (kart.grounded || kart.hopTimer <= 0.14) {
-        kart.driftChargeSec = Math.min(
-          DRIFT_CONFIG.chargeGoalSec * 1.1,
-          kart.driftChargeSec + chargeRate * SIM_DT
-        );
-      }
-
-      const ratio = kart.driftChargeSec / DRIFT_CONFIG.chargeGoalSec;
-      let nextTier: DriftTier = 0;
-      if (ratio >= DRIFT_CONFIG.tier3Ratio) {
-        nextTier = 3;
-      } else if (ratio >= DRIFT_CONFIG.tier2Ratio) {
-        nextTier = 2;
-      } else if (ratio >= DRIFT_CONFIG.tier1Ratio) {
-        nextTier = 1;
-      }
-
-      if (nextTier > kart.driftTier) {
-        const upTier = nextTier as 1 | 2 | 3;
-        kart.driftTier = upTier;
-        events.push({ type: 'driftTierUp', kartId: kart.id, tier: upTier });
+      const innerFactor = steer * driftSign;
+      const stageSize = DRIFT_CONFIG.chargeGoalSec / 3;
+      if (kart.driftTier !== 3) {
+        const duration = TIER_DURATIONS[kart.driftTier];
+        const rate = 1 + (innerFactor > 0 ? 0.35 : 0.15) * innerFactor;
+        kart.driftChargeSec += SIM_DT * rate * stageSize / duration;
+        const goal = (kart.driftTier + 1) * stageSize;
+        if (kart.driftChargeSec + 1e-9 >= goal) {
+          const tier = (kart.driftTier + 1) as 1 | 2 | 3;
+          const excessSec = Math.max(0, kart.driftChargeSec - goal) * duration / stageSize;
+          kart.driftChargeSec = tier === 3 ? goal : goal + excessSec * stageSize / TIER_DURATIONS[tier];
+          kart.driftTier = tier;
+          events.push({ type: 'driftTierUp', kartId: kart.id, tier });
+        }
       }
 
       // Smoothly ease driftAngleOffset toward DRIFT_CONFIG.steeringOffsetTargetsDeg
@@ -209,7 +192,6 @@ export function stepHopAndDrift(
 
   // 4. Compute Yaw Steering Delta
   let yawDelta = 0;
-  let driftSlideAngleRad = 0;
 
   if (canControl) {
     const turnMult = computeHandlingTurnMultiplier(character.stats.handling, era);
@@ -219,14 +201,13 @@ export function stepHopAndDrift(
     if (kart.driftState !== 'none') {
       const driftSign = kart.driftState === 'right' ? 1 : -1;
       const innerFactor = clamp(steer * driftSign, -1, 1);
-      // Inner steer tightens arc significantly; counter-steer widens arc smoothly for long sweepers
-      const arcFactor =
-        innerFactor >= 0
-          ? 1.0 + 0.62 * innerFactor
-          : 1.0 + 0.86 * innerFactor; // 0.14 at full counter-steer, 1.62 at full inner-steer
-      yawDelta = -driftSign * BASE_DRIFT_TURN_RAD_PER_SEC * turnMult * arcFactor * SIM_DT;
-      // Subtle powerslide tail-out angle on horizontal travel vector
-      driftSlideAngleRad = -kart.driftAngleOffset * DRIFT_CONFIG.returnMult;
+      // Preserve handling differences without multiplying Ultra's full road
+      // steering bonus into a sustained drift. Tail-out is already rendered
+      // by driftAngleOffset, so the physical heading stays tangent to the arc.
+      const handling = clamp(1 + (turnMult - 1.52) * 0.16, 0.96, 1.12);
+      const curvature = 1 + (innerFactor >= 0 ? INNER_CURVATURE_GAIN : COUNTER_CURVATURE_GAIN) * innerFactor;
+      yawDelta = -driftSign * Math.max(0, kart.forwardSpeed) / DRIFT_RADIUS *
+        handling * curvature * SIM_DT;
     } else {
       const reverseSign = kart.forwardSpeed < -0.5 ? -1 : 1;
       yawDelta = -steer * reverseSign * BASE_TURN_RAD_PER_SEC * turnMult * speedAuthority * SIM_DT;
@@ -253,7 +234,6 @@ export function stepHopAndDrift(
 
   return {
     yawDelta,
-    driftSlideAngleRad,
     releasedBoostTier,
   };
 }

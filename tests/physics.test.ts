@@ -14,6 +14,7 @@ import {
   compileTrackSpline,
   createEmptyInput,
   projectPointToSpline,
+  sampleSplineAtS,
   wrapAngle,
   type ArenaDef,
   type CharacterDef,
@@ -366,8 +367,67 @@ describe('Core Kart Physics & Kinematics', () => {
     expect(stallKart.speedToMove).toBeGreaterThan(20);
   });
 
-  it('executes hop and retail 3-stage drift charge timing ([1.5, 1.0, 0.5] rates) with [1.0, 1.5, 2.0]s release boosts', () => {
-    const runDriftToTier = (targetTier: 1 | 2 | 3) => {
+  it.each([
+    ['vr', 0, -1, 'left'],
+    ['super16', 8, 1, 'right'],
+    ['advance', 30, -1, 'left'],
+    ['ultra64', 31, 1, 'none'],
+  ] as const)('allows one hop and 15 ticks of landing grace in %s (steer tick %i)', (era, turnTick, steer, expected) => {
+    const world = createSimWorld({
+      mode: 'battle', battleMode: 'elimination', seed: 411, speedClass: 2,
+      humanCount: 1, totalKarts: 2, arena: makeOpenArena(10000, era), characters: CHARACTERS,
+    });
+    world.state.karts[1].x = 5000;
+    skipCountdown(world);
+    const kart = world.state.karts[0];
+    stepMany(world, 65);
+    if (turnTick === 0) stepSimWorld(world, [{ throttle: 1, steer }]);
+    let hops = 0;
+    for (let t = 0; t < 40; t++) {
+      const events = stepSimWorld(world, [{ throttle: 1, steer: t >= turnTick ? steer : 0, hopDrift: true }]);
+      hops += events.filter(e => e.type === 'hop' && e.kartId === 0).length;
+      expect(kart.grounded).toBe(t >= 15);
+      expect(kart.driftState).toBe(t >= turnTick ? expected : 'none');
+    }
+    expect(hops).toBe(1);
+  });
+
+  it.each([false, true])('carves tight, neutral and nearly straight arcs between real rails (mirror %s)', mirror => {
+    const sign = mirror ? 1 : -1;
+    function drive(radius: number, steer: number) {
+      const track = makeOvalTrack({ radius, halfWidth: 12, wallLeft: true, wallRight: true });
+      const world = createSimWorld({
+        mode: 'timeTrial', seed: 42, speedClass: 2, mirror, humanCount: 1,
+        totalKarts: 1, track, characters: [CHARACTERS[0]],
+      });
+      skipCountdown(world);
+      const kart = world.state.karts[0];
+      const spline = world.compiledTrack!;
+      const start = sampleSplineAtS(spline, 0);
+      Object.assign(kart, {
+        x: start.x, z: start.z, yaw: start.yaw, splineT: 0, speedToMove: 350,
+        forwardSpeed: 49, vx: 49 * start.tx, vz: 49 * start.tz,
+      });
+      let maxError = 0;
+      const events = stepMany(world, 108, t => {
+        const proj = projectPointToSpline(spline, kart.x, kart.z, kart.splineT, kart.y);
+        maxError = Math.max(maxError, Math.abs(proj.lateral));
+        return [{ throttle: 1, steer: sign * (t === 0 ? 0.2 : steer), hopDrift: true }];
+      });
+      expect(events.some(e => e.type === 'wallHit')).toBe(false);
+      expect(maxError).toBeLessThan(5);
+      expect(kart.forwardSpeed).toBeGreaterThan(48);
+      return -sign * wrapAngle(Math.atan2(kart.vx, kart.vz) - start.yaw);
+    }
+    expect(drive(34, 1)).toBeGreaterThan(2.4);
+    const neutral = drive(74, 0);
+    expect(neutral).toBeGreaterThan(1.1);
+    expect(neutral).toBeLessThan(1.35);
+    expect(drive(1200, -1)).toBeLessThan(0.12);
+  });
+
+  it('charges from lock at 0.45/1.05/1.70s, 1.35x faster inward, and releases each tier', () => {
+    const runDriftToTier = (targetTier: 1 | 2 | 3, steer = 0) => {
       const world = createSimWorld({
         mode: 'battle',
         battleMode: 'elimination',
@@ -393,12 +453,12 @@ describe('Core Kart Physics & Kinematics', () => {
       expect(kart.grounded).toBe(false);
       expect(kart.driftState).toBe('right');
 
-      // Hold neutral steer (retail stage rates 1.5x / 1.0x / 0.5x) until targetTier is reached
+      // Count the lock tick as part of the charge.
       const tierChargeAtHit: Record<number, number> = {};
       const tierTickAtHit: Record<number, number> = {};
-      let ticks = 0;
+      let ticks = 1;
       while (kart.driftTier < targetTier && ticks < 320) {
-        const evs = stepSimWorld(world, [{ throttle: 1, steer: 0, hopDrift: true }]);
+        const evs = stepSimWorld(world, [{ throttle: 1, steer, hopDrift: true }]);
         ticks++;
         for (const ev of evs) {
           if (ev.type === 'driftTierUp' && ev.kartId === 0) {
@@ -417,12 +477,7 @@ describe('Core Kart Physics & Kinematics', () => {
       }
       if (targetTier >= 3) {
         expect(tierChargeAtHit[3]).toBeCloseTo(DRIFT_CONFIG.chargeGoalSec * DRIFT_CONFIG.tier3Ratio, 1);
-        // Retail staged charge: Tier 2->3 (0.5x) takes longer than Tier 1->2 (1.0x) which takes longer than Tier 0->1 (1.5x)
-        const d01 = tierTickAtHit[1];
-        const d12 = tierTickAtHit[2] - tierTickAtHit[1];
-        const d23 = tierTickAtHit[3] - tierTickAtHit[2];
-        expect(d23).toBeGreaterThan(d12);
-        expect(d12).toBeGreaterThan(d01);
+        expect(Object.values(tierTickAtHit)).toEqual(steer ? [20, 47, 76] : [27, 63, 102]);
       }
 
       // Release hopDrift to fire boost
@@ -438,6 +493,7 @@ describe('Core Kart Physics & Kinematics', () => {
     runDriftToTier(1);
     runDriftToTier(2);
     runDriftToTier(3);
+    runDriftToTier(3, 1);
 
     // Verify hop impulse scales with era multiplier (ultra64 1.4x > super16 1.2x)
     const getHopVy = (era: EraId): number => {
@@ -993,6 +1049,27 @@ describe('Core Kart Physics & Kinematics', () => {
     expect(mk.trickCount).toBe(0);
   });
 
+  it('enters at low speed, survives a brief stall and cancels a sustained stop', () => {
+    const world = createSimWorld({
+      mode: 'timeTrial', seed: 456, speedClass: 2, humanCount: 1, totalKarts: 1,
+      track: makeOvalTrack({}), characters: CHARACTERS,
+    });
+    skipCountdown(world);
+    const kart = world.state.karts[0];
+    kart.forwardSpeed = 9;
+    kart.speedToMove = 65;
+    const held = { hopDrift: true, steer: -1 };
+    stepMany(world, 22, () => [{ ...held, throttle: 1 }]);
+    expect(kart.driftTier).toBe(1);
+    kart.speedToMove = kart.forwardSpeed = kart.vx = kart.vz = 0;
+    stepMany(world, 20, () => [held]);
+    expect(kart.driftState).toBe('left');
+    expect(kart.driftTier).toBe(1);
+    stepMany(world, 6, () => [held]);
+    expect(kart.driftState).toBe('none');
+    expect(kart.driftTier).toBe(0);
+  });
+
   it('preserves drift charge through light glancing wall rubs while wiping on true head-on crunch', () => {
     const track = makeOvalTrack({
       id: 'test-drift-wall-rub',
@@ -1038,6 +1115,10 @@ describe('Core Kart Physics & Kinematics', () => {
     expect(kart.driftState).toBe('right');
     expect(kart.driftChargeSec).toBeGreaterThanOrEqual(chargeBeforeRub);
     expect(kart.driftTier).toBeGreaterThanOrEqual(1);
+    const exit = stepMany(world, 12, () => [{ throttle: 1, steer: -1, hopDrift: true }]);
+    expect(exit.some(e => e.type === 'wallHit')).toBe(false);
+    expect(projectPointToSpline(world.compiledTrack!, kart.x, kart.z, kart.splineT, kart.y).lateral)
+      .toBeLessThan(sm.halfWidth - 1.2);
 
     // Now test a true head-on crunch straight into the right guardrail -> MUST wipe drift!
     const proj2 = projectPointToSpline(world.compiledTrack!, kart.x, kart.z, kart.splineT, kart.y);
