@@ -1,10 +1,12 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MenusManager } from '../src/ui/menus.js';
+import { HudManager } from '../src/ui/hud.js';
 import { createDefaultSaveData } from '../src/app/saveManager.js';
 import type { BufferGeometry, Mesh, ShaderMaterial } from 'three';
 import type { PackManager } from '../src/assets/packManager.js';
-import { CHARACTERS } from '../src/data/index.js';
+import { CHARACTERS, getPowerupDef } from '../src/data/index.js';
+import { generateRouletteStrip } from '../src/assets/proceduralArt.js';
 import { KartModelManager, resolveEffectiveKartStyle } from '../src/render/kartModels.js';
 import { KartTurntable } from '../src/render/kartTurntable.js';
 import { TrophyRoomScene } from '../src/render/trophyScene.js';
@@ -28,6 +30,95 @@ describe('Cabinet UI', () => {
       expect(icon(key)).toContain('<svg');
       expect(icon(key)).toContain('aria-hidden="true"');
     }
+  });
+});
+
+describe('Character Select portraits', () => {
+  const slugs = ['josh', 'krunked', 'scott', 'jared', 'd-love', 'panyard', 'c-wade', 'mowissa', 'violet', 'ozias'];
+
+  it('ships only ten square, transparent, budgeted WebPs', () => {
+    expect(readdirSync('public/portraits').sort()).toEqual(slugs.map(s => s + '.webp').sort());
+    for (const slug of slugs) {
+      const bytes = readFileSync(`public/portraits/${slug}.webp`);
+      expect(bytes.length, slug).toBeLessThanOrEqual(60_000);
+      expect(bytes.toString('ascii', 8, 16)).toBe('WEBPVP8X');
+      expect(bytes[20] & 0x10).toBeTruthy(); // VP8X alpha flag
+      expect(bytes.readUIntLE(24, 3) + 1).toBe(256);
+      expect(bytes.readUIntLE(27, 3) + 1).toBe(256);
+    }
+  });
+
+  it('cycles the studio art and editions across the roster, with sprite-only Retro and pack modes', () => {
+    const createElement = vi.fn(() => ({
+      style: { setProperty: vi.fn() }, dataset: {}, setAttribute: vi.fn(),
+      appendChild(child: unknown) { Object.assign(this, { child }); },
+    }));
+    vi.stubGlobal('document', { createElement });
+    const getMode = vi.fn(() => 'builtin');
+    const sprite = vi.fn(ch => ch.spriteKey);
+    const menu = Object.assign(Object.create(MenusManager.prototype), {
+      packManager: { getMode }, getPreviewClone: sprite,
+    });
+    const save = createDefaultSaveData();
+    save.renderSettings.kartStyle = '3d';
+    expect(CHARACTERS[1].displayName).toBe('krunked');
+    expect(CHARACTERS).toHaveLength(30);
+    CHARACTERS.forEach((ch, i) => {
+      const frame = menu.createRosterPreview(ch, save);
+      expect(frame.child.src).toBe(`portraits/${slugs[i % 10]}.webp`);
+      expect(frame.dataset.edition).toBe(i < 10 ? undefined : i < 20 ? '2' : '3');
+    });
+    expect(sprite).not.toHaveBeenCalled();
+    createElement.mockClear();
+    for (const [style, mode] of [['2d', 'builtin'], ['3d', 'custom']] as const) {
+      save.renderSettings.kartStyle = style;
+      getMode.mockReturnValue(mode);
+      for (const ch of CHARACTERS) expect(menu.createRosterPreview(ch, save)).toBe(ch.spriteKey);
+    }
+    expect(createElement).not.toHaveBeenCalled();
+  });
+});
+
+describe('Mega Nitro', () => {
+  it('colors only the firing pane, recovers a skipped use tick, and yields to Golden', () => {
+    const hud = Object.assign(Object.create(HudManager.prototype), {
+      spawnCallout: vi.fn(), triggerPaneFlash: vi.fn(),
+    });
+    const classes = new Set<string>();
+    const pane = {
+      root: { classList: { add: (c: string) => classes.add(c), remove: (c: string) => classes.delete(c) } },
+      itemBox: { classList: { add: vi.fn(), remove: vi.fn() } },
+      prevHeldItem: null, prevBoostTimer: 0,
+    };
+    const kart = { id: 1, heldItem: null, boostTimer: 2, boostTier: 3, goldenTimer: 0 };
+    const fire = { type: 'itemUse', item: 'boost3', kartId: 1 };
+    hud.processTickEventsAndJuice(pane, kart, { tick: 1, events: [{ ...fire, kartId: 2 }] }, false);
+    expect(classes.has('is-nitro-active')).toBe(false);
+    hud.processTickEventsAndJuice(pane, kart, { tick: 2, events: [fire] }, false);
+    expect(classes.has('is-nitro-active')).toBe(true);
+    expect(hud.spawnCallout).toHaveBeenCalledWith(pane, 'MEGA NITRO!', 'cyan');
+    hud.processTickEventsAndJuice(pane, { ...kart, goldenTimer: 9 }, { tick: 3, events: [] }, false);
+    expect(classes.has('is-nitro-active')).toBe(false);
+    hud.processTickEventsAndJuice(pane, { ...kart, boostTimer: 0, heldItem: 'boost3' }, { tick: 4, events: [] }, false);
+    hud.processTickEventsAndJuice(pane, kart, { tick: 6, events: [] }, false);
+    expect(classes.has('is-nitro-active')).toBe(true);
+    hud.processTickEventsAndJuice(pane, { ...kart, boostTimer: 0 }, { tick: 130, events: [] }, false);
+    expect(classes.has('is-nitro-active')).toBe(false);
+  });
+
+  it('paints both plasma jets and a white bolt in the HUD strip cell for boost3', () => {
+    const colors = new Set<string>();
+    const left = getPowerupDef('boost3').stripIndex * 32;
+    const ctx = {
+      fillStyle: '', save() {}, restore() {},
+      fillRect(x: number, _y: number, width: number) {
+        if (x >= left && x + width <= left + 32) colors.add(this.fillStyle);
+      },
+    };
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => ctx }) });
+    generateRouletteStrip();
+    expect([...colors]).toEqual(expect.arrayContaining(['#00e5ff', '#ff2bd6', '#ffffff']));
+    expect(colors.has('#ffb800')).toBe(false);
   });
 });
 

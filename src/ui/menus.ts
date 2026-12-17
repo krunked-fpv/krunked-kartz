@@ -58,6 +58,7 @@ import {
 } from '../sim/index.js';
 import type { PodiumRacer } from '../render/kartTurntable.js';
 import { KartTurntable, inspectSpritesheetAsset, resolveEffectiveKartStyle } from '../render/index.js';
+import { HERO_TIER_NAMES, heroSlugForSlot, heroTierForSlot } from '../render/kartGlbLoader.js';
 import type { BuiltinAssetPack } from '../assets/builtinPack.js';
 import type { PackManager, PackManagerStatus } from '../assets/packManager.js';
 import type { UiSoundKind } from '../audio/index.js';
@@ -884,6 +885,29 @@ export class MenusManager {
     return clone;
   }
 
+  private createRosterPreview(char: CharacterDef, save: SaveData): HTMLElement {
+    if (resolveEffectiveKartStyle(save.renderSettings, this.packManager.getMode()) !== '3d') {
+      return this.getPreviewClone(char);
+    }
+
+    const frame = document.createElement('div');
+    frame.className = 'kk-char-portrait';
+    frame.style.setProperty('--racer', char.palette.primary);
+    const tier = heroTierForSlot(char.slotIndex);
+    if (tier) {
+      frame.dataset.edition = String(tier + 1);
+      frame.setAttribute('aria-label', HERO_TIER_NAMES[tier]);
+      frame.setAttribute('role', 'img');
+    }
+    const image = document.createElement('img');
+    image.alt = '';
+    image.draggable = false;
+    image.onerror = () => frame.replaceWith(this.getPreviewClone(char));
+    image.src = `portraits/${heroSlugForSlot(char.slotIndex)}.webp`;
+    frame.appendChild(image);
+    return frame;
+  }
+
   /** Character Select and the podium share one renderer, even across pack switches. */
   private activeTurntable(save: SaveData): KartTurntable | null {
     if (resolveEffectiveKartStyle(save.renderSettings, this.packManager.getMode()) !== '3d' ||
@@ -1671,7 +1695,7 @@ export class MenusManager {
     const charLayout = document.createElement('div');
     charLayout.className = 'kk-char-layout';
 
-    // Left: 64x64 sprite preview grid
+    // Left: roster in the same style and slot order as the showcase
     const grid = document.createElement('div');
     grid.className = 'kk-char-grid';
     const activeCharId =
@@ -1685,7 +1709,7 @@ export class MenusManager {
       tile.setAttribute('data-nav-id', `char-${ch.id}`);
       tile.title = unlocked ? `${ch.displayName} (${ch.archetype})` : `Locked: ${describeUnlock(ch)}`;
 
-      tile.appendChild(this.getPreviewClone(ch, 16));
+      tile.appendChild(this.createRosterPreview(ch, save));
 
       const name = document.createElement('div');
       name.className = 'kk-char-tile-name';

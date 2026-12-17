@@ -381,6 +381,32 @@ describe('Audio: engine lifecycle, mute, pause & track switching', () => {
     audio.dispose();
   });
 
+  it('layers two electric sweeps over Mega Nitro and reserves the star chime for Golden', () => {
+    const audio = makeEngine();
+    const ctx = lastCtx();
+    const { state } = racingWorld();
+    const kartId = human(state).id;
+    neutralize(state);
+    audio.updateFromSim(state, []);
+    const oscillators = vi.spyOn(ctx, 'createOscillator');
+    const noise = vi.spyOn(ctx, 'createBufferSource');
+    const waves = () => oscillators.mock.results.map(result => result.value.type);
+    ctx.advance(0.5);
+    audio.updateFromSim(state, [
+      { type: 'itemUse', kartId, item: 'boost3' },
+      { type: 'boostTrigger', kartId, tier: 3, source: 'item' },
+    ]);
+    expect(waves()).toEqual(['sawtooth', 'sawtooth', 'sine', 'sawtooth']);
+    expect(noise).toHaveBeenCalledTimes(2);
+    oscillators.mockClear();
+    ctx.advance(1);
+    audio.updateFromSim(state, [{ type: 'boostTrigger', kartId, tier: 3, source: 'golden' }]);
+    expect(waves().slice(-3)).toEqual(['square', 'square', 'sine']);
+    expect(FakeAudioContext.instances).toHaveLength(1);
+    audio.dispose();
+    expect(ctx.state).toBe('closed');
+  });
+
   it('honors mute and SFX volume in real time (no SFX voices while muted)', () => {
     const audio = makeEngine();
     const ctx = lastCtx();
@@ -388,6 +414,8 @@ describe('Audio: engine lifecycle, mute, pause & track switching', () => {
     const me = human(world.state);
     neutralize(world.state);
     const events: SimEvent[] = [
+      { type: 'itemUse', kartId: me.id, item: 'boost3' },
+      { type: 'boostTrigger', kartId: me.id, tier: 3, source: 'item' },
       { type: 'itemUse', kartId: me.id, item: 'pineapple' },
       { type: 'wallHit', kartId: me.id, x: me.x, y: me.y, z: me.z, intensity: 0.9 },
     ];

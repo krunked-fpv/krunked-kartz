@@ -272,11 +272,28 @@ function drawPowerupIcon(ctx: CanvasRenderingContext2D, slot: number, ox: number
       break;
     }
     case 'boost3': {
-      // Triple super magenta-gold turbo cluster
-      drawBoostCanister(ctx, cx - 7, cy + 1, 0.78, '#ff2e93', '#ffb3e6', '#ffd000');
-      drawBoostCanister(ctx, cx + 7, cy + 1, 0.78, '#ff2e93', '#ffb3e6', '#ffd000');
-      drawBoostCanister(ctx, cx, cy - 3, 0.88, '#ffb800', '#fff8a6', '#ff3b30');
-      drawOutlinedText(ctx, '3', ox + 26, 22, { scale: 1, fill: '#fff8a6', outline: '#090b14', align: 'center' });
+      // Mega Nitro: paired plasma jets behind a single stepped lightning bolt.
+      drawBoostCanister(ctx, cx - 8, 13, 1, '#008bff', '#62ffff', '#00e5ff');
+      drawBoostCanister(ctx, cx + 8, 13, 1, '#cd12ae', '#ff92eb', '#ff2bd6');
+      for (const side of [-1, 1]) {
+        const x = cx + side * 8;
+        ctx.fillStyle = side < 0 ? '#00e5ff' : '#ff2bd6';
+        ctx.fillRect(x - 3, 21, 6, 5);
+        ctx.fillRect(x - 1, 26, 2, 4);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(x - 1, 20, 2, 7);
+      }
+      const bolt = [
+        [17, 2, 7], [15, 4, 7], [13, 6, 7], [11, 8, 7], [9, 10, 7],
+        [7, 12, 17], [7, 14, 15], [15, 16, 5], [14, 18, 4],
+        [13, 20, 3], [12, 22, 2], [11, 24, 1],
+      ];
+      for (const pad of [2, 0]) {
+        ctx.fillStyle = pad ? '#170932' : '#ffffff';
+        for (const [x, y, width] of bolt) {
+          ctx.fillRect(ox + x - pad, y - pad, width + pad * 2, 2 + pad * 2);
+        }
+      }
       break;
     }
     case 'greenMelon': {

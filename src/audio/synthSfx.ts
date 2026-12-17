@@ -630,7 +630,9 @@ export class SynthSfx {
       priority: PRIORITY_HIGH,
     });
 
-    // Celebratory sparkle chime on Start Boost, Golden Overdrive, or Tier 2 / Tier 3 surges!
+    // Mega Nitro layers its own item-use discharge over the turbine, without a chime.
+    if (source === 'item' && tier === 3) return;
+
     if (source === 'start' || source === 'golden') {
       const notes =
         source === 'golden'
@@ -1003,27 +1005,30 @@ export class SynthSfx {
         break;
       }
       case 'boost3': {
-        // Golden crown gliss (the golden boost trigger carries the main fanfare)
-        this.triggerTone({
-          type: 'triangle',
-          freqStart: 523.25,
-          freqEnd: 1046.5,
-          startTime: now,
-          duration: 0.16,
-          gain: 0.13 * scale,
-          attack: 0.004,
-          exponentialPitch: true,
-          priority: PRIORITY_MED,
-        });
-        this.triggerTone({
-          type: 'sine',
-          freqStart: 1046.5,
-          freqEnd: 2093.0,
-          startTime: now + 0.05,
-          duration: 0.2,
-          gain: 0.09 * scale,
-          attack: 0.004,
-          exponentialPitch: true,
+        // Twin ignition snaps cut down through the rising boost turbine.
+        for (let i = 0; i < 2; i++) {
+          this.triggerTone({
+            type: 'sawtooth',
+            freqStart: 1480 + i * 460,
+            freqEnd: 95,
+            startTime: now + i * 0.075,
+            duration: i === 0 ? 0.085 : 0.19,
+            gain: 0.14 * scale,
+            attack: 0.002,
+            filterFreq: 3600,
+            filterEndFreq: 720,
+            exponentialPitch: true,
+            priority: PRIORITY_HIGH,
+          });
+        }
+        this.triggerNoise({
+          startTime: now + 0.075,
+          duration: 0.42,
+          gain: 0.2 * scale,
+          filterType: 'bandpass',
+          freqStart: 5600,
+          freqEnd: 480,
+          q: 2.4,
           priority: PRIORITY_MED,
         });
         break;

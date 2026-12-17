@@ -355,6 +355,10 @@ button, input, select, option, textarea, kbd, code, pre {
   --kk-sl-accent: #ff2bd6;
 }
 
+.is-nitro-active .kk-speedlines.sl-tier-3 {
+  color: var(--kk-cyan);
+}
+
 .kk-speedlines.sl-golden {
   color: #ffd43b;
   --kk-sl-accent: #ff2bd6;
@@ -454,6 +458,12 @@ button, input, select, option, textarea, kbd, code, pre {
   background: radial-gradient(circle at 50% 50%, rgba(255, 212, 59, 0) 42%, rgba(255, 174, 24, 0.6) 100%);
   box-shadow: inset 0 0 56px rgba(255, 226, 77, 0.94);
   animation: kk-edge-flash 0.46s ease-out forwards;
+}
+
+.is-nitro-active .kk-pane-flash.flash-boost-gold,
+.is-nitro-active .kk-pane-vignette.is-boost-t3 {
+  background: radial-gradient(ellipse, transparent 52%, #00e5ff70);
+  box-shadow: inset 0 0 42px #ff2bd69e;
 }
 
 .kk-pane-flash.flash-hit {
@@ -680,6 +690,19 @@ button, input, select, option, textarea, kbd, code, pre {
 
 .kk-item-box.is-shield {
   --edge: #38ff7a;
+}
+
+.is-mega-nitro .kk-item-box,
+.is-mega-nitro + .kk-item-name {
+  --edge: var(--kk-cyan);
+  background: linear-gradient(115deg, #004774, #160c36 48%, #680859);
+  box-shadow: inset 0 2px var(--kk-cyan), inset 0 -2px var(--kk-pink), 3px 3px #000;
+  color: #efffff;
+}
+
+.is-mega-nitro .kk-item-ring-burst {
+  border-color: var(--kk-cyan);
+  box-shadow: 0 0 20px var(--kk-pink), inset 0 0 12px var(--kk-cyan);
 }
 
 .kk-item-canvas {
@@ -1440,6 +1463,15 @@ button, input, select, option, textarea, kbd, code, pre {
   text-shadow: 0 0 18px rgba(255, 174, 24, 0.98);
 }
 
+.is-nitro-active .kk-speed-card.is-boost-t3 {
+  --edge: var(--kk-pink);
+}
+
+.is-nitro-active .kk-speed-card.is-boost-t3 .kk-speed-num {
+  color: var(--kk-cyan);
+  text-shadow: 0 0 16px var(--kk-pink);
+}
+
 .kk-speed-unit {
   font-size: 10px;
   font-weight: 800;
@@ -1924,7 +1956,7 @@ button, input, select, option, textarea, kbd, code, pre {
 
 .kk-char-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(86px, 1fr));
   /* Rows always fit the full tile (sprite + name) and the grid scrolls instead:
      auto rows let a short viewport squeeze overflow:hidden tiles and crop them. */
   grid-auto-rows: max-content;
@@ -1934,6 +1966,12 @@ button, input, select, option, textarea, kbd, code, pre {
   padding: 4px 7px 5px 4px;
 }
 
+@media (min-width: 1260px) {
+  .kk-char-grid {
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+  }
+}
+
 .kk-char-tile {
   position: relative;
   overflow: hidden;
@@ -1941,7 +1979,7 @@ button, input, select, option, textarea, kbd, code, pre {
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  padding: 7px 6px;
+  padding: 4px 2px 6px;
   background: rgba(12, 18, 40, 0.88);
   cursor: pointer;
   color: var(--kk-text);
@@ -1952,12 +1990,8 @@ button, input, select, option, textarea, kbd, code, pre {
 .kk-char-tile::before {
   content: '';
   position: absolute;
-  top: 0;
-  left: -80%;
-  width: 50%;
-  height: 100%;
-  background: linear-gradient(110deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.28) 50%, rgba(255, 255, 255, 0) 100%);
-  transform: skewX(-22deg);
+  inset: 0;
+  background: linear-gradient(110deg, transparent 40%, #ffffff47, transparent 60%) 100% 0 / 300% 100%;
   pointer-events: none;
   opacity: 0;
 }
@@ -1966,7 +2000,11 @@ button, input, select, option, textarea, kbd, code, pre {
 .kk-char-tile.kk-gp-focus:not(.is-locked)::before,
 .kk-char-tile.is-gp-focus:not(.is-locked)::before {
   opacity: 1;
-  animation: kk-sheen-sweep 0.56s ease-out forwards;
+  animation: kk-tile-sheen 0.56s ease-out forwards;
+}
+
+@keyframes kk-tile-sheen {
+  to { background-position: 0 0; }
 }
 
 .kk-char-tile:hover:not(.is-locked) {
@@ -1985,8 +2023,49 @@ button, input, select, option, textarea, kbd, code, pre {
 }
 
 .kk-char-tile.is-locked {
-  opacity: 0.45;
+  opacity: 0.72;
   cursor: not-allowed;
+}
+
+.kk-char-portrait {
+  --trim: var(--racer);
+  flex: none;
+  width: 100%;
+  background:
+    linear-gradient(120deg, transparent 28%, #fff2 28% 37%, transparent 37%),
+    radial-gradient(ellipse at bottom, var(--racer), #111b39 95%);
+  border-bottom: 3px solid var(--trim);
+}
+
+.kk-char-portrait img {
+  display: block;
+  margin: auto;
+  width: min(100%, clamp(64px, 6vw, 78px));
+  aspect-ratio: 1;
+  object-fit: contain;
+}
+
+.kk-char-portrait[data-edition="2"] {
+  --trim: #b8d6f5;
+  --shade: #7094bc;
+}
+
+.kk-char-portrait[data-edition="3"] {
+  --trim: #ffda4a;
+  --shade: #e98b18;
+}
+
+.kk-char-portrait[data-edition]::before {
+  content: attr(data-edition);
+  position: absolute;
+  top: 4px;
+  left: 2px;
+  width: 19px;
+  padding-right: 3px;
+  font: italic 900 12px/17px var(--kk-font-ui);
+  color: #0c1124;
+  background: linear-gradient(145deg, var(--trim) 25%, white 42%, var(--trim) 50%, var(--shade));
+  clip-path: polygon(0 0, 100% 0, 76% 100%, 0 100%);
 }
 
 .kk-char-tile canvas {
@@ -2011,7 +2090,9 @@ button, input, select, option, textarea, kbd, code, pre {
 .kk-char-lock {
   position: absolute;
   top: 4px;
-  right: 5px;
+  right: 2px;
+  padding: 2px;
+  background: #070d22;
   font-size: 10px;
   font-weight: 900;
   color: var(--kk-gold);
@@ -3928,7 +4009,12 @@ input[type='checkbox'].is-gp-focus {
 
   .kk-char-layout {
     grid-template-columns: 1fr 220px;
+    grid-template-rows: minmax(0, 1fr);
     gap: 10px;
+  }
+
+  .kk-char-grid {
+    max-height: none;
   }
 
   .kk-char-showcase canvas {

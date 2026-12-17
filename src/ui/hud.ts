@@ -432,12 +432,12 @@ export class HudManager {
       p.calloutCursor = 0;
 
       // Clear active transient classes cleanly
-      p.root.classList.remove('is-hit-shake');
+      p.root.classList.remove('is-hit-shake', 'is-nitro-active');
       p.speedlines.className = 'kk-speedlines';
       p.speedlines.style.setProperty('--kk-sl-alpha', '0');
       p.vignette.className = 'kk-pane-vignette';
       p.flash.className = 'kk-pane-flash';
-      p.itemBoxWrap.classList.remove('is-lock-pop');
+      p.itemBoxWrap.classList.remove('is-lock-pop', 'is-mega-nitro');
       p.itemBox.classList.remove('is-lock-pop', 'is-fire-recoil');
       p.posBox.classList.remove('is-rank-pop');
       p.gearPill.classList.remove('is-upshift');
@@ -1058,6 +1058,7 @@ export class HudManager {
   ): void {
     // Handle restart/new session rewind cleanly
     if (state.tick < pane.lastProcessedTick) {
+      pane.root.classList.remove('is-nitro-active');
       pane.lastProcessedTick = -1;
       pane.lastRank = 0;
       pane.lastRingCount = -1;
@@ -1080,6 +1081,7 @@ export class HudManager {
     let boostFlashTier: 0 | 1 | 2 | 3 = 0;
     let lockBurstTriggered = false;
     let itemFiredTriggered = false;
+    let nitroFired = false;
     let directHitEmitted = false;
     let trickCalloutEmitted = false;
 
@@ -1194,6 +1196,7 @@ export class HudManager {
         case 'itemUse':
           if (ev.kartId === kart.id) {
             itemFiredTriggered = true;
+            if (ev.item === 'boost3') nitroFired = true;
           }
           break;
 
@@ -1223,6 +1226,15 @@ export class HudManager {
 
     if (boostFlashTier === 0 && kart.boostTimer > pane.prevBoostTimer + 0.22) {
       boostFlashTier = Math.max(1, kart.boostTier) as 1 | 2 | 3;
+    }
+
+    // A render frame can skip the item-use tick. Recover from the held item
+    // transition, but never recolor a normal tier-three drift or Super Golden.
+    if (kart.boostTimer <= 0 || kart.boostTier !== 3 || kart.goldenTimer > 0) {
+      pane.root.classList.remove('is-nitro-active');
+    } else if (nitroFired || (pane.prevHeldItem === 'boost3' && !kart.heldItem && boostFlashTier === 3)) {
+      pane.root.classList.add('is-nitro-active');
+      this.spawnCallout(pane, 'MEGA NITRO!', 'cyan');
     }
 
     // Fire edge flashes (hit overrides boost flash if simultaneous)
@@ -1395,13 +1407,16 @@ export class HudManager {
       : kart.trailingItem ?? kart.heldItem;
 
     this.drawRouletteIcon(pane, shownItem);
+    const megaNitro = shownItem === 'boost3' && !isSpinning;
+    pane.itemBoxWrap.classList.toggle('is-mega-nitro', megaNitro);
     pane.itemBox.classList.toggle('is-spinning', isSpinning);
     pane.itemBox.classList.toggle('is-golden', kart.goldenTimer > 0);
     pane.itemBox.classList.toggle('is-shield', kart.shieldActive);
 
     let itemNameText = '';
     if (shownItem && !isSpinning) {
-      itemNameText = getPowerupDef(shownItem).shortName;
+      const def = getPowerupDef(shownItem);
+      itemNameText = megaNitro ? def.name : def.shortName;
     } else if (isSpinning) {
       itemNameText = 'ROLLING...';
     } else if (kart.tomatoAmmoTimer > 0) {
