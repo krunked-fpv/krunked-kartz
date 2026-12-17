@@ -77,6 +77,21 @@ interface ActiveLaunchContext {
   humanCount: number;
 }
 
+const ATTRACT_CHARACTERS = [
+  CHARACTERS[1],
+  ...CHARACTERS.filter((_, i) => i !== 1),
+];
+
+function buildDefaultSlotCharacters(primaryId: string, count: number): string[] {
+  const pool = [primaryId, 'racer-02', 'racer-01', 'racer-03', 'racer-04'];
+  const unique: string[] = [];
+  for (const id of pool) {
+    if (!unique.includes(id)) unique.push(id);
+    if (unique.length >= count) break;
+  }
+  return unique;
+}
+
 export class GameApp {
   private readonly mountEl: HTMLElement;
   private readonly canvasHost: HTMLDivElement;
@@ -295,7 +310,7 @@ export class GameApp {
       mirror: false,
       humanCount: 0,
       totalKarts: 8,
-      characters: CHARACTERS,
+      characters: ATTRACT_CHARACTERS,
       seed: track.devGhostSeed + this.attractTrackCursor * 37,
     });
     // Skip attract countdown so the live background race is immediately in motion!
@@ -1332,10 +1347,11 @@ export class GameApp {
       },
       warpArena: (arenaId, battleMode) => {
         const save = this.saveManager.getData();
+        const humanCount = Math.max(1, this.world?.state.humanCount || 1);
         this.launchBattle(arenaId, {
           battleMode,
-          characterIds: [save.selectedCharacterId, 'racer-02', 'racer-03', 'racer-04'],
-          humanCount: Math.max(1, this.world?.state.humanCount || 1),
+          characterIds: buildDefaultSlotCharacters(save.selectedCharacterId, Math.max(4, humanCount)),
+          humanCount,
         });
       },
       startMission: (missionId) => this.launchMission(missionId),
@@ -1369,10 +1385,7 @@ export class GameApp {
       },
       setSplitPlayers: (players) => {
         const save = this.saveManager.getData();
-        const chars = [save.selectedCharacterId, 'racer-02', 'racer-03', 'racer-04'].slice(
-          0,
-          players
-        );
+        const chars = buildDefaultSlotCharacters(save.selectedCharacterId, players);
         if (this.activeLaunch?.mode === 'battle' && this.activeLaunch.arenaId) {
           this.launchBattle(this.activeLaunch.arenaId, {
             battleMode: this.activeLaunch.battleMode ?? 'elimination',
@@ -1471,10 +1484,7 @@ export class GameApp {
         const save = this.saveManager.getData();
         const mode = opts?.mode ?? 'quickRace';
         const humanCount = opts?.humanCount ?? 1;
-        const chars = [save.selectedCharacterId, 'racer-02', 'racer-03', 'racer-04'].slice(
-          0,
-          Math.max(1, humanCount)
-        );
+        const chars = buildDefaultSlotCharacters(save.selectedCharacterId, Math.max(1, humanCount));
         this.gpSession = null;
         this.launchTrackMode({
           mode,
@@ -1487,10 +1497,7 @@ export class GameApp {
       },
       warpArena: (arenaId, battleMode = 'elimination', humanCount = 1) => {
         const save = this.saveManager.getData();
-        const chars = [save.selectedCharacterId, 'racer-02', 'racer-03', 'racer-04'].slice(
-          0,
-          Math.max(1, humanCount)
-        );
+        const chars = buildDefaultSlotCharacters(save.selectedCharacterId, Math.max(1, humanCount));
         this.launchBattle(arenaId, {
           battleMode,
           characterIds: chars,
@@ -1502,10 +1509,7 @@ export class GameApp {
       },
       startGrandPrix: (cupId, speedClass, mirror = false, humanCount = 1) => {
         const save = this.saveManager.getData();
-        const chars = [save.selectedCharacterId, 'racer-02', 'racer-03', 'racer-04'].slice(
-          0,
-          Math.max(1, humanCount)
-        );
+        const chars = buildDefaultSlotCharacters(save.selectedCharacterId, Math.max(1, humanCount));
         this.launchGrandPrix(cupId, {
           characterIds: chars,
           speedClass: speedClass ?? save.selectedSpeedClass,
@@ -1515,10 +1519,7 @@ export class GameApp {
       },
       startSplitScreen: (players, trackId, battleArenaId) => {
         const save = this.saveManager.getData();
-        const chars = [save.selectedCharacterId, 'racer-02', 'racer-03', 'racer-04'].slice(
-          0,
-          players
-        );
+        const chars = buildDefaultSlotCharacters(save.selectedCharacterId, players);
         if (battleArenaId) {
           this.launchBattle(battleArenaId, {
             battleMode: 'elimination',

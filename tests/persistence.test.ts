@@ -169,7 +169,7 @@ describe('Persistence (SaveManager) & Asset Pack Fallback (PackManager)', () => 
       totalBattleWins: Number.POSITIVE_INFINITY,
     });
     expect(sanitized.version).toBe(1);
-    expect(sanitized.selectedCharacterId).toBe(CHARACTERS[0].id);
+    expect(sanitized.selectedCharacterId).toBe(CHARACTERS[1].id);
     expect(sanitized.selectedSpeedClass).toBe(2);
     expect(sanitized.preferredPackMode).toBe('builtin');
     expect(sanitized.renderSettings.targetFps).toBe(120);

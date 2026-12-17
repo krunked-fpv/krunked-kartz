@@ -163,8 +163,20 @@ def strip_white_studio_bg(src_path: Path, out_size: int = 1024, margin_ratio: fl
     return canvas
 
 
-def clean_and_decimate_mesh(mesh: trimesh.Trimesh, target_faces: int = 16000) -> trimesh.Trimesh:
-    """In-memory PyMeshLab floater removal + quadric edge collapse decimation (Windows-safe)."""
+def clean_and_decimate_mesh(
+    mesh: trimesh.Trimesh,
+    target_faces: int = 28000,
+    head_preserve_y_frac: float = 0.62,
+    head_weight: float = 100.0,
+) -> trimesh.Trimesh:
+    """
+    In-memory PyMeshLab floater removal + head-preserving quadric edge collapse
+    decimation (Windows-safe).
+
+    Protects upper-Y driver head/face geometry at high density via per-vertex
+    quadric quality weighting while decimating lower chassis/tires to hit
+    target_faces cleanly with a watertight, seamless transition at the neck.
+    """
     verts = np.asarray(mesh.vertices, dtype=np.float64)
     faces = np.asarray(mesh.faces, dtype=np.int32)
 
@@ -186,16 +198,48 @@ def clean_and_decimate_mesh(mesh: trimesh.Trimesh, target_faces: int = 16000) ->
 
     cur_faces = ms.current_mesh().face_number()
     if cur_faces > target_faces:
-        ms.apply_filter(
-            "meshing_decimation_quadric_edge_collapse",
-            targetfacenum=target_faces,
-            qualitythr=0.5,
-            preserveboundary=True,
-            boundaryweight=2.0,
-            preservenormal=True,
-            preservetopology=True,
-            autoclean=True,
-        )
+        if head_preserve_y_frac is not None and head_weight > 1.0:
+            cv = ms.current_mesh().vertex_matrix()
+            cf = ms.current_mesh().face_matrix()
+            y_min = float(cv[:, 1].min())
+            y_max = float(cv[:, 1].max())
+            height = max(1e-6, y_max - y_min)
+            y_norm = (cv[:, 1] - y_min) / height
+
+            # Smooth ramp across a 5% neck band so there is zero density seam
+            ramp_lo = max(0.0, head_preserve_y_frac - 0.05)
+            ramp_hi = min(1.0, head_preserve_y_frac)
+            t = np.clip((y_norm - ramp_lo) / max(1e-6, ramp_hi - ramp_lo), 0.0, 1.0)
+            v_qual = 1.0 + (head_weight - 1.0) * (t * t)
+
+            ms_w = pymeshlab.MeshSet()
+            ms_w.add_mesh(
+                pymeshlab.Mesh(vertex_matrix=cv, face_matrix=cf, v_scalar_array=v_qual),
+                "weighted",
+            )
+            ms_w.apply_filter(
+                "meshing_decimation_quadric_edge_collapse",
+                targetfacenum=target_faces,
+                qualitythr=0.5,
+                preserveboundary=True,
+                boundaryweight=2.0,
+                preservenormal=True,
+                preservetopology=True,
+                qualityweight=True,
+                autoclean=True,
+            )
+            ms = ms_w
+        else:
+            ms.apply_filter(
+                "meshing_decimation_quadric_edge_collapse",
+                targetfacenum=target_faces,
+                qualitythr=0.5,
+                preserveboundary=True,
+                boundaryweight=2.0,
+                preservenormal=True,
+                preservetopology=True,
+                autoclean=True,
+            )
 
     out_v = ms.current_mesh().vertex_matrix()
     out_f = ms.current_mesh().face_matrix()
@@ -296,18 +340,17 @@ def export_game_glb(
     mesh: trimesh.Trimesh,
     out_path: Path,
     slug: str,
-    tex_size: int = 1024,
-    max_mb: float = 4.0,
+    tex_size: int = 2048,
+    max_mb: float = 3.98,
 ) -> Dict[str, object]:
     """
-    Exports a clean, self-contained binary .glb with embedded 1024px albedo,
+    Exports a clean, self-contained binary .glb with crisp embedded PNG albedo
+    (auto-stepping 2048 -> 1536 -> 1024px Lanczos to keep the highest PNG
+    resolution strictly <= max_mb, with JPEG q=92 only as a last resort),
     PBRMaterial (metallicFactor=0, roughnessFactor=0.62), smooth normals,
     and zero external CDN / Draco / KTX2 dependencies.
     """
-    albedo = extract_albedo_image(mesh)
-    if albedo.size != (tex_size, tex_size):
-        albedo = albedo.resize((tex_size, tex_size), Image.LANCZOS)
-
+    albedo_src = extract_albedo_image(mesh)
     uv = np.asarray(mesh.visual.uv, dtype=np.float32)
 
     def _build_and_dump(tex_img: Image.Image) -> bytes:
@@ -330,14 +373,51 @@ def export_game_glb(
         scene.add_geometry(export_mesh, node_name=f"{slug}_kart", geom_name=f"{slug}_kart")
         return trimesh.exchange.gltf.export_glb(scene)
 
-    glb_bytes = _build_and_dump(albedo)
+    max_bytes = int(max_mb * 1024 * 1024)
+    src_w, src_h = albedo_src.size
+    aspect = src_w / max(1, src_h)
 
-    # If PNG-embedded GLB ever exceeds max_mb, re-encode texture as crisp JPEG q=92
-    if len(glb_bytes) > int(max_mb * 1024 * 1024):
+    def _dims_for(max_dim: int) -> Tuple[int, int]:
+        if abs(aspect - 1.0) < 0.02:
+            return (max_dim, max_dim)
+        if src_w >= src_h:
+            return (max_dim, max(64, int(round(max_dim / aspect))))
+        return (max(64, int(round(max_dim * aspect))), max_dim)
+
+    # Candidate PNG sizes in descending order starting at requested tex_size
+    cand_sizes: List[int] = [tex_size]
+    for fallback_sz in (1536, 1024):
+        if fallback_sz < tex_size and fallback_sz not in cand_sizes:
+            cand_sizes.append(fallback_sz)
+
+    chosen_size = cand_sizes[-1]
+    chosen_albedo = albedo_src
+    glb_bytes = b""
+    for sz in cand_sizes:
+        tw, th = _dims_for(sz)
+        tex_img = albedo_src if albedo_src.size == (tw, th) else albedo_src.resize((tw, th), Image.LANCZOS)
+        candidate = _build_and_dump(tex_img)
+        chosen_size = sz
+        chosen_albedo = tex_img
+        glb_bytes = candidate
+        if len(candidate) <= max_bytes:
+            break
+
+    # If even 1024px PNG exceeds max_bytes, re-encode texture as crisp JPEG q=92
+    if len(glb_bytes) > max_bytes:
         import pygltflib
 
+        # Prefer highest requested size (up to 1536) when JPEG-compressed since JPEG is compact
+        jpeg_sz = min(max(tex_size, 1024), 1536)
+        tw, th = _dims_for(jpeg_sz)
+        chosen_albedo = (
+            albedo_src if albedo_src.size == (tw, th) else albedo_src.resize((tw, th), Image.LANCZOS)
+        )
+        chosen_size = jpeg_sz
+        glb_bytes = _build_and_dump(chosen_albedo)
+
         buf = io.BytesIO()
-        albedo.save(buf, format="JPEG", quality=92, optimize=True)
+        chosen_albedo.save(buf, format="JPEG", quality=92, optimize=True)
         jpeg_bytes = buf.getvalue()
 
         # Patch the PNG image buffer inside the GLB with JPEG via pygltflib
@@ -380,6 +460,7 @@ def export_game_glb(
         "file": str(out_path),
         "bytes": len(glb_bytes),
         "mb": round(len(glb_bytes) / (1024 * 1024), 3),
+        "tex_size": chosen_size,
         "triangles": int(len(mesh.faces)),
         "vertices": int(len(mesh.vertices)),
         "extents_xyz": [round(float(x), 4) for x in ext],
@@ -483,6 +564,198 @@ def parse_yaw_overrides(items: Sequence[str]) -> Dict[str, float]:
     return out
 
 
+def decimate_textured_mesh(
+    mesh: trimesh.Trimesh,
+    target_faces: int,
+    tmp_dir: Path,
+) -> trimesh.Trimesh:
+    """UV-preserving PyMeshLab quadric decimation for already-painted meshes."""
+    if len(mesh.faces) <= target_faces:
+        return mesh
+    albedo = extract_albedo_image(mesh)
+    tmp_in = tmp_dir / "_uv_dec_in.obj"
+    tmp_out = tmp_dir / "_uv_dec_out.obj"
+    mesh.export(str(tmp_in))
+    ms = pymeshlab.MeshSet()
+    ms.load_new_mesh(str(tmp_in))
+    ms.apply_filter(
+        "meshing_decimation_quadric_edge_collapse_with_texture",
+        targetfacenum=target_faces,
+        qualitythr=0.5,
+        preserveboundary=True,
+        preservenormal=True,
+    )
+    ms.save_current_mesh(str(tmp_out), save_wedge_texcoord=True)
+    dec = load_textured_trimesh(tmp_out)
+    mat = trimesh.visual.material.PBRMaterial(
+        name="dec_mat",
+        baseColorTexture=albedo,
+        metallicFactor=0.0,
+        roughnessFactor=0.62,
+    )
+    return trimesh.Trimesh(
+        vertices=np.asarray(dec.vertices, dtype=np.float32),
+        faces=np.asarray(dec.faces, dtype=np.int32),
+        visual=trimesh.visual.TextureVisuals(uv=np.asarray(dec.visual.uv, dtype=np.float32), material=mat),
+        process=False,
+    )
+
+
+def composite_sculpted_head(
+    body_mesh: trimesh.Trimesh,
+    head_mesh: trimesh.Trimesh,
+    slug: str,
+    tmp_dir: Path,
+    target_total_faces: int = 28500,
+    atlas_half_px: int = 1024,
+    head_yaw_deg: float = 0.0,
+    head_scale_override: Optional[float] = None,
+    head_offset_xyz: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> trimesh.Trimesh:
+    """
+    Same-Drawing Head-Detail Sculpt Pass compositor:
+      1. Excises ONLY the driver's low-detail head from the oriented full-vehicle
+         mesh (preserving 100% of steering wheel, hands, seat, roll cage, exhaust,
+         and kart chassis).
+      2. Aligns, scales, and seats the independently forged + painted high-detail
+         head (forged from the exact same original drawing) cleanly onto the neck.
+      3. Decimates the body mesh with UV preservation so body + sculpted head fits
+         cleanly inside target_total_faces (24k-30k tris).
+      4. Packs body albedo (left half) and high-detail head albedo (right half)
+         into a single unified 2:1 power-of-two PNG texture atlas.
+    """
+    body_tex = extract_albedo_image(body_mesh)
+    head_tex = extract_albedo_image(head_mesh)
+
+    bv = np.asarray(body_mesh.vertices, dtype=np.float64)
+    bf = np.asarray(body_mesh.faces, dtype=np.int32)
+    buv = np.asarray(body_mesh.visual.uv, dtype=np.float64)
+    fc = bv[bf].mean(axis=1)  # face centroids
+
+    # Sample approximate face RGB from body albedo for color-aware hair/collar excision
+    bt_arr = np.asarray(body_tex)
+    bth, btw = bt_arr.shape[:2]
+    fuv = buv[bf].mean(axis=1)
+    fu = np.clip((fuv[:, 0] * (btw - 1)).astype(int), 0, btw - 1)
+    fv = np.clip(((1.0 - fuv[:, 1]) * (bth - 1)).astype(int), 0, bth - 1)
+    frgb = bt_arr[fv, fu]
+
+    if slug == "panyard":
+        # Excise ONLY Panyard's melted head (steering wheel starts z >= 0.18, seat backrest z <= -0.26)
+        cut_mask = (
+            (fc[:, 1] >= 1.430)
+            & (fc[:, 2] >= -0.200)
+            & (fc[:, 2] <= 0.175)
+            & (np.abs(fc[:, 0]) <= 0.175)
+        )
+        target_height = 0.345
+        anchor_x = 0.0
+        anchor_y_bottom = 1.422
+        anchor_z_center = -0.022
+    elif slug == "violet":
+        # Excise Violet's flattened head, neck fringe & old blonde hair tips while keeping purple jumpsuit & rear exhaust intact
+        is_purple_suit = (frgb[:, 2].astype(int) > frgb[:, 1].astype(int) + 22) & (frgb[:, 0] > 85)
+        is_hair_or_skin = (
+            ((frgb[:, 0] > 140) & (frgb[:, 1] > 105) & (frgb[:, 2] < 155))
+            | ((frgb[:, 0] > 155) & (frgb[:, 1] > 110) & (frgb[:, 2] > 85) & (frgb[:, 2] < 175))
+        ) & (~is_purple_suit)
+        in_neck_col = (np.abs(fc[:, 0]) <= 0.18) & (fc[:, 2] >= -0.32) & (fc[:, 2] <= 0.12)
+        cut_mask = (
+            ((fc[:, 1] >= 1.005) & (fc[:, 2] >= -0.590))
+            | ((fc[:, 1] >= 0.935) & in_neck_col & (~is_purple_suit))
+            | ((fc[:, 1] >= 0.825) & (fc[:, 2] >= -0.590) & is_hair_or_skin)
+        )
+        target_height = 0.905
+        anchor_x = 0.0
+        anchor_y_bottom = 0.805
+        anchor_z_center = -0.170
+    else:
+        raise ValueError(f"Head-sculpt excision box not configured for '{slug}'")
+
+    keep_faces = bf[~cut_mask]
+    # Compact body vertices to referenced ones only
+    used_v, inv = np.unique(keep_faces.reshape(-1), return_inverse=True)
+    body_clean_v = bv[used_v]
+    body_clean_uv = buv[used_v]
+    body_clean_f = inv.reshape(-1, 3).astype(np.int32)
+
+    body_clean = trimesh.Trimesh(
+        vertices=body_clean_v.astype(np.float32),
+        faces=body_clean_f,
+        visual=trimesh.visual.TextureVisuals(
+            uv=body_clean_uv.astype(np.float32),
+            material=trimesh.visual.material.PBRMaterial(name="body_tmp", baseColorTexture=body_tex),
+        ),
+        process=False,
+    )
+
+    # Decimate body if needed so body + sculpted head hits target_total_faces cleanly
+    head_faces_n = len(head_mesh.faces)
+    body_budget = max(12000, target_total_faces - head_faces_n)
+    if len(body_clean.faces) > body_budget:
+        body_clean = decimate_textured_mesh(body_clean, body_budget, tmp_dir)
+
+    # Orient, scale, and position the sculpted head onto the neck anchor
+    hv = np.asarray(head_mesh.vertices, dtype=np.float64).copy()
+    hf = np.asarray(head_mesh.faces, dtype=np.int32)
+    huv = np.asarray(head_mesh.visual.uv, dtype=np.float64).copy()
+
+    if abs(head_yaw_deg) > 1e-4:
+        rad = math.radians(head_yaw_deg)
+        c, s = math.cos(rad), math.sin(rad)
+        rx = hv[:, 0] * c + hv[:, 2] * s
+        rz = -hv[:, 0] * s + hv[:, 2] * c
+        hv[:, 0], hv[:, 2] = rx, rz
+
+    hmin = hv.min(axis=0)
+    hmax = hv.max(axis=0)
+    h_ext = hmax - hmin
+    scale = head_scale_override if head_scale_override is not None else (target_height / max(1e-6, h_ext[1]))
+
+    # Center X/Z and place minY at anchor_y_bottom
+    hv[:, 0] = (hv[:, 0] - 0.5 * (hmin[0] + hmax[0])) * scale + anchor_x + head_offset_xyz[0]
+    hv[:, 1] = (hv[:, 1] - hmin[1]) * scale + anchor_y_bottom + head_offset_xyz[1]
+    hv[:, 2] = (hv[:, 2] - 0.5 * (hmin[2] + hmax[2])) * scale + anchor_z_center + head_offset_xyz[2]
+
+    # Combine meshes into ONE unified mesh + ONE 2:1 (2048x1024) PNG atlas
+    b_v = np.asarray(body_clean.vertices, dtype=np.float32)
+    b_f = np.asarray(body_clean.faces, dtype=np.int32)
+    b_uv = np.asarray(body_clean.visual.uv, dtype=np.float32).copy()
+
+    # Remap UVs with 2px gutter inset so linear sampling never bleeds across u=0.5
+    b_uv[:, 0] = 0.001 + np.clip(b_uv[:, 0], 0.0, 1.0) * 0.498
+    b_uv[:, 1] = np.clip(b_uv[:, 1], 0.0, 1.0)
+
+    h_uv = huv.astype(np.float32)
+    h_uv[:, 0] = 0.501 + np.clip(h_uv[:, 0], 0.0, 1.0) * 0.498
+    h_uv[:, 1] = np.clip(h_uv[:, 1], 0.0, 1.0)
+
+    atlas = Image.new("RGB", (atlas_half_px * 2, atlas_half_px))
+    atlas.paste(body_tex.resize((atlas_half_px, atlas_half_px), Image.LANCZOS), (0, 0))
+    atlas.paste(head_tex.resize((atlas_half_px, atlas_half_px), Image.LANCZOS), (atlas_half_px, 0))
+
+    all_v = np.vstack([b_v, hv.astype(np.float32)])
+    all_f = np.vstack([b_f, hf + len(b_v)])
+    all_uv = np.vstack([b_uv, h_uv])
+
+    # Re-seat flush on Y = 0 while preserving X/Z centering
+    all_v[:, 1] -= float(all_v[:, 1].min())
+
+    mat = trimesh.visual.material.PBRMaterial(
+        name=f"{slug}_body",
+        baseColorTexture=atlas,
+        metallicFactor=0.0,
+        roughnessFactor=0.62,
+        doubleSided=False,
+    )
+    return trimesh.Trimesh(
+        vertices=all_v,
+        faces=all_f,
+        visual=trimesh.visual.TextureVisuals(uv=all_uv, material=mat),
+        process=False,
+    )
+
+
 def load_textured_trimesh(path: Path) -> trimesh.Trimesh:
     loaded = trimesh.load(str(path), force="mesh")
     if isinstance(loaded, trimesh.Scene):
@@ -502,6 +775,12 @@ def main() -> int:
         help="Racer slugs to forge (or 'all' for all 10 base racers)",
     )
     parser.add_argument(
+        "--only",
+        type=str,
+        default=None,
+        help="Comma-separated racer slugs to forge (e.g. --only panyard,violet)",
+    )
+    parser.add_argument(
         "--input-dir",
         type=Path,
         default=Path(r"C:\Users\alexg\Downloads\kartz-concepts"),
@@ -519,11 +798,34 @@ def main() -> int:
         default=FORGE_ROOT / "work",
         help="Outside-repo working directory for cutouts, raw meshes, and QA renders",
     )
-    parser.add_argument("--target-faces", type=int, default=16000, help="Target triangle count (8k-20k)")
-    parser.add_argument("--tex-size", type=int, default=1024, help="Embedded albedo texture size (px)")
-    parser.add_argument("--steps", type=int, default=40, help="ShapeGen flow-matching steps")
-    parser.add_argument("--octree", type=int, default=320, help="ShapeGen octree resolution")
+    parser.add_argument(
+        "--work-tag",
+        type=str,
+        default="",
+        help="Optional suffix for per-slug work subdir (e.g. 'hq-s42') to keep cached experiments separate",
+    )
+    parser.add_argument("--target-faces", type=int, default=28000, help="Target triangle count (24k-30k recommended)")
+    parser.add_argument("--tex-size", type=int, default=2048, help="Preferred embedded PNG albedo texture size (px)")
+    parser.add_argument("--steps", type=int, default=48, help="ShapeGen flow-matching steps (45-50)")
+    parser.add_argument("--octree", type=int, default=400, help="ShapeGen octree resolution (384-420)")
     parser.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed")
+    parser.add_argument(
+        "--head-y-frac",
+        type=float,
+        default=0.62,
+        help="Normalized height threshold above which triangles are protected during decimation",
+    )
+    parser.add_argument(
+        "--head-weight",
+        type=float,
+        default=100.0,
+        help="Quadric decimation preservation weight for upper-Y head/face vertices",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Ignore cached shape_decimated.glb and textured_raw.glb and re-forge from scratch",
+    )
     parser.add_argument(
         "--yaw-override",
         action="append",
@@ -536,16 +838,28 @@ def main() -> int:
         help="Skip AI generation; re-orient and re-export from cached work/<slug>/textured_raw.glb",
     )
     parser.add_argument(
+        "--head-sculpt",
+        action="store_true",
+        help="Composite a high-detail sculpted head from work/head_sculpt/<slug>/head_textured.glb onto the oriented full-vehicle mesh",
+    )
+    parser.add_argument(
         "--skip-existing",
         action="store_true",
         help="Skip slugs whose final output-dir/<slug>.glb already exists",
     )
     args = parser.parse_args()
 
-    slugs: List[str] = list(ROSTER_SLUGS) if "all" in [s.lower() for s in args.slugs] else [s.lower() for s in args.slugs]
+    if args.only:
+        raw_slugs = [tok.strip().lower() for tok in args.only.replace(" ", ",").split(",") if tok.strip()]
+    else:
+        raw_slugs = [s.lower() for s in args.slugs]
+    slugs: List[str] = list(ROSTER_SLUGS) if "all" in raw_slugs else raw_slugs
     for s in slugs:
         if s not in ROSTER_SLUGS:
             raise ValueError(f"Unknown racer slug '{s}'. Valid: {ROSTER_SLUGS}")
+
+    def slug_work_dir(slug: str) -> Path:
+        return args.work_dir / (f"{slug}_{args.work_tag}" if args.work_tag else slug)
 
     yaw_overrides = parse_yaw_overrides(args.yaw_override)
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -554,7 +868,7 @@ def main() -> int:
     active_slugs: List[str] = []
     for s in slugs:
         out_glb = args.output_dir / f"{s}.glb"
-        if args.skip_existing and out_glb.exists() and not args.reorient_only:
+        if args.skip_existing and out_glb.exists() and not args.reorient_only and not args.force:
             print(f"[forge] SKIP existing {out_glb}")
             continue
         active_slugs.append(s)
@@ -567,7 +881,9 @@ def main() -> int:
 
     print(
         f"[forge] GPU: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'} "
-        f"| slugs={active_slugs} | target_faces={args.target_faces} | tex={args.tex_size}px"
+        f"| slugs={active_slugs} | octree={args.octree} | steps={args.steps} "
+        f"| target_faces={args.target_faces} | head_y={args.head_y_frac} (w={args.head_weight}) "
+        f"| tex={args.tex_size}px | seed={args.seed}"
     )
 
     if not args.reorient_only:
@@ -576,7 +892,7 @@ def main() -> int:
         # ------------------------------------------------------------------
         cutouts: Dict[str, Path] = {}
         for slug in active_slugs:
-            sdir = args.work_dir / slug
+            sdir = slug_work_dir(slug)
             sdir.mkdir(parents=True, exist_ok=True)
             cut_path = sdir / "cutout.png"
             src_img = find_concept_image(args.input_dir, slug)
@@ -587,9 +903,11 @@ def main() -> int:
             print(f"[forge] [{slug}] cutout saved ({time.time() - t0:.1f}s) -> {cut_path}")
 
         # ------------------------------------------------------------------
-        # Stage 2: ShapeGen (Hunyuan3D-DiT v2.0) + In-memory Decimation
+        # Stage 2: ShapeGen (Hunyuan3D-DiT v2.0) + Head-Preserving Decimation
         # ------------------------------------------------------------------
-        need_shape = [s for s in active_slugs if not (args.work_dir / s / "shape_decimated.glb").exists()]
+        need_shape = [
+            s for s in active_slugs if args.force or not (slug_work_dir(s) / "shape_decimated.glb").exists()
+        ]
         if need_shape:
             from huggingface_hub import hf_hub_download
             from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
@@ -617,7 +935,7 @@ def main() -> int:
             print(f"[forge] ShapeGen loaded in {time.time() - t_load:.1f}s")
 
             for slug in need_shape:
-                sdir = args.work_dir / slug
+                sdir = slug_work_dir(slug)
                 cut_img = Image.open(cutouts[slug]).convert("RGBA")
                 gen = torch.Generator(device="cuda").manual_seed(args.seed)
                 t0 = time.time()
@@ -630,12 +948,22 @@ def main() -> int:
                     mc_algo="mc",
                 )[0]
                 raw_faces = len(raw_mesh.faces)
-                dec_mesh = clean_and_decimate_mesh(raw_mesh, target_faces=args.target_faces)
+                dec_mesh = clean_and_decimate_mesh(
+                    raw_mesh,
+                    target_faces=args.target_faces,
+                    head_preserve_y_frac=args.head_y_frac,
+                    head_weight=args.head_weight,
+                )
                 dec_path = sdir / "shape_decimated.glb"
                 dec_mesh.export(str(dec_path))
+                # Report upper-Y head triangle share for QA transparency
+                dv = np.asarray(dec_mesh.vertices)
+                df = np.asarray(dec_mesh.faces)
+                dy_min, dy_max = float(dv[:, 1].min()), float(dv[:, 1].max())
+                head_tris = int((dv[df, 1].mean(axis=1) >= dy_min + args.head_y_frac * (dy_max - dy_min)).sum())
                 print(
                     f"[forge] [{slug}] shape forged in {time.time() - t0:.1f}s: "
-                    f"{raw_faces:,} -> {len(dec_mesh.faces):,} tris"
+                    f"{raw_faces:,} -> {len(dec_mesh.faces):,} tris (head zone: {head_tris:,} tris)"
                 )
 
             del pipe_shape
@@ -644,7 +972,9 @@ def main() -> int:
         # ------------------------------------------------------------------
         # Stage 3: Texture Paint (Hunyuan3D-Paint v2.0 Turbo, CPU-offloaded)
         # ------------------------------------------------------------------
-        need_paint = [s for s in active_slugs if not (args.work_dir / s / "textured_raw.glb").exists()]
+        need_paint = [
+            s for s in active_slugs if args.force or not (slug_work_dir(s) / "textured_raw.glb").exists()
+        ]
         if need_paint:
             from hy3dgen.texgen import Hunyuan3DPaintPipeline
 
@@ -659,7 +989,7 @@ def main() -> int:
             print(f"[forge] PaintGen loaded in {time.time() - t_load:.1f}s")
 
             for slug in need_paint:
-                sdir = args.work_dir / slug
+                sdir = slug_work_dir(slug)
                 dec_mesh = load_textured_trimesh(sdir / "shape_decimated.glb")
                 cut_img = Image.open(cutouts[slug]).convert("RGBA")
                 t0 = time.time()
@@ -673,11 +1003,11 @@ def main() -> int:
             free_cuda()
 
     # ------------------------------------------------------------------
-    # Stage 4: +Z Orientation, Ground Seating, 1024px GLB Export & QA Sheet
+    # Stage 4: +Z Orientation, Ground Seating, Crisp GLB Export & QA Sheet
     # ------------------------------------------------------------------
     reports: List[Dict[str, object]] = []
     for slug in active_slugs:
-        sdir = args.work_dir / slug
+        sdir = slug_work_dir(slug)
         raw_tex_path = sdir / "textured_raw.glb"
         if not raw_tex_path.exists():
             raise FileNotFoundError(f"Missing cached textured mesh: {raw_tex_path}")
@@ -685,6 +1015,18 @@ def main() -> int:
         tex_mesh = load_textured_trimesh(raw_tex_path)
         extra_yaw = yaw_overrides.get(slug, 0.0)
         oriented, applied_yaw = auto_orient_kart_plus_z(tex_mesh, extra_yaw_deg=extra_yaw)
+        if args.head_sculpt:
+            head_glb = args.work_dir / "head_sculpt" / slug / "head_textured.glb"
+            if not head_glb.exists():
+                raise FileNotFoundError(f"Missing sculpted head mesh: {head_glb}")
+            head_mesh = load_textured_trimesh(head_glb)
+            oriented = composite_sculpted_head(
+                oriented,
+                head_mesh,
+                slug=slug,
+                tmp_dir=sdir,
+                target_total_faces=args.target_faces,
+            )
         out_glb = args.output_dir / f"{slug}.glb"
         info = export_game_glb(oriented, out_glb, slug=slug, tex_size=args.tex_size)
         info["applied_yaw_deg"] = round(applied_yaw, 2)
@@ -695,7 +1037,7 @@ def main() -> int:
         render_orthoview_contact_sheet(oriented, qa_sheet)
         print(
             f"[forge] [{slug}] EXPORTED {out_glb} | {info['mb']} MB | "
-            f"{info['triangles']:,} tris | yaw={applied_yaw:.1f} deg | QA={qa_sheet}"
+            f"{info['triangles']:,} tris | tex={info['tex_size']}px | yaw={applied_yaw:.1f} deg | QA={qa_sheet}"
         )
 
     summary_path = args.work_dir / "forge-summary.json"

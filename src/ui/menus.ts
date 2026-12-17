@@ -452,7 +452,7 @@ export class MenusManager {
   private destination: PendingDestination = 'quickRace';
   private splitHumanCount = 1;
   private activePickerSlot = 0;
-  private selectedCharactersBySlot: string[] = ['racer-01', 'racer-02', 'racer-03', 'racer-04'];
+  private selectedCharactersBySlot: string[] = ['racer-02', 'racer-01', 'racer-03', 'racer-04'];
   private selectedMirror = false;
   private cupEraFilter: EraId | 'all' = 'all';
   private trackEraFilter: EraId | 'all' = 'all';
@@ -460,7 +460,7 @@ export class MenusManager {
   private missionTypeFilter: MissionType | 'all' = 'all';
   private selectedBattleMode: BattleModeType = 'elimination';
   private battlePlayers = 1;
-  private trophySelectedCharId = 'racer-01';
+  private trophySelectedCharId = 'racer-02';
   private rebindingAction: keyof KeyBindings | null = null;
   private confirmResetSave = false;
   private titlePackDrawerOpen = false;
@@ -588,6 +588,11 @@ export class MenusManager {
     }
 
     if (this.selectedCharactersBySlot[0] !== save.selectedCharacterId) {
+      const prev0 = this.selectedCharactersBySlot[0];
+      const dupIdx = this.selectedCharactersBySlot.indexOf(save.selectedCharacterId);
+      if (dupIdx > 0) {
+        this.selectedCharactersBySlot[dupIdx] = prev0;
+      }
       this.selectedCharactersBySlot[0] = save.selectedCharacterId;
     }
 

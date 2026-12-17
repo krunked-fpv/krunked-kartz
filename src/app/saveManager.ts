@@ -71,10 +71,12 @@ export function getDefaultUnlockedCharacterIds(): string[] {
   return CHARACTERS.slice(0, 10).map((c) => c.id);
 }
 
+export const DEFAULT_CHARACTER_ID = CHARACTERS[1]?.id ?? 'racer-02';
+
 export function createDefaultSaveData(): SaveData {
   return {
     version: SAVE_VERSION,
-    selectedCharacterId: CHARACTERS[0]?.id ?? 'racer-01',
+    selectedCharacterId: DEFAULT_CHARACTER_ID,
     selectedSpeedClass: 2,
     mirrorUnlocked: true,
     preferredPackMode: 'builtin',
