@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { GameApp } from '../src/app/gameApp.js';
+import { createDefaultSaveData } from '../src/app/saveManager.js';
 import {
   CUP_POINTS,
   START_REV_CONFIG,
@@ -498,5 +500,127 @@ describe('Game Modes: Grand Prix, Battle Mania, Mission Mania & Time Trial Ghost
     expect(devA).toEqual(devB);
     expect(devMirror.mirror).toBe(true);
     expect(devMirror.frames.length).toBeGreaterThan(20);
+  });
+
+  it('rolls back Grand Prix cup progress on Retry instead of awarding duplicate points or skipping tracks', () => {
+    const cup = CUPS[0];
+    const saveData = createDefaultSaveData();
+    const recordCupTrophy = vi.fn().mockReturnValue([]);
+    const showScreen = vi.fn();
+    const setFinishSummary = vi.fn();
+    const app = Object.assign(Object.create(GameApp.prototype), {
+      godModeEnabled: false,
+      devGhostCache: new Map(),
+      gpSession: null,
+      gpSessionBeforeCurrentRace: null,
+      world: null,
+      isAttractMode: false,
+      activeMode: null,
+      activeLaunch: null,
+      finishDelayTicks: -1,
+      finishProcessed: false,
+      accumulator: 0,
+      forceRenderNext: false,
+      renderer: { loadTrackScene: vi.fn(), prewarmKartModels: vi.fn() },
+      ui: {
+        configureTrack: vi.fn(),
+        showScreen,
+        setFinishSummary,
+      },
+      input: { setRacingMode: vi.fn() },
+      audio: {
+        stopMusic: vi.fn(),
+        setMusicContext: vi.fn(),
+        pauseEngine: vi.fn(),
+      },
+      saveManager: {
+        getData: () => saveData,
+        recordTrackResult: vi.fn().mockReturnValue({ isNewBestRace: false, isNewBestLap: false }),
+        recordCupTrophy,
+      },
+      packManager: { getStatus: vi.fn().mockReturnValue({ mode: 'builtin' }) },
+    }) as Record<string, unknown>;
+
+    const launchGrandPrix = (app as unknown as {
+      launchGrandPrix: (
+        cupId: string,
+        opts: { characterIds: string[]; speedClass: 0 | 1 | 2 | 3; mirror: boolean; humanCount: number }
+      ) => void;
+    }).launchGrandPrix.bind(app);
+    const finalizeFinishedSession = (app as unknown as {
+      finalizeFinishedSession: () => void;
+    }).finalizeFinishedSession.bind(app);
+    const restartCurrent = (app as unknown as { restartCurrent: () => void }).restartCurrent.bind(app);
+    const advanceGrandPrixRace = (app as unknown as {
+      advanceGrandPrixRace: () => void;
+    }).advanceGrandPrixRace.bind(app);
+
+    const finishWithP1First = () => {
+      const world = app.world as SimWorld;
+      world.state.phase = 'finished';
+      world.state.karts.forEach((k, idx) => {
+        k.rank = idx + 1;
+        k.finished = true;
+        k.finishTimeSec = 60 + idx;
+      });
+      finalizeFinishedSession();
+    };
+
+    launchGrandPrix(cup.id, {
+      characterIds: [CHARACTERS[1].id],
+      speedClass: 2,
+      mirror: false,
+      humanCount: 1,
+    });
+    expect((app.world as SimWorld).state.trackId).toBe(cup.trackIds[0]);
+
+    // Finish Race 1 and retry it 3 more times — cup must stay at Race 1/4 with 12 pts and no trophy!
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt > 0) {
+        restartCurrent();
+        expect((app.world as SimWorld).state.trackId).toBe(cup.trackIds[0]);
+      }
+      finishWithP1First();
+      const session = app.gpSession as GrandPrixSession;
+      expect(session.raceIndex).toBe(1);
+      expect(session.completed).toBe(false);
+      expect(session.pointsBySlot[0]).toBe(12);
+      expect(recordCupTrophy).not.toHaveBeenCalled();
+      expect(showScreen).toHaveBeenLastCalledWith('raceResults', saveData, { mode: 'builtin' });
+    }
+
+    // Advancing goes to Track 2, and retrying mid-race or post-race keeps Race 2's state clean
+    advanceGrandPrixRace();
+    expect((app.world as SimWorld).state.trackId).toBe(cup.trackIds[1]);
+    // Mid-race pause restart before finishing keeps Race 1's 12 points intact
+    restartCurrent();
+    expect((app.world as SimWorld).state.trackId).toBe(cup.trackIds[1]);
+    expect((app.gpSession as GrandPrixSession).raceIndex).toBe(1);
+    expect((app.gpSession as GrandPrixSession).pointsBySlot[0]).toBe(12);
+
+    finishWithP1First();
+    expect((app.gpSession as GrandPrixSession).raceIndex).toBe(2);
+    expect((app.gpSession as GrandPrixSession).pointsBySlot[0]).toBe(24);
+
+    // Retry Race 2 after finishing -> stays on Track 2 and re-scores to 24 (never 36)
+    restartCurrent();
+    expect((app.world as SimWorld).state.trackId).toBe(cup.trackIds[1]);
+    finishWithP1First();
+    expect((app.gpSession as GrandPrixSession).raceIndex).toBe(2);
+    expect((app.gpSession as GrandPrixSession).pointsBySlot[0]).toBe(24);
+
+    // Completing Tracks 3 and 4 awards the Master trophy on Track 4
+    advanceGrandPrixRace();
+    expect((app.world as SimWorld).state.trackId).toBe(cup.trackIds[2]);
+    finishWithP1First();
+    advanceGrandPrixRace();
+    expect((app.world as SimWorld).state.trackId).toBe(cup.trackIds[3]);
+    finishWithP1First();
+
+    expect((app.gpSession as GrandPrixSession).completed).toBe(true);
+    expect((app.gpSession as GrandPrixSession).pointsBySlot[0]).toBe(48);
+    expect(recordCupTrophy).toHaveBeenCalledTimes(1);
+    expect(recordCupTrophy).toHaveBeenCalledWith(cup.id, 2, false, 'master');
+    expect(showScreen).toHaveBeenLastCalledWith('cupPodium', saveData, { mode: 'builtin' });
   });
 });

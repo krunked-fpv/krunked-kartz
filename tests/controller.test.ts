@@ -770,4 +770,100 @@ describe('InputManager integration (multi-device merge, auto-accel, toasts, hapt
 
     im.dispose();
   });
+
+  it('isolates P2 Right Shift and P3 KeyJ from P1 in split-screen while preserving 1P aliases', () => {
+    const im = new InputManager(DEFAULT_KEY_BINDINGS, DEFAULT_CONTROLLER_SETTINGS);
+    im.setRacingMode(true);
+    const down = (code: string) =>
+      mockWin.dispatch('keydown', { code, repeat: false, target: null, preventDefault: vi.fn() });
+    const up = (code: string) => mockWin.dispatch('keyup', { code });
+
+    // 2P: P2 Right Shift hops P2 only — never makes P1 hop
+    down('ShiftRight');
+    const twoP = im.pollInputs(2);
+    expect(twoP[0].hopDrift).toBe(false);
+    expect(twoP[1].hopDrift).toBe(true);
+    up('ShiftRight');
+
+    // Quick sub-tick tap of ShiftRight before polling in 2P also never leaks to P1
+    down('ShiftRight');
+    up('ShiftRight');
+    const twoPTap = im.pollInputs(2);
+    expect(twoPTap[0].hopDrift).toBe(false);
+    expect(twoPTap[1].hopDrift).toBe(true);
+
+    // 3P: P3 KeyJ steers P3 left only — never fires P1's held item
+    down('KeyJ');
+    const threeP = im.pollInputs(3);
+    expect(threeP[0].useItem).toBe(false);
+    expect(threeP[0].useItemHeld).toBe(false);
+    expect(threeP[2].steer).toBe(-1);
+    up('KeyJ');
+
+    // Quick sub-tick tap of KeyJ before polling in 3P never fires P1's item
+    down('KeyJ');
+    up('KeyJ');
+    const threePTap = im.pollInputs(3);
+    expect(threePTap[0].useItem).toBe(false);
+    expect(threePTap[0].useItemHeld).toBe(false);
+
+    // 1P ergonomic aliases (ShiftRight hop, KeyJ/Enter item) still work cleanly in single-player
+    down('KeyJ');
+    up('KeyJ');
+    expect(im.pollInputs(1)[0].useItem).toBe(true);
+
+    down('Enter');
+    up('Enter');
+    expect(im.pollInputs(1)[0].useItem).toBe(true);
+
+    im.dispose();
+  });
+
+  it('never consumes P1 held item or triggers hop when resuming from pause via Enter or Space', () => {
+    const im = new InputManager(DEFAULT_KEY_BINDINGS, DEFAULT_CONTROLLER_SETTINGS);
+    const down = (code: string, repeat = false) =>
+      mockWin.dispatch('keydown', { code, repeat, target: null, preventDefault: vi.fn() });
+    const up = (code: string) => mockWin.dispatch('keyup', { code });
+
+    // Enter racing, then pause
+    im.setRacingMode(true);
+    im.setRacingMode(false);
+
+    // Press Enter while paused to confirm RESUME RACE, then transition back to racing
+    down('Enter');
+    im.setRacingMode(true);
+
+    // First resumed tick (while Enter is still physically held AND even on OS key-repeat) must NOT fire item!
+    const resumedTick1 = im.pollInputs(1)[0];
+    expect(resumedTick1.useItem).toBe(false);
+    expect(resumedTick1.useItemHeld).toBe(false);
+
+    down('Enter', true);
+    const resumedTick2 = im.pollInputs(1)[0];
+    expect(resumedTick2.useItem).toBe(false);
+    expect(resumedTick2.useItemHeld).toBe(false);
+
+    // Release Enter; still no spurious item activation
+    up('Enter');
+    expect(im.pollInputs(1)[0].useItem).toBe(false);
+
+    // Fresh Enter press while racing DOES fire P1 item cleanly
+    down('Enter');
+    expect(im.pollInputs(1)[0].useItem).toBe(true);
+    up('Enter');
+    expect(im.pollInputs(1)[0].useItem).toBe(false);
+
+    // Same protection for Space / KeyE pressed while paused
+    im.setRacingMode(false);
+    down('Space');
+    down('KeyE');
+    up('KeyE');
+    im.setRacingMode(true);
+    const afterSpaceResume = im.pollInputs(1)[0];
+    expect(afterSpaceResume.hopDrift).toBe(false);
+    expect(afterSpaceResume.useItem).toBe(false);
+    up('Space');
+
+    im.dispose();
+  });
 });

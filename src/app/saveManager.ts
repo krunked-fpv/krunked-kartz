@@ -401,19 +401,39 @@ export class SaveManager {
     }
   }
 
-  save(): void {
+  private tryPersist(data: SaveData): boolean {
+    if (typeof window === 'undefined' || !window.localStorage) return true;
     try {
-      if (typeof window === 'undefined' || !window.localStorage) return;
-      window.localStorage.setItem(SAVE_KEY, JSON.stringify(this.data));
+      window.localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+      return true;
     } catch {
-      // Storage quota full or disabled: try stripping heaviest ghosts to keep core progress saved
-      try {
-        const slim: SaveData = { ...this.data, ghosts: {} };
-        window.localStorage.setItem(SAVE_KEY, JSON.stringify(slim));
-      } catch {
-        // Ignore completely restricted storage
+      return false;
+    }
+  }
+
+  save(): boolean {
+    if (this.tryPersist(this.data)) return true;
+
+    // Storage quota full: evict only the fewest heaviest ghosts needed to keep
+    // core progress saved instead of wiping all previously saved ghosts at once.
+    const ghostEntries = Object.entries(this.data.ghosts);
+    if (ghostEntries.length === 0) return false;
+
+    const bySizeDesc = ghostEntries
+      .map(([key, tape]) => ({ key, size: JSON.stringify(tape).length }))
+      .sort((a, b) => b.size - a.size);
+
+    const remaining: Record<string, GhostTape> = { ...this.data.ghosts };
+    for (let i = 0; i < bySizeDesc.length; i++) {
+      delete remaining[bySizeDesc[i].key];
+      const candidate: SaveData = { ...this.data, ghosts: remaining };
+      if (this.tryPersist(candidate)) {
+        this.data.ghosts = remaining;
+        return true;
       }
     }
+
+    return false;
   }
 
   getData(): SaveData {
@@ -543,12 +563,25 @@ export class SaveManager {
   saveGhost(tape: GhostTape): boolean {
     const key = trackRecordKey(tape.trackId, tape.mirror);
     const prev = this.data.ghosts[key];
-    if (!prev || tape.finishTimeSec < prev.finishTimeSec) {
-      this.data.ghosts[key] = tape;
-      this.save();
-      return true;
+    if (prev && tape.finishTimeSec >= prev.finishTimeSec) {
+      return false;
     }
-    return false;
+
+    const nextGhosts: Record<string, GhostTape> = {
+      ...this.data.ghosts,
+      [key]: tape,
+    };
+    const nextData: SaveData = {
+      ...this.data,
+      ghosts: nextGhosts,
+    };
+
+    if (!this.tryPersist(nextData)) {
+      return false;
+    }
+
+    this.data.ghosts = nextGhosts;
+    return true;
   }
 
   getCupTrophy(cupId: string, speedClass: SpeedClassId, mirror: boolean): TrophyRank {

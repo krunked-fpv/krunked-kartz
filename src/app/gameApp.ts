@@ -75,6 +75,7 @@ interface ActiveLaunchContext {
   speedClass: SpeedClassId;
   mirror: boolean;
   humanCount: number;
+  seed?: number;
 }
 
 const ATTRACT_CHARACTERS = [
@@ -113,6 +114,7 @@ export class GameApp {
   private activeMode: GameMode | null = null;
   private activeLaunch: ActiveLaunchContext | null = null;
   private gpSession: GrandPrixSession | null = null;
+  private gpSessionBeforeCurrentRace: GrandPrixSession | null = null;
   private finishDelayTicks = -1;
   private finishProcessed = false;
   private godModeEnabled = false;
@@ -387,6 +389,7 @@ export class GameApp {
       speedClass: params.speedClass,
       mirror: params.mirror,
       humanCount,
+      seed: params.seed,
     };
 
     this.renderer.loadTrackScene(track, world.compiledTrack!, params.mirror);
@@ -421,7 +424,7 @@ export class GameApp {
     });
 
     const karts = this.world?.state.karts ?? [];
-    this.gpSession = {
+    const session: GrandPrixSession = {
       cupId: cup.id,
       speedClass: opts.speedClass,
       mirror: opts.mirror,
@@ -432,6 +435,8 @@ export class GameApp {
       displayNamesBySlot: karts.map((k) => k.displayName),
       completed: false,
     };
+    this.gpSession = session;
+    this.gpSessionBeforeCurrentRace = session;
   }
 
   private advanceGrandPrixRace(): void {
@@ -439,9 +444,14 @@ export class GameApp {
       this.openScreen('title');
       return;
     }
+    if (this.gpSession.completed) {
+      this.openScreen('cupPodium');
+      return;
+    }
     const cup = getCupDef(this.gpSession.cupId);
     const idx = Math.min(cup.trackIds.length - 1, this.gpSession.raceIndex);
     const trackId = cup.trackIds[idx];
+    this.gpSessionBeforeCurrentRace = this.gpSession;
 
     this.launchTrackMode({
       mode: 'grandPrix',
@@ -480,6 +490,7 @@ export class GameApp {
     }
 
     this.gpSession = null;
+    this.gpSessionBeforeCurrentRace = null;
     this.world = world;
     this.isAttractMode = false;
     this.activeMode = 'battle';
@@ -527,6 +538,7 @@ export class GameApp {
     }
 
     this.gpSession = null;
+    this.gpSessionBeforeCurrentRace = null;
     this.world = world;
     this.isAttractMode = false;
     this.activeMode = 'mission';
@@ -581,6 +593,9 @@ export class GameApp {
         humanCount: ctx.humanCount,
       });
     } else if (ctx.trackId) {
+      if (ctx.mode === 'grandPrix' && this.gpSessionBeforeCurrentRace) {
+        this.gpSession = this.gpSessionBeforeCurrentRace;
+      }
       this.launchTrackMode({
         mode: ctx.mode,
         trackId: ctx.trackId,
@@ -588,6 +603,7 @@ export class GameApp {
         speedClass: ctx.speedClass,
         mirror: ctx.mirror,
         humanCount: ctx.humanCount,
+        seed: ctx.seed,
       });
     }
   }
@@ -648,7 +664,9 @@ export class GameApp {
     }
 
     if (state.mode === 'grandPrix' && this.gpSession) {
-      this.gpSession = applyRaceToGrandPrixSession(this.gpSession, state);
+      const baseSession = this.gpSessionBeforeCurrentRace ?? this.gpSession;
+      this.gpSessionBeforeCurrentRace = baseSession;
+      this.gpSession = applyRaceToGrandPrixSession(baseSession, state);
       if (this.gpSession.completed) {
         const standings = computeCupStandings(this.gpSession);
         const p1Standing = standings.find((s) => s.slot === 0);
@@ -696,6 +714,7 @@ export class GameApp {
 
     if (screen === 'title') {
       this.gpSession = null;
+      this.gpSessionBeforeCurrentRace = null;
       if (!this.isAttractMode || !this.world) {
         this.startAttractRace();
       } else {
@@ -1208,6 +1227,7 @@ export class GameApp {
       navigate: (screen) => this.openScreen(screen),
       startQuickRace: (trackId, opts) => {
         this.gpSession = null;
+        this.gpSessionBeforeCurrentRace = null;
         this.launchTrackMode({
           mode: 'quickRace',
           trackId,
@@ -1219,6 +1239,7 @@ export class GameApp {
       },
       startTimeTrial: (trackId, opts) => {
         this.gpSession = null;
+        this.gpSessionBeforeCurrentRace = null;
         this.launchTrackMode({
           mode: 'timeTrial',
           trackId,
@@ -1336,6 +1357,7 @@ export class GameApp {
       warpTrack: (trackId) => {
         const save = this.saveManager.getData();
         this.gpSession = null;
+        this.gpSessionBeforeCurrentRace = null;
         this.launchTrackMode({
           mode: 'quickRace',
           trackId,
@@ -1395,6 +1417,7 @@ export class GameApp {
         } else {
           const trackId = this.activeLaunch?.trackId ?? TRACKS[0].id;
           this.gpSession = null;
+          this.gpSessionBeforeCurrentRace = null;
           this.launchTrackMode({
             mode: 'quickRace',
             trackId,
@@ -1486,6 +1509,7 @@ export class GameApp {
         const humanCount = opts?.humanCount ?? 1;
         const chars = buildDefaultSlotCharacters(save.selectedCharacterId, Math.max(1, humanCount));
         this.gpSession = null;
+        this.gpSessionBeforeCurrentRace = null;
         this.launchTrackMode({
           mode,
           trackId,
@@ -1528,6 +1552,7 @@ export class GameApp {
           });
         } else {
           this.gpSession = null;
+          this.gpSessionBeforeCurrentRace = null;
           this.launchTrackMode({
             mode: 'quickRace',
             trackId: trackId ?? TRACKS[0].id,

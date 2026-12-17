@@ -188,6 +188,7 @@ export class InputManager {
   private padLookBackMask = 0;
   private controllerSettings: ControllerSettings;
   private readonly keysDown = new Set<string>();
+  private readonly suppressedKeysUntilUp = new Set<string>();
 
   private captureMode = false;
   private racingMode = false;
@@ -223,6 +224,8 @@ export class InputManager {
   private readonly prevUseItemHeld: boolean[] = [false, false, false, false];
   private readonly pendingUseItemTap: boolean[] = [false, false, false, false];
   private readonly pendingHopTap: boolean[] = [false, false, false, false];
+  private pendingSinglePlayerUseItemTap = false;
+  private pendingSinglePlayerHopTap = false;
   private readonly pendingPadUseItemTap: boolean[] = [false, false, false, false];
   private readonly pendingPadHopTap: boolean[] = [false, false, false, false];
   private readonly prevGamepadHopHeld: boolean[] = [false, false, false, false];
@@ -382,10 +385,20 @@ export class InputManager {
     return { ...this.controllerSettings };
   }
 
+  private clearPendingActionTaps(): void {
+    this.pendingUseItemTap.fill(false);
+    this.pendingHopTap.fill(false);
+    this.pendingSinglePlayerUseItemTap = false;
+    this.pendingSinglePlayerHopTap = false;
+    this.pendingPadUseItemTap.fill(false);
+    this.pendingPadHopTap.fill(false);
+  }
+
   setRacingMode(isRacing: boolean): void {
     const wasRacing = this.racingMode;
     this.racingMode = isRacing;
     this.touchpad.setRacingMode(isRacing);
+    this.clearPendingActionTaps();
 
     if (!isRacing) {
       this.countdownActive = false;
@@ -398,6 +411,27 @@ export class InputManager {
       }
     } else {
       this.menuNav.reset();
+      if (!wasRacing) {
+        // Drop menu-confirm key holds (e.g. Enter/Space/Escape from RESUME RACE)
+        // so keyboard resume never consumes a held item or triggers a hop on frame 1.
+        this.keysDown.delete('Enter');
+        this.keysDown.delete('Space');
+        this.keysDown.delete('Escape');
+        const pads = this.getConnectedGamepads();
+        for (let i = 0; i < MAX_LOCAL_PLAYERS; i++) {
+          const g = pads[i];
+          if (!g) {
+            this.prevGamepadHopHeld[i] = false;
+            this.prevGamepadItemHeld[i] = false;
+            this.prevUseItemHeld[i] = false;
+          } else {
+            const gf = this.pollGamepad(g);
+            this.prevGamepadHopHeld[i] = gf.hopDrift;
+            this.prevGamepadItemHeld[i] = gf.useItemHeld;
+            this.prevUseItemHeld[i] = gf.useItemHeld;
+          }
+        }
+      }
     }
   }
 
@@ -468,6 +502,8 @@ export class InputManager {
 
   clearAllHeld(): void {
     this.keysDown.clear();
+    this.suppressedKeysUntilUp.clear();
+    this.clearPendingActionTaps();
     this.touchpad.reset();
     this.touchState = { ...EMPTY_TOUCH_SNAPSHOT };
   }
@@ -667,11 +703,18 @@ export class InputManager {
         throttle = Math.max(throttle, 1);
       }
 
-      const hopTap = this.pendingHopTap[p] || padHopTap;
+      const singleHopTap = p === 0 && count === 1 && this.pendingSinglePlayerHopTap;
+      const singleItemTap = p === 0 && count === 1 && this.pendingSinglePlayerUseItemTap;
+      if (p === 0) {
+        this.pendingSinglePlayerHopTap = false;
+        this.pendingSinglePlayerUseItemTap = false;
+      }
+
+      const hopTap = this.pendingHopTap[p] || singleHopTap || padHopTap;
       this.pendingHopTap[p] = false;
       const hopDrift = kb.hopDrift || pad.hopDrift || touch.hopDrift || touchpadRightHop || hopTap;
 
-      const itemTap = this.pendingUseItemTap[p] || padItemTap;
+      const itemTap = this.pendingUseItemTap[p] || singleItemTap || padItemTap;
       this.pendingUseItemTap[p] = false;
       const rawItemHeld = kb.useItemHeld || pad.useItemHeld || touch.useItemHeld || touchpadLeftItem;
       const useItemHeld = rawItemHeld || itemTap;
@@ -1127,31 +1170,36 @@ export class InputManager {
       if (code === this.bindings.pause || code === 'Escape') {
         this.pendingPause = true;
       }
-      if (code === this.bindings.cameraToggle) {
-        this.pendingCameraToggle = true;
+      if (this.racingMode) {
+        if (code === this.bindings.cameraToggle) {
+          this.pendingCameraToggle = true;
+        }
+        // Sub-tick action latches so quick key taps between 60 Hz steps NEVER drop!
+        // Single-player ergonomic aliases (KeyJ/Enter/Shift/KeyZ) are tracked separately
+        // so P2/P3 split-screen controls never trigger P1 actions.
+        if (code === this.bindings.useItem) {
+          this.pendingUseItemTap[0] = true;
+        } else if (code === 'KeyJ' || code === 'Enter') {
+          this.pendingSinglePlayerUseItemTap = true;
+        }
+        if (code === this.bindings.hopDrift) {
+          this.pendingHopTap[0] = true;
+        } else if (code === 'ShiftLeft' || code === 'ShiftRight' || code === 'KeyZ') {
+          this.pendingSinglePlayerHopTap = true;
+        }
+        if (P2_KEYMAP.useItem.includes(code)) this.pendingUseItemTap[1] = true;
+        if (P2_KEYMAP.hopDrift.includes(code)) this.pendingHopTap[1] = true;
+        if (P3_KEYMAP.useItem.includes(code)) this.pendingUseItemTap[2] = true;
+        if (P3_KEYMAP.hopDrift.includes(code)) this.pendingHopTap[2] = true;
+        if (P4_KEYMAP.useItem.includes(code)) this.pendingUseItemTap[3] = true;
+        if (P4_KEYMAP.hopDrift.includes(code)) this.pendingHopTap[3] = true;
+      } else if (code === 'Enter' || code === 'Space' || code === 'Escape') {
+        this.suppressedKeysUntilUp.add(code);
       }
-      // Sub-tick action latches so quick key taps between 60 Hz steps NEVER drop!
-      if (
-        code === this.bindings.useItem ||
-        code === 'KeyJ' ||
-        code === 'Enter'
-      ) {
-        this.pendingUseItemTap[0] = true;
-      }
-      if (
-        code === this.bindings.hopDrift ||
-        code === 'ShiftLeft' ||
-        code === 'ShiftRight' ||
-        code === 'KeyZ'
-      ) {
-        this.pendingHopTap[0] = true;
-      }
-      if (P2_KEYMAP.useItem.includes(code)) this.pendingUseItemTap[1] = true;
-      if (P2_KEYMAP.hopDrift.includes(code)) this.pendingHopTap[1] = true;
-      if (P3_KEYMAP.useItem.includes(code)) this.pendingUseItemTap[2] = true;
-      if (P3_KEYMAP.hopDrift.includes(code)) this.pendingHopTap[2] = true;
-      if (P4_KEYMAP.useItem.includes(code)) this.pendingUseItemTap[3] = true;
-      if (P4_KEYMAP.hopDrift.includes(code)) this.pendingHopTap[3] = true;
+    }
+
+    if (this.suppressedKeysUntilUp.has(code)) {
+      return;
     }
 
     this.keysDown.add(code);
@@ -1160,6 +1208,7 @@ export class InputManager {
   private handleKeyUp(e: KeyboardEvent): void {
     if (e.code) {
       this.keysDown.delete(e.code);
+      this.suppressedKeysUntilUp.delete(e.code);
     }
   }
 

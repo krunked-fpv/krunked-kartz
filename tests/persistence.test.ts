@@ -304,6 +304,65 @@ describe('Persistence (SaveManager) & Asset Pack Fallback (PackManager)', () => 
     expect(reloaded.getCupTrophy('cup-vr-meloon', 2, false)).toBe('none');
   });
 
+  it('preserves all previously saved ghosts and returns false when localStorage quota fills during saveGhost', () => {
+    let maxBytes = Number.POSITIVE_INFINITY;
+    const quotaStorage = new MemoryStorage();
+    const origSetItem = quotaStorage.setItem.bind(quotaStorage);
+    quotaStorage.setItem = (key: string, value: string): void => {
+      if (value.length > maxBytes) {
+        throw new Error('QuotaExceededError');
+      }
+      origSetItem(key, value);
+    };
+    g.window = { localStorage: quotaStorage };
+
+    const makeHeavyTape = (idx: number): GhostTape => ({
+      trackId: TRACKS[idx].id,
+      mirror: false,
+      characterId: 'racer-02',
+      finishTimeSec: 65 + idx * 0.1,
+      bestLapSec: 21.5,
+      sampleIntervalTicks: 3,
+      frames: Array.from({ length: 40 }, (_, f) => ({
+        tick: f * 3,
+        x: f * 1.25,
+        y: 0,
+        z: f * 2.5,
+        yaw: 0.1,
+        driftTier: 0,
+        boostTier: 0,
+      })),
+    });
+
+    const sm = new SaveManager();
+    for (let i = 0; i < 20; i++) {
+      expect(sm.saveGhost(makeHeavyTape(i))).toBe(true);
+    }
+
+    const persistedBytesFor20 = quotaStorage.getItem(SAVE_KEY)!.length;
+    expect(Object.keys(new SaveManager().getData().ghosts)).toHaveLength(20);
+
+    // Cap storage so a 21st ghost overflows quota, while existing 20 ghosts fit
+    maxBytes = persistedBytesFor20 + 200;
+    expect(sm.saveGhost(makeHeavyTape(20))).toBe(false);
+
+    // All 20 previously saved ghosts MUST remain intact in both memory and localStorage
+    expect(Object.keys(sm.getData().ghosts)).toHaveLength(20);
+    expect(sm.getGhost(TRACKS[20].id, false)).toBeNull();
+    const reloaded = new SaveManager();
+    expect(Object.keys(reloaded.getData().ghosts)).toHaveLength(20);
+    for (let i = 0; i < 20; i++) {
+      expect(reloaded.getGhost(TRACKS[i].id, false)).not.toBeNull();
+    }
+
+    // Core non-ghost progress save at tight quota evicts only the fewest heaviest ghosts needed (never wipes all 20)
+    maxBytes = persistedBytesFor20;
+    sm.recordCupTrophy('cup-vr-meloon', 2, false, 'gold');
+    const afterCoreSave = new SaveManager();
+    expect(afterCoreSave.getCupTrophy('cup-vr-meloon', 2, false)).toBe('gold');
+    expect(Object.keys(afterCoreSave.getData().ghosts).length).toBeGreaterThanOrEqual(19);
+  });
+
   it('falls back cleanly to Built-In provider in PackManager when Custom Pack is missing or partial', async () => {
     const builtinSprite1 = { id: 'builtin-sprite-1' } as unknown as PackVisualAsset;
     const builtinSprite2 = { id: 'builtin-sprite-2' } as unknown as PackVisualAsset;
