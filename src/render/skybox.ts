@@ -17,10 +17,15 @@
 //  - ultra64: sunny banded sky, hard sun disc + stepped corona, two-layer
 //             pixel cumulus, hazy far range, snow-capped alpine ridge, sea
 //             strip with glints, and saturated near coastal headlands
+// Cel-ink pass: the nearest silhouette layer of each daylight era carries a
+// hand-inked contour (same ink as the karts / roadside props) and a two-band
+// haze in the era's kart rim-light tint sits on the horizon, so the backdrop,
+// the 3D world and the hero karts read as one inked arcade universe.
 // ============================================================================
 
 import * as THREE from 'three';
 import type { EraId, TrackTheme } from '../contracts/index.js';
+import { CEL_INK_HEX, HERO_CEL_PALETTES } from './kartGlbLoader.js';
 
 const ERA_MODE_MAP: Record<EraId, number> = {
   vr: 0,
@@ -28,6 +33,12 @@ const ERA_MODE_MAP: Record<EraId, number> = {
   advance: 2,
   ultra64: 3,
 };
+
+/** Horizon haze tint per era, taken from the hero kart rim-light pair. */
+function eraHazeHex(era: EraId): number {
+  const pal = HERO_CEL_PALETTES[era] ?? HERO_CEL_PALETTES.ultra64;
+  return era === 'super16' ? pal.rimA : pal.rimB;
+}
 
 const SKY_VERT = /* glsl */ `
 varying vec3 vWorldDir;
@@ -44,6 +55,8 @@ uniform vec3 uSkyHorizon;
 uniform vec3 uSkyBottom;
 uniform vec3 uAccentGlow;
 uniform vec3 uSunColor;
+uniform vec3 uRimHaze;
+uniform vec3 uInk;
 uniform float uTime;
 uniform float uEraMode;
 
@@ -119,6 +132,13 @@ float u64Alpine(float az) {
 }
 float u64Coast(float az) {
   return 0.006 + 0.03 * sin(az * 5.0 + 2.1) + 0.012 * sin(az * 13.0 + 0.4);
+}
+// Advance near fortress roofline (tower height + crenellation notch)
+float advSkylineH(float az) {
+  float slot = floor((az + 3.14159) * 14.0);
+  float r = hash12(vec2(slot, 7.0));
+  float h = 0.025 + step(0.42, r) * (0.04 + r * 0.08);
+  return h + step(0.5, fract((az + 3.14159) * 42.0)) * 0.008;
 }
 
 void main() {
@@ -332,6 +352,12 @@ void main() {
       }
     }
 
+    // Two flat bands of kart rim-light haze resting on the horizon
+    if (y > -0.04 && y < 0.11) {
+      float rh = bandDither(1.0 - clamp(y / 0.11, 0.0, 1.0), 2.0, 0.5, bay);
+      col = mix(col, uRimHaze, rh * 0.2);
+    }
+
     // Far hills: hazy, 2 bands + light rim
     float farHill = 0.062 + 0.044 * sin(az * 5.0 + 0.7) + 0.022 * sin(az * 11.0);
     if (y < farHill && y > -0.04) {
@@ -351,6 +377,9 @@ void main() {
       vec3 nearCol = mix(nearBright, nearMid, step(6.0 + bay * 4.0, depthPx));
       nearCol = mix(nearCol, nearDeep, step(16.0 + bay * 4.0, depthPx));
       col = mix(nearCol, nearBright * 1.3 + vec3(0.14, 0.18, 0.04), step(depthPx, 1.5));
+    } else if (y > -0.04 && y < nearHill + 1.5 * PIX) {
+      // Hand-inked contour riding the nearest crest
+      col = mix(col, uInk, 0.82);
     }
   } else if (uEraMode < 2.5) {
     // ------------------------------------------------------------------------
@@ -359,6 +388,9 @@ void main() {
     // Banded warm horizon glow
     float hg = bandDither(1.0 - clamp(abs(y) / 0.2, 0.0, 1.0), 3.0, 0.3, bay);
     col = mix(col, uSunColor, hg * 0.3);
+    // Hot kicker haze (kart rim-light tint) hugging the skyline
+    float rh = bandDither(1.0 - clamp(abs(y) / 0.09, 0.0, 1.0), 2.0, 0.5, bay);
+    col = mix(col, uRimHaze, rh * 0.22);
 
     // Hard sunset orb with two stepped halo rings
     float orbD = length(vec2(dAzSun, y - 0.1));
@@ -438,11 +470,16 @@ void main() {
       vec3 winCol = mix(uAccentGlow * 1.2 + vec3(0.32, 0.20, 0.02), vec3(1.0, 0.88, 0.42), 0.45);
       float winVis = winMask * winOn * step(0.01, y) * step(2.0, depthPx);
       col = mix(face, winCol * (0.7 + 0.3 * blink), winVis);
-    } else if (towerRand > 0.74 && y >= fullH && y < fullH + 2.0 * PIX) {
-      // 2x2 blinking beacon atop the tallest towers
+    } else if (y > -0.03 && y < 0.17) {
+      // Hand-inked roofline + tower flanks, broken only by the 2x2 blinking
+      // beacon atop the tallest towers
       float centerPx = abs(slotFrac - 0.5) / (14.0 * PIX);
+      float isBeacon = step(0.74, towerRand) * step(centerPx, 1.0) * (1.0 - step(fullH + 2.0 * PIX, y));
       float beaconOn = step(0.0, sin(uTime * 3.8 + towerSlot * 2.7));
-      col = mix(col, vec3(1.0, 0.55, 0.18), step(centerPx, 1.0) * beaconOn);
+      float flankH = max(advSkylineH(az + PIX), advSkylineH(az - PIX));
+      float inkLine = max(1.0 - step(fullH + 1.5 * PIX, y), 1.0 - step(flankH, y));
+      col = mix(col, uInk, 0.8 * inkLine * (1.0 - isBeacon));
+      col = mix(col, vec3(1.0, 0.55, 0.18), isBeacon * beaconOn);
     }
   } else {
     // ------------------------------------------------------------------------
@@ -494,6 +531,12 @@ void main() {
       }
     }
 
+    // Stadium floodlight haze: two flat bands of kart rim-light tint on the horizon
+    if (y >= 0.0 && y < 0.1) {
+      float rh = bandDither(1.0 - clamp(y / 0.1, 0.0, 1.0), 2.0, 0.5, bay);
+      col = mix(col, uRimHaze, rh * 0.22);
+    }
+
     // Far range: hazy blue, lit/shadow faces, pale dithered snow caps
     float farRidge = u64FarRange(az);
     if (y < farRidge && y >= 0.0) {
@@ -522,6 +565,9 @@ void main() {
       // Banded valley haze at the base (solid lower band + 50% dither band)
       float haze = y < 0.012 ? 0.32 : (y < 0.024 ? 0.32 * step(0.5, bay) : 0.0);
       col = mix(mtnCol, mix(uSkyHorizon, vec3(0.9, 0.96, 1.0), 0.5), haze);
+    } else if (y >= 0.0 && y < ridge + 1.5 * PIX) {
+      // Soft ink contour along the alpine crest (mid layer: lighter line weight)
+      col = mix(col, uInk, 0.55);
     }
 
     // Sea strip below the horizon: banded, bright 1px horizon line, glint pixels
@@ -542,6 +588,9 @@ void main() {
       vec3 cliff = grass * 0.7 + vec3(0.04, 0.02, 0.0);
       vec3 coastCol = mix(grass, cliff, step(5.0 + bay * 3.0, depthPx));
       col = mix(coastCol, grass * 1.25 + vec3(0.1, 0.12, 0.02), step(depthPx, 1.0));
+    } else if (y > -0.08 && y < coast + 1.5 * PIX) {
+      // Bold ink contour on the nearest headlands
+      col = mix(col, uInk, 0.82);
     }
   }
 
@@ -569,6 +618,8 @@ export class ProceduralSkybox {
         uSkyBottom: { value: new THREE.Color(theme.skyBottom) },
         uAccentGlow: { value: new THREE.Color(theme.accentGlow) },
         uSunColor: { value: new THREE.Color(theme.sunColor) },
+        uRimHaze: { value: new THREE.Color(eraHazeHex(era)) },
+        uInk: { value: new THREE.Color(CEL_INK_HEX) },
         uTime: { value: 0 },
         uEraMode: { value: ERA_MODE_MAP[era] ?? 3 },
       },
@@ -585,6 +636,7 @@ export class ProceduralSkybox {
     this.material.uniforms.uSkyBottom.value.set(theme.skyBottom);
     this.material.uniforms.uAccentGlow.value.set(theme.accentGlow);
     this.material.uniforms.uSunColor.value.set(theme.sunColor);
+    this.material.uniforms.uRimHaze.value.setHex(eraHazeHex(era));
     this.material.uniforms.uEraMode.value = ERA_MODE_MAP[era] ?? 3;
   }
 

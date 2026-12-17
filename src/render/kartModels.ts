@@ -13,6 +13,10 @@
 // boost crouch, mid-air fist-pump 360 tricks, spin-out flailing, podium waves,
 // and spring-damped scarves / ponytails / crowns / antennas / hover bob.
 //
+// Hero .glb karts (kartGlbLoader.ts) replace the procedural parts while bound
+// and are drawn in the same hand-inked language: stepped cel bands, an
+// inverted-hull ink line and a Fresnel rim tinted per era via setCelEra().
+//
 // The pool is fixed (8 racers + Time Trial ghost); a racer change only swaps
 // cached geometry references, so racing allocates nothing per frame.
 // ============================================================================
@@ -45,10 +49,13 @@ import {
 } from './kartRigBuilder.js';
 import {
   HeroKartRig,
+  createHeroCelUniforms,
   createHeroPoseInput,
   getHeroKartLibrary,
   getStudioEnvironment,
   heroTierForSlot,
+  setHeroCelEra,
+  type HeroCelEra,
   type HeroKartLibrary,
 } from './kartGlbLoader.js';
 
@@ -422,6 +429,8 @@ const MAX_SPIN_RATE = 40;
 const BLUR_SPIN_RATE = 22;
 const DETAIL_OUTLINE_DIST = 42;
 const DETAIL_MESH_DIST = 95;
+/** Beyond this a hero ink hull is sub-pixel: skip its draw call (the cel body still renders). */
+const HERO_INK_MAX_DIST = 190;
 
 export class KartModelManager {
   readonly root = new THREE.Group();
@@ -450,6 +459,10 @@ export class KartModelManager {
   private studioRenderer: THREE.WebGLRenderer | null = null;
   /** Studio env strength: 1 on the unlit turntable, lower where scene lights already fill. */
   private studioEnvScale = 1;
+  private celEra: HeroCelEra = 'studio';
+  private inkWeight = 1;
+  /** Era rim + band tints shared (by reference) with every hero material this manager binds. */
+  private readonly heroCel = createHeroCelUniforms('studio');
 
   constructor(opts: KartModelManagerOptions = {}) {
     this.heroLib = opts.heroLibrary === undefined ? getHeroKartLibrary() : opts.heroLibrary;
@@ -647,6 +660,28 @@ export class KartModelManager {
     for (const slot of this.slots) slot.hero?.setEnvMap(env);
   }
 
+  /**
+   * Tints the hero cel-ink Fresnel rim for the active visual era ('studio' for
+   * Character Select / Podium / Trophy Room). Cheap: copies a few uniforms.
+   */
+  setCelEra(era: HeroCelEra): void {
+    if (era === this.celEra) return;
+    this.celEra = era;
+    setHeroCelEra(this.heroCel, era);
+  }
+
+  getCelEra(): HeroCelEra {
+    return this.celEra;
+  }
+
+  /**
+   * Hero ink line weight multiplier (1 = race weight). Small showcase canvases
+   * (Character Select turntable, podium) bump it so the keyline survives at ~1 px.
+   */
+  setInkWeight(weight: number): void {
+    this.inkWeight = Number.isFinite(weight) ? clamp(weight, 0.25, 4) : 1;
+  }
+
   private getStudioEnv(): THREE.Texture | null {
     return this.studioRenderer ? getStudioEnvironment(this.studioRenderer) : null;
   }
@@ -687,7 +722,7 @@ export class KartModelManager {
     }
     if (!asset || asset.disposed) return;
     if (!hero) {
-      hero = new HeroKartRig(asset, tier, lib, this.getStudioEnv(), this.studioEnvScale);
+      hero = new HeroKartRig(asset, tier, lib, this.getStudioEnv(), this.studioEnvScale, this.heroCel);
       lib.acquire(asset, this.label);
       slot.hero = hero;
       this.setProceduralVisible(slot, false);
@@ -843,6 +878,7 @@ export class KartModelManager {
     const alpha = clamp(interpAlpha, 0, 1);
     const safeDt = clamp(dt, 0.001, 0.05);
     const isCountdown = state.phase === 'countdown';
+    this.heroCel.uCelFx.value.y = timeSec % 3600;
 
     for (let i = 0; i < MAX_KARTS; i++) {
       const slot = this.slots[i];
@@ -901,6 +937,7 @@ export class KartModelManager {
    */
   poseShowcase(charDef: CharacterDef, kart: KartAnimView, tick: number, timeSec: number, dt = 1 / 60): void {
     const slot = this.slots[kart.slot] ?? this.slots[0];
+    this.heroCel.uCelFx.value.y = timeSec % 3600;
     for (let i = 0; i < this.slots.length; i++) {
       if (this.slots[i] !== slot) this.hideSlot(this.slots[i]);
     }
@@ -1528,6 +1565,9 @@ export class KartModelManager {
     slot.outlineMat.uniforms.uOutlineScale.value = 1 + readBoost * 1.2;
     if (slot.isGhost) return;
     const dist = Math.hypot(cam.x - slot.x, cam.z - slot.z);
+    if (slot.hero) {
+      slot.hero.setInkView((1 + readBoost * 1.2) * this.inkWeight, dist < HERO_INK_MAX_DIST || readBoost > 0.5);
+    }
     const detailOutline = dist < DETAIL_OUTLINE_DIST || readBoost > 0.5;
     const detailMesh = dist < DETAIL_MESH_DIST || readBoost > 0.5;
     for (let p = 0; p < slot.parts.length; p++) {

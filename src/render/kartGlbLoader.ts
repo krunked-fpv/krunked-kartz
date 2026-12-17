@@ -9,6 +9,9 @@
 //  - 10 base slugs (josh ... ozias) own an optional .glb + per-model fit
 //    overrides; racer slots 11-20 / 21-30 reuse the same geometry with a
 //    Championship Metallic / Gold-Trim PBR material tier (albedo untouched).
+//  - Every tier is drawn hand-inked: stepped cel bands + posterised glints +
+//    an era-tinted two-tone Fresnel rim are injected into the PBR shader, and
+//    each mesh carries an inverted-hull ink outline (welded smooth normals).
 //  - Loaded scenes are cached once per URL and cloned per rig slot (shared
 //    geometry + textures; only per-slot material clones are owned).
 //  - A tiny procedural studio PMREM environment is generated once per
@@ -20,7 +23,44 @@
 
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import type { EraId } from '../contracts/index.js';
 import type { KartExhaustStyle, KartFxAnchors } from './kartRigBuilder.js';
+
+// ============================================================================
+// CEL-INK ERA PALETTES (shared look contract for karts, worlds, VFX, showcases)
+// ============================================================================
+
+/** The four race eras plus the neutral showcase studio (Select / Podium / Trophy Room). */
+export type HeroCelEra = EraId | 'studio';
+
+/** The one ink colour every outline in the game uses (deep navy-violet, never pure black). */
+export const CEL_INK_HEX = 0x09080f;
+
+export interface HeroCelPalette {
+  /** Fresnel rim on the camera-right side of the silhouette. */
+  readonly rimA: number;
+  /** Fresnel rim on the camera-left side (two-tone rim = arcade key/kicker pair). */
+  readonly rimB: number;
+  /** 0..1 rim blend strength. */
+  readonly rimStrength: number;
+  /** Lit band tint (multiplied into the albedo, kept near white so textures stay saturated). */
+  readonly lit: number;
+  /** Shadow band tint (cool / warm per era, mixed lightly into the shaded albedo). */
+  readonly shade: number;
+}
+
+export const HERO_CEL_PALETTES: Readonly<Record<HeroCelEra, HeroCelPalette>> = Object.freeze({
+  // Electric cyan / magenta vector glow
+  vr: { rimA: 0x19e6ff, rimB: 0xff3df0, rimStrength: 0.95, lit: 0xf2f6ff, shade: 0x1b1450 },
+  // Sunlit warm gold
+  super16: { rimA: 0xffd257, rimB: 0xffb37a, rimStrength: 0.8, lit: 0xfff6dc, shade: 0x26205c },
+  // Hot sunset amber with a pink kicker
+  advance: { rimA: 0xff9a3c, rimB: 0xff4f7b, rimStrength: 0.88, lit: 0xffeed2, shade: 0x3a1a52 },
+  // Crisp stadium-sky floodlight
+  ultra64: { rimA: 0x8fd8ff, rimB: 0xeaf6ff, rimStrength: 0.82, lit: 0xfbfcff, shade: 0x1c2a5e },
+  // Collectible-figure studio: cool key rim + warm kicker
+  studio: { rimA: 0x9fe8ff, rimB: 0xffb86b, rimStrength: 0.9, lit: 0xfffaf0, shade: 0x221a52 },
+});
 
 // ============================================================================
 // ROSTER MAPPING
@@ -332,6 +372,7 @@ function toPhysical(src: THREE.Material): THREE.MeshPhysicalMaterial {
 export function createHeroTierMaterial(src: THREE.Material, tier: HeroKartTier, rubber: boolean): THREE.MeshPhysicalMaterial {
   const m = toPhysical(src);
   m.name = `${src.name || 'hero'}#${HERO_TIER_NAMES[tier]}${rubber ? '/rubber' : ''}`;
+  m.userData.celInk = { tier, rubber, golden: false } satisfies HeroCelVariant;
   if (rubber) {
     m.metalness = 0;
     m.roughness = Math.max(m.roughness, 0.88);
@@ -384,6 +425,7 @@ export function createHeroTierMaterial(src: THREE.Material, tier: HeroKartTier, 
 export function createHeroGoldenMaterial(base: THREE.MeshPhysicalMaterial): THREE.MeshPhysicalMaterial {
   const g = base.clone();
   g.name = `${base.name}#golden`;
+  g.userData.celInk = { ...getHeroCelVariant(base), golden: true } satisfies HeroCelVariant;
   g.color.setHex(0xffc23d);
   g.metalness = 1;
   g.roughness = 0.2;
@@ -393,6 +435,403 @@ export function createHeroGoldenMaterial(base: THREE.MeshPhysicalMaterial): THRE
   g.emissiveIntensity = 0.3;
   g.envMapIntensity = Math.max(base.envMapIntensity, 0.7) * 1.45;
   return g;
+}
+
+// ============================================================================
+// CEL-INK SHADING (stepped bands + era Fresnel rim injected into the PBR tiers)
+// ----------------------------------------------------------------------------
+// The tier materials stay MeshPhysicalMaterial (studio env, clearcoat, sheen and
+// scene fog keep working) but their final colour is re-authored just before
+// <opaque_fragment>: the embedded albedo texture is shown at full strength in
+// the base band and only stepped up / down by a fixed view-space key light, the
+// PBR specular remainder is posterised into hard glints, and a crisp two-tone
+// Fresnel rim is tinted by the active era. Tiers add their own unmistakable
+// read: chrome horizon + pearl rim (Championship Metallic), two-line gold trim
+// (Gold-Trim), and a 4-band shimmering gold ramp for Golden Invincibility.
+// ============================================================================
+
+/** Which cel variant a hero material compiles (stored in `material.userData.celInk`, survives clone()). */
+export interface HeroCelVariant {
+  tier: HeroKartTier;
+  rubber: boolean;
+  golden: boolean;
+}
+
+/** Era look shared by every hero material of one KartModelManager (uniform objects are shared by reference). */
+export interface HeroCelUniforms {
+  readonly uCelRimA: { value: THREE.Color };
+  readonly uCelRimB: { value: THREE.Color };
+  readonly uCelLit: { value: THREE.Color };
+  readonly uCelShade: { value: THREE.Color };
+  /** x = rim strength, y = time (s), z / w = spare. */
+  readonly uCelFx: { value: THREE.Vector4 };
+}
+
+/** Per-kart state shared by that rig's materials: drift / boost aura and hit flash. */
+export interface HeroCelRigUniforms {
+  /** rgb = aura colour (display space, same values the toon rig uses), a = mix. */
+  readonly uCelAura: { value: THREE.Vector4 };
+  readonly uCelFlash: { value: number };
+}
+
+export function setHeroCelEra(u: HeroCelUniforms, era: HeroCelEra): void {
+  const p = HERO_CEL_PALETTES[era] ?? HERO_CEL_PALETTES.studio;
+  u.uCelRimA.value.setHex(p.rimA);
+  u.uCelRimB.value.setHex(p.rimB);
+  u.uCelLit.value.setHex(p.lit);
+  u.uCelShade.value.setHex(p.shade);
+  u.uCelFx.value.x = p.rimStrength;
+}
+
+export function createHeroCelUniforms(era: HeroCelEra = 'studio'): HeroCelUniforms {
+  const u: HeroCelUniforms = {
+    uCelRimA: { value: new THREE.Color() },
+    uCelRimB: { value: new THREE.Color() },
+    uCelLit: { value: new THREE.Color() },
+    uCelShade: { value: new THREE.Color() },
+    uCelFx: { value: new THREE.Vector4(1, 0, 0, 0) },
+  };
+  setHeroCelEra(u, era);
+  return u;
+}
+
+export function createHeroCelRigUniforms(): HeroCelRigUniforms {
+  return { uCelAura: { value: new THREE.Vector4(0, 0, 0, 0) }, uCelFlash: { value: 0 } };
+}
+
+export function getHeroCelVariant(mat: THREE.Material): HeroCelVariant {
+  const v = (mat.userData as { celInk?: Partial<HeroCelVariant> }).celInk;
+  const tier = v && (v.tier === 1 || v.tier === 2) ? v.tier : 0;
+  return { tier, rubber: !!(v && v.rubber), golden: !!(v && v.golden) };
+}
+
+const CEL_PARS_FRAG = /* glsl */ `
+uniform vec3 uCelRimA;
+uniform vec3 uCelRimB;
+uniform vec3 uCelLit;
+uniform vec3 uCelShade;
+uniform vec4 uCelFx;
+uniform vec4 uCelAura;
+uniform float uCelFlash;
+`;
+
+/**
+ * Runs with the finished PBR `outgoingLight` in scope. Everything is linear
+ * working-space colour (three converts to sRGB afterwards), so the band
+ * multipliers are the linear twins of the toon rig's display-space ramp.
+ */
+const CEL_MAIN_FRAG = /* glsl */ `
+{
+  vec3 celN = normal;
+  vec3 celV = normalize( vViewPosition );
+  vec3 celP = - vViewPosition;
+  float celNdV = saturate( dot( celN, celV ) );
+  float celNdL = dot( celN, normalize( vec3( -0.42, 0.8, 0.45 ) ) );
+  float celAA = clamp( fwidth( celNdL ) * 0.9, 0.012, 0.06 );
+  vec3 celAlbedo = diffuseColor.rgb;
+
+  // Specular remainder of the PBR result: studio env, clearcoat, sheen, light glints
+  vec3 celSpec = max( outgoingLight - totalDiffuse - totalEmissiveRadiance, vec3( 0.0 ) );
+  float celSpecL = dot( celSpec, vec3( 0.2126, 0.7152, 0.0722 ) );
+
+  // ---- stepped albedo bands: the painted texture is untouched in the base band
+  float celLit = smoothstep( 0.4 - celAA, 0.4 + celAA, celNdL );
+  float celMid = smoothstep( -0.1 - celAA, -0.1 + celAA, celNdL );
+  float celLow = smoothstep( -0.55 - celAA, -0.55 + celAA, celNdL );
+  vec3 celCol = mix( celAlbedo * 0.34, uCelShade, 0.18 );
+  celCol = mix( celCol, mix( celAlbedo * 0.6, uCelShade, 0.1 ), celLow );
+  celCol = mix( celCol, celAlbedo, celMid );
+  celCol = mix( celCol, celAlbedo * 1.16 * uCelLit, celLit );
+
+  // Painted skin / cloth of the merged driver: tier finishes belong on the kart, not the face
+  float celGR = celAlbedo.g / max( celAlbedo.r, 1e-4 );
+  float celBR = celAlbedo.b / max( celAlbedo.r, 1e-4 );
+  float celSkin = smoothstep( 0.36, 0.44, celGR ) * ( 1.0 - smoothstep( 0.68, 0.78, celGR ) )
+    * smoothstep( 0.14, 0.2, celBR ) * ( 1.0 - smoothstep( 0.5, 0.6, celBR ) )
+    * smoothstep( 0.1, 0.18, dot( celAlbedo, vec3( 0.2126, 0.7152, 0.0722 ) ) );
+  float celFinish = 1.0 - celSkin;
+
+  #if CEL_TIER == 1
+    // Championship Metallic: toon chrome (dark cool ground half, bright sky streak)
+    vec3 celR = reflect( - celV, celN );
+    float celSky = smoothstep( -0.05, 0.05, celR.y + 0.1 );
+    float celStreak = smoothstep( 0.02, 0.06, celR.y ) * ( 1.0 - smoothstep( 0.2, 0.24, celR.y ) );
+    celCol = mix( celCol, mix( celCol * vec3( 0.62, 0.68, 0.86 ), celCol * 1.08, celSky ), celFinish );
+    celCol += vec3( 0.46, 0.54, 0.68 ) * celStreak * ( 0.16 + 0.22 * celMid ) * celFinish;
+  #endif
+
+  // ---- posterised glints
+  float celGlint = 0.0;
+  #ifndef CEL_RUBBER
+    float celG1 = smoothstep( CEL_SPEC_LO, CEL_SPEC_LO * 1.3 + 0.012, celSpecL );
+    celGlint = smoothstep( CEL_SPEC_HI, CEL_SPEC_HI * 1.18 + 0.02, celSpecL );
+    vec3 celHue = celSpec / max( max( celSpec.r, max( celSpec.g, celSpec.b ) ), 1e-4 );
+    vec3 celSpecTint = mix( vec3( 1.0 ), celHue, CEL_SPEC_TINT );
+    celCol += celSpecTint * celG1 * CEL_SPEC_SOFT;
+    celCol = mix( celCol, celSpecTint, celGlint * CEL_SPEC_HOT );
+  #endif
+
+  // ---- crisp two-tone Fresnel rim (era tinted, kept off the grounded underside)
+  float celFres = 1.0 - celNdV;
+  float celRimAA = clamp( fwidth( celFres ) * 0.9, 0.012, 0.08 );
+  float celRim = smoothstep( CEL_RIM_EDGE - celRimAA, CEL_RIM_EDGE + celRimAA, celFres );
+  celRim *= smoothstep( -0.62, -0.3, celNdL );
+  vec3 celRimCol = mix( uCelRimB, uCelRimA, smoothstep( -0.18, 0.18, celN.x ) );
+  celRimCol = mix( celRimCol, vec3( 1.0 ), 0.1 );
+  #if CEL_TIER == 1
+    vec3 celPearl = 0.62 + 0.38 * cos( 6.2831853 * ( celNdV * 2.4 + vec3( 0.0, 0.33, 0.67 ) ) );
+    celRimCol = mix( celRimCol, celPearl, 0.6 * celFinish );
+  #elif CEL_TIER == 2
+    // Gold-Trim: bright gold edge line with a deep gold inner keyline
+    float celTrim = smoothstep( CEL_RIM_EDGE - 0.1 - celRimAA, CEL_RIM_EDGE - 0.1 + celRimAA, celFres ) * ( 1.0 - celRim );
+    celCol = mix( celCol, celCol * vec3( 0.62, 0.4, 0.12 ), celTrim * 0.55 * celFinish * smoothstep( -0.62, -0.3, celNdL ) );
+    celRimCol = mix( vec3( 1.0, 0.56, 0.085 ), celRimCol, 0.2 );
+    celRim *= 1.0 - 0.5 * celSkin;
+  #endif
+  celCol = mix( celCol, celCol * 0.3 + celRimCol, celRim * uCelFx.x * CEL_RIM_GAIN );
+
+  #ifdef CEL_GOLDEN
+  {
+    // Golden Invincibility: the toon rig's 4-band shimmering gold ramp + sparkle sweep
+    float celGl = sqrt( saturate( dot( celCol, vec3( 0.2126, 0.7152, 0.0722 ) ) ) );
+    float celWave = 0.12 * sin( uCelFx.y * 13.0 + celP.y * 5.0 - celP.x * 3.0 );
+    float celG = saturate( celGl * 0.92 + 0.1 + celWave + celGlint * 0.25 );
+    vec3 celGold = celG < 0.3 ? vec3( 0.148, 0.036, 0.001 )
+      : celG < 0.55 ? vec3( 0.718, 0.279, 0.005 )
+      : celG < 0.8 ? vec3( 1.0, 0.604, 0.04 )
+      : vec3( 1.0, 0.91, 0.39 );
+    float celSparkle = step( 0.93, fract( ( celP.x - celP.y ) * 2.2 + uCelFx.y * 2.6 ) );
+    celCol = min( vec3( 1.0 ), celGold + vec3( 0.22, 0.17, 0.07 ) * celSparkle + vec3( 0.05, 0.03, 0.002 ) * celFres * celFres );
+  }
+  #endif
+
+  if ( uCelAura.a > 0.01 ) {
+    // Drift tier / boost / slipstream / trick aura (same cadence as the toon rig)
+    vec3 celAuraCol = uCelAura.rgb * uCelAura.rgb;
+    float celSweep = 0.5 + 0.5 * sin( uCelFx.y * 19.0 - celP.y * 7.0 + celP.x * 2.5 );
+    float celPulse = 0.78 + 0.22 * sin( uCelFx.y * 24.0 );
+    celCol = mix( celCol, celAuraCol, clamp( ( celFres * celFres * 1.05 * celPulse + celSweep * 0.14 ) * uCelAura.a, 0.0, 0.88 ) );
+  }
+  celCol = mix( celCol, vec3( 1.0, 0.955, 0.83 ), saturate( uCelFlash ) );
+
+  outgoingLight = celCol + totalEmissiveRadiance;
+}
+`;
+
+const CEL_COMMON_CHUNK = '#include <common>';
+const CEL_OUTPUT_CHUNK = '#include <opaque_fragment>';
+
+function celDefines(v: HeroCelVariant): string {
+  // [soft threshold, hot threshold, soft add, hot mix, reflection-hue tint, rim edge, rim gain]
+  const p = v.rubber
+    ? [1, 1, 0, 0, 0, 0.7, 0.45]
+    : v.golden
+      ? [0.2, 0.62, 0.1, 0.7, 0.55, 0.58, 0.5]
+      : v.tier === 1
+        ? [0.11, 0.36, 0.13, 0.82, 0.3, 0.55, 0.8]
+        : v.tier === 2
+          ? [0.09, 0.28, 0.1, 0.78, 0.7, 0.52, 0.95]
+          : [0.07, 0.22, 0.08, 0.72, 0.25, 0.56, 0.8];
+  const f = (n: number): string => n.toFixed(4);
+  return [
+    `#define CEL_TIER ${v.tier}`,
+    v.rubber ? '#define CEL_RUBBER' : '',
+    v.golden ? '#define CEL_GOLDEN' : '',
+    `#define CEL_SPEC_LO ${f(p[0])}`,
+    `#define CEL_SPEC_HI ${f(p[1])}`,
+    `#define CEL_SPEC_SOFT ${f(p[2])}`,
+    `#define CEL_SPEC_HOT ${f(p[3])}`,
+    `#define CEL_SPEC_TINT ${f(p[4])}`,
+    `#define CEL_RIM_EDGE ${f(p[5])}`,
+    `#define CEL_RIM_GAIN ${f(p[6])}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/** Pure string transform of the stock physical fragment shader (unit-testable without WebGL). */
+export function injectHeroCelFragment(fragmentShader: string, variant: HeroCelVariant): string {
+  if (!fragmentShader.includes(CEL_COMMON_CHUNK) || !fragmentShader.includes(CEL_OUTPUT_CHUNK)) return fragmentShader;
+  return fragmentShader
+    .replace(CEL_COMMON_CHUNK, `${CEL_COMMON_CHUNK}\n${celDefines(variant)}\n${CEL_PARS_FRAG}`)
+    .replace(CEL_OUTPUT_CHUNK, `${CEL_MAIN_FRAG}\n${CEL_OUTPUT_CHUNK}`);
+}
+
+export function heroCelProgramKey(variant: HeroCelVariant): string {
+  return `krunked-cel-ink/1:${variant.tier}:${variant.rubber ? 1 : 0}:${variant.golden ? 1 : 0}`;
+}
+
+/**
+ * Installs the cel-ink hook on one material. `clone()` drops `onBeforeCompile`,
+ * so every per-slot / golden clone calls this again (the variant rides along in
+ * `userData.celInk`); materials with the same variant share one GPU program.
+ */
+export function installHeroCelShader(
+  mat: THREE.MeshPhysicalMaterial,
+  shared: HeroCelUniforms,
+  rig: HeroCelRigUniforms
+): void {
+  const variant = getHeroCelVariant(mat);
+  const key = heroCelProgramKey(variant);
+  mat.customProgramCacheKey = () => key;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCelRimA = shared.uCelRimA;
+    shader.uniforms.uCelRimB = shared.uCelRimB;
+    shader.uniforms.uCelLit = shared.uCelLit;
+    shader.uniforms.uCelShade = shared.uCelShade;
+    shader.uniforms.uCelFx = shared.uCelFx;
+    shader.uniforms.uCelAura = rig.uCelAura;
+    shader.uniforms.uCelFlash = rig.uCelFlash;
+    shader.fragmentShader = injectHeroCelFragment(shader.fragmentShader, variant);
+  };
+  mat.needsUpdate = true;
+}
+
+// ============================================================================
+// INK OUTLINE (inverted hull along welded smooth normals)
+// ============================================================================
+
+export const HERO_INK_NORMAL_ATTRIBUTE = 'aOutN';
+
+/**
+ * Position-welded, area-weighted smooth normals for the inverted hull. AI-gen
+ * meshes split vertices along UV seams (and hard edges); extruding along the
+ * render normals would crack the outline open there. Computed once per cached
+ * geometry at bind time and released with it.
+ */
+export function ensureHeroInkNormals(geo: THREE.BufferGeometry): boolean {
+  if (geo.getAttribute(HERO_INK_NORMAL_ATTRIBUTE)) return true;
+  const pos = geo.getAttribute('position');
+  if (!pos || pos.count < 3) return false;
+  const count = pos.count;
+  if (!geo.boundingBox) geo.computeBoundingBox();
+  const bb = geo.boundingBox;
+  const size = bb ? Math.max(bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z) : 1;
+  const q = 1 / Math.max(1e-9, (Number.isFinite(size) && size > 0 ? size : 1) * 2e-5);
+  const weld = new Uint32Array(count);
+  const seen = new Map<string, number>();
+  const px = new Float64Array(count);
+  const py = new Float64Array(count);
+  const pz = new Float64Array(count);
+  for (let i = 0; i < count; i++) {
+    const x = (px[i] = pos.getX(i));
+    const y = (py[i] = pos.getY(i));
+    const z = (pz[i] = pos.getZ(i));
+    const key = `${Math.round(x * q)},${Math.round(y * q)},${Math.round(z * q)}`;
+    let id = seen.get(key);
+    if (id === undefined) {
+      id = seen.size;
+      seen.set(key, id);
+    }
+    weld[i] = id;
+  }
+  const acc = new Float64Array(seen.size * 3);
+  const index = geo.getIndex();
+  const tris = Math.floor((index ? index.count : count) / 3);
+  for (let t = 0; t < tris; t++) {
+    const a = index ? index.getX(t * 3) : t * 3;
+    const b = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+    const c = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+    const e1x = px[b] - px[a];
+    const e1y = py[b] - py[a];
+    const e1z = pz[b] - pz[a];
+    const e2x = px[c] - px[a];
+    const e2y = py[c] - py[a];
+    const e2z = pz[c] - pz[a];
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+    for (const v of [a, b, c]) {
+      const o = weld[v] * 3;
+      acc[o] += nx;
+      acc[o + 1] += ny;
+      acc[o + 2] += nz;
+    }
+  }
+  const out = new Float32Array(count * 3);
+  const nrm = geo.getAttribute('normal');
+  for (let i = 0; i < count; i++) {
+    const o = weld[i] * 3;
+    let x = acc[o];
+    let y = acc[o + 1];
+    let z = acc[o + 2];
+    let len = Math.hypot(x, y, z);
+    if (len < 1e-20 && nrm) {
+      x = nrm.getX(i);
+      y = nrm.getY(i);
+      z = nrm.getZ(i);
+      len = Math.hypot(x, y, z);
+    }
+    if (len < 1e-20) {
+      out[i * 3 + 1] = 1;
+      continue;
+    }
+    out[i * 3] = x / len;
+    out[i * 3 + 1] = y / len;
+    out[i * 3 + 2] = z / len;
+  }
+  geo.setAttribute(HERO_INK_NORMAL_ATTRIBUTE, new THREE.BufferAttribute(out, 3));
+  return true;
+}
+
+const INK_VERT = /* glsl */ `
+attribute vec3 aOutN;
+uniform float uInkScale;
+#include <common>
+#include <fog_pars_vertex>
+void main() {
+  vec4 mvPosition = modelViewMatrix * vec4( position, 1.0 );
+  vec3 inkN = normalize( normalMatrix * aOutN );
+  // Chunky constant-width vinyl-toy line up close, ~constant pixels mid-field,
+  // capped (so it thins out) on distant rivals instead of swallowing them.
+  float inkW = clamp( - mvPosition.z * 0.0021, 0.024, 0.085 ) * uInkScale;
+  inkW *= 1.0 - 0.4 * smoothstep( 70.0, 150.0, - mvPosition.z );
+  mvPosition.xyz += inkN * inkW;
+  gl_Position = projectionMatrix * mvPosition;
+  #include <fog_vertex>
+}
+`;
+
+const INK_FRAG = /* glsl */ `
+uniform vec3 uInkColor;
+#include <common>
+#include <fog_pars_fragment>
+void main() {
+  gl_FragColor = vec4( uInkColor, 1.0 );
+  #include <fog_fragment>
+}
+`;
+
+/** Ink colours are display-space values written straight to the framebuffer (like the toon rig's outline). */
+const TIER_INK: readonly THREE.Color[] = [
+  new THREE.Color().setHex(CEL_INK_HEX, THREE.LinearSRGBColorSpace),
+  new THREE.Color(0.027, 0.047, 0.1), // Championship Metallic: deep steel navy
+  new THREE.Color(0.17, 0.098, 0.016), // Gold-Trim: dark bronze keyline
+];
+const GOLDEN_INK = new THREE.Color(0.36, 0.2, 0.02);
+const FLASH_INK = new THREE.Color(1, 1, 1);
+
+/** One inverted-hull ink material per hero rig (colour follows that kart's aura / golden / flash). */
+export function createHeroInkMaterial(tier: HeroKartTier): THREE.ShaderMaterial {
+  const mat = new THREE.ShaderMaterial({
+    name: `hero-ink#${HERO_TIER_NAMES[tier]}`,
+    vertexShader: INK_VERT,
+    fragmentShader: INK_FRAG,
+    side: THREE.BackSide,
+    fog: true,
+    // Nudge the hull back so creases of noisy sculpts don't speckle the paint
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
+    uniforms: THREE.UniformsUtils.merge([
+      THREE.UniformsLib.fog,
+      {
+        uInkScale: { value: 1 },
+        uInkColor: { value: TIER_INK[tier].clone() },
+      },
+    ]),
+  });
+  return mat;
 }
 
 function collectTextures(mat: THREE.Material, into: Set<THREE.Texture>): void {
@@ -1048,7 +1487,11 @@ export class HeroKartRig {
   private goldMats: Array<THREE.Material | THREE.Material[]> | null = null;
   private readonly owned: THREE.MeshPhysicalMaterial[] = [];
   private readonly ownedGold: THREE.MeshPhysicalMaterial[] = [];
-  private readonly baseEmissive: THREE.Color[] = [];
+  /** Inverted-hull ink outline: one material per rig, one child hull per hero mesh (shared geometry). */
+  readonly inkMaterial: THREE.ShaderMaterial;
+  readonly inkMeshes: THREE.Mesh[] = [];
+  private readonly inkColor: THREE.Color;
+  private readonly celRig: HeroCelRigUniforms = createHeroCelRigUniforms();
   private spinF = 0;
   private spinR = 0;
   private disposed = false;
@@ -1059,7 +1502,9 @@ export class HeroKartRig {
     lib: HeroKartLibrary,
     envMap: THREE.Texture | null,
     /** Studio env strength for this surface (<1 where the scene already has its own lights). */
-    private readonly envScale = 1
+    private readonly envScale = 1,
+    /** Era rim / band tints shared by every rig of the owning manager. */
+    private readonly cel: HeroCelUniforms = createHeroCelUniforms()
   ) {
     this.mode = asset.mode;
     this.instance = cloneSkinned(asset.template);
@@ -1081,9 +1526,9 @@ export class HeroKartRig {
           own = shared.clone();
           own.envMap = envMap;
           own.envMapIntensity = shared.envMapIntensity * this.envScale;
+          installHeroCelShader(own, this.cel, this.celRig);
           perSlot.set(shared, own);
           this.owned.push(own);
-          this.baseEmissive.push(own.emissive.clone());
         }
         return own;
       };
@@ -1091,6 +1536,20 @@ export class HeroKartRig {
       this.meshes.push(mesh);
       this.baseMats.push(mesh.material);
     });
+    // Ink hulls are added after the traversal (they must never be treated as hero meshes)
+    this.inkMaterial = createHeroInkMaterial(tier);
+    this.inkColor = this.inkMaterial.uniforms.uInkColor.value as THREE.Color;
+    for (const mesh of this.meshes) {
+      const special = mesh as THREE.Mesh & { isSkinnedMesh?: boolean; isInstancedMesh?: boolean };
+      if (special.isSkinnedMesh || special.isInstancedMesh || !mesh.geometry) continue;
+      if (!ensureHeroInkNormals(mesh.geometry)) continue;
+      const ink = new THREE.Mesh(mesh.geometry, this.inkMaterial);
+      ink.name = `ink:${mesh.name}`;
+      ink.castShadow = false;
+      ink.receiveShadow = false;
+      mesh.add(ink);
+      this.inkMeshes.push(ink);
+    }
     this.anchors = {
       exhaustCount: 2,
       exhaustStyle: 'twin',
@@ -1330,6 +1789,7 @@ export class HeroKartRig {
       const map = new Map<THREE.Material, THREE.MeshPhysicalMaterial>();
       for (const own of this.owned) {
         const g = createHeroGoldenMaterial(own);
+        installHeroCelShader(g, this.cel, this.celRig);
         map.set(own, g);
         this.ownedGold.push(g);
       }
@@ -1341,24 +1801,37 @@ export class HeroKartRig {
     for (let i = 0; i < this.meshes.length; i++) this.meshes[i].material = src[i];
   }
 
-  /** Per-frame emissive: gold shimmer, drift / boost / trick aura, hit flash (no allocations). */
+  /**
+   * Per-frame look state (no allocations): drift / boost / trick aura + hit flash
+   * go to this rig's cel uniforms, the ink line picks up the same glow the toon
+   * rig's outline does, and the golden clones keep their emissive shimmer.
+   */
   updateMaterials(t: number, auraColor: THREE.Color, auraMix: number, flash: number): void {
+    const mix = Math.max(0, Math.min(0.92, auraMix));
+    this.celRig.uCelAura.value.set(auraColor.r, auraColor.g, auraColor.b, mix);
+    this.celRig.uCelFlash.value = flash;
+    const ink = this.inkColor;
+    ink.copy(TIER_INK[this.tier]);
+    if (mix > 0.01) ink.lerp(auraColor, Math.min(0.85, mix * 0.9));
     if (this.golden) {
+      ink.copy(GOLDEN_INK);
       for (let i = 0; i < this.ownedGold.length; i++) {
         const g = this.ownedGold[i];
         g.emissiveIntensity = 0.22 + 0.3 * Math.max(0, Math.sin(t * 13 + i * 0.9)) + flash * 0.8;
       }
-      return;
     }
-    const a = Math.min(0.85, auraMix) * 0.55;
-    for (let i = 0; i < this.owned.length; i++) {
-      const m = this.owned[i];
-      const b = this.baseEmissive[i];
-      m.emissive.setRGB(
-        Math.min(1, b.r + auraColor.r * a + flash * 0.85),
-        Math.min(1, b.g + auraColor.g * a + flash * 0.83),
-        Math.min(1, b.b + auraColor.b * a + flash * 0.78)
-      );
+    if (flash > 0.01) ink.lerp(FLASH_INK, Math.min(1, flash) * 0.6);
+  }
+
+  /**
+   * Per-viewport ink weight: thicker inside the tiny rear-view mirror, and the
+   * hull draw is skipped entirely once a rival is too far for a line to read.
+   */
+  setInkView(scale: number, visible: boolean): void {
+    this.inkMaterial.uniforms.uInkScale.value = scale;
+    const meshes = this.inkMeshes;
+    if (meshes.length && meshes[0].visible !== visible) {
+      for (let i = 0; i < meshes.length; i++) meshes[i].visible = visible;
     }
   }
 
@@ -1386,6 +1859,9 @@ export class HeroKartRig {
     for (let i = 0; i < this.meshes.length; i++) this.meshes[i].material = this.baseMats[i];
     for (const m of this.owned) m.dispose();
     for (const m of this.ownedGold) m.dispose();
+    for (const ink of this.inkMeshes) ink.removeFromParent();
+    this.inkMeshes.length = 0;
+    this.inkMaterial.dispose();
     this.owned.length = 0;
     this.ownedGold.length = 0;
     this.goldMats = null;

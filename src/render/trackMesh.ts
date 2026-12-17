@@ -14,12 +14,14 @@ import * as THREE from 'three';
 import {
   GroundType,
   type ArenaDef,
+  type EraId,
   type GroundTypeId,
   type SceneryAnchor,
   type SceneryKind,
   type SimState,
   type TrackDef,
 } from '../contracts/index.js';
+import { CEL_INK_HEX, HERO_CEL_PALETTES } from './kartGlbLoader.js';
 import {
   sampleSplineAtS,
   splinePointWorldPos,
@@ -56,10 +58,264 @@ export interface SceneGeometryHandle {
   dispose: () => void;
 }
 
+// ============================================================================
+// CEL-INK WORLD LOOK (same inked arcade universe as the hero karts)
+//  - every lit world material gets the kart toon ramp: hard light bands from
+//    the real sun + an era-tinted cool fill on shaded faces (never grey mud)
+//  - landmark / scenery / barrier solids get an inverted-hull ink silhouette
+//    whose weight is set in screen pixels (so it survives retro240 / retro320),
+//    tapers with distance and melts into the fog instead of blobbing far props
+// ============================================================================
+
+/** Viewport height (px) of the view being rendered; drives the ink line weight. */
+const WORLD_INK_VIEW_H: THREE.IUniform<number> = { value: 720 };
+
+/**
+ * Call right before each `renderer.render(worldScene, cam)` with that viewport's
+ * height in buffer pixels (split-screen quadrants and the mirror inset differ).
+ */
+export function setWorldInkViewport(heightPx: number): void {
+  WORLD_INK_VIEW_H.value = Number.isFinite(heightPx) && heightPx > 1 ? heightPx : 1;
+}
+
+const CEL_LAMBERT_CACHE_KEY = 'krunked-cel-lambert-v1';
+
+/** Drop-in replacement for three's `lights_lambert_pars_fragment` chunk (r174 signature). */
+const CEL_LAMBERT_PARS_FRAGMENT = /* glsl */ `
+varying vec3 vViewPosition;
+
+struct LambertMaterial {
+
+	vec3 diffuseColor;
+	float specularStrength;
+
+};
+
+uniform vec3 uCelLit;
+uniform vec3 uCelShade;
+
+void RE_Direct_Lambert( const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in LambertMaterial material, inout ReflectedLight reflectedLight ) {
+
+	// Hard toon ramp (same band edges as the kart rigs) instead of a smooth N.L falloff
+	float celNL = dot( geometryNormal, directLight.direction );
+	float celBand = celNL > 0.36 ? 1.0 : ( celNL > -0.12 ? 0.58 : ( celNL > -0.55 ? 0.16 : 0.0 ) );
+	vec3 celDiffuse = BRDF_Lambert( material.diffuseColor );
+
+	reflectedLight.directDiffuse += celBand * directLight.color * mix( vec3( 1.0 ), uCelLit, step( 0.9, celBand ) ) * celDiffuse;
+
+	// Era-tinted cool fill: shaded faces read as inked colour
+	reflectedLight.indirectDiffuse += ( 1.0 - celBand ) * uCelShade * celDiffuse;
+
+}
+
+void RE_IndirectDiffuse_Lambert( const in vec3 irradiance, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in LambertMaterial material, inout ReflectedLight reflectedLight ) {
+
+	reflectedLight.indirectDiffuse += irradiance * BRDF_Lambert( material.diffuseColor );
+
+}
+
+#define RE_Direct				RE_Direct_Lambert
+#define RE_IndirectDiffuse		RE_IndirectDiffuse_Lambert
+`;
+
+const INK_VERT = /* glsl */ `
+attribute vec3 inkNormal;
+uniform float uInkViewH;
+uniform float uInkWidth;
+#include <fog_pars_vertex>
+void main() {
+  vec3 inkN = inkNormal;
+  vec4 inkPos = vec4( position, 1.0 );
+  #ifdef USE_INSTANCING
+    mat3 inkIm = mat3( instanceMatrix );
+    inkN /= vec3( dot( inkIm[ 0 ], inkIm[ 0 ] ), dot( inkIm[ 1 ], inkIm[ 1 ] ), dot( inkIm[ 2 ], inkIm[ 2 ] ) );
+    inkN = inkIm * inkN;
+    inkPos = instanceMatrix * inkPos;
+  #endif
+  vec4 mvPosition = modelViewMatrix * inkPos;
+  vec3 inkViewN = normalize( normalMatrix * inkN );
+  float inkDepth = max( -mvPosition.z, 0.05 );
+  // Line weight in pixels: chunky up close, thinning with distance so far props never blob
+  float inkPx = clamp( uInkViewH / 330.0, 1.2, 3.6 ) * mix( 1.0, 0.4, smoothstep( 70.0, 300.0, inkDepth ) );
+  float inkW = inkPx * 2.0 * inkDepth / ( projectionMatrix[ 1 ][ 1 ] * uInkViewH );
+  mvPosition.xyz += inkViewN * ( clamp( inkW, 0.012, 0.55 ) * uInkWidth );
+  gl_Position = projectionMatrix * mvPosition;
+  #include <fog_vertex>
+}
+`;
+
+const INK_FRAG = /* glsl */ `
+uniform vec3 uInkColor;
+#include <fog_pars_fragment>
+void main() {
+  gl_FragColor = vec4( uInkColor, 1.0 );
+  #include <colorspace_fragment>
+  #include <fog_fragment>
+}
+`;
+
+interface CelWorld {
+  readonly era: EraId;
+  readonly uniforms: {
+    readonly uCelLit: THREE.IUniform<THREE.Color>;
+    readonly uCelShade: THREE.IUniform<THREE.Color>;
+  };
+  /** Shared inverted-hull silhouette material (dark ink; electric violet in the VR era). */
+  readonly inkMat: THREE.ShaderMaterial;
+  readonly inkColor: THREE.Color;
+}
+
+function createCelWorld(era: EraId): CelWorld {
+  const pal = HERO_CEL_PALETTES[era] ?? HERO_CEL_PALETTES.ultra64;
+  const white = new THREE.Color(1, 1, 1);
+  // Lit band: a gentle push toward the era key tint (textures stay saturated)
+  const lit = new THREE.Color(pal.lit).lerp(white, 0.5);
+  // Shadow fill: the era shade hue at a fixed light level
+  const shade = new THREE.Color(pal.shade);
+  shade.multiplyScalar(1 / Math.max(shade.r, shade.g, shade.b, 1e-4)).lerp(white, 0.3).multiplyScalar(0.5);
+  const inkColor = new THREE.Color(CEL_INK_HEX);
+  // Dark ink vanishes against the VR void: its contours glow electric violet instead
+  if (era === 'vr') inkColor.lerp(new THREE.Color(pal.rimB), 0.62);
+  const inkMat = new THREE.ShaderMaterial({
+    name: 'world-ink',
+    vertexShader: INK_VERT,
+    fragmentShader: INK_FRAG,
+    side: THREE.BackSide,
+    fog: true,
+    uniforms: {
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+      uInkColor: { value: inkColor },
+      uInkViewH: WORLD_INK_VIEW_H,
+      uInkWidth: { value: 1 },
+    },
+  });
+  return { era, uniforms: { uCelLit: { value: lit }, uCelShade: { value: shade } }, inkMat, inkColor };
+}
+
+function applyCelLambert(mat: THREE.MeshLambertMaterial, cel: CelWorld): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCelLit = cel.uniforms.uCelLit;
+    shader.uniforms.uCelShade = cel.uniforms.uCelShade;
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <lights_lambert_pars_fragment>',
+      CEL_LAMBERT_PARS_FRAGMENT
+    );
+  };
+  mat.customProgramCacheKey = () => CEL_LAMBERT_CACHE_KEY;
+}
+
+/**
+ * Adds an `inkNormal` attribute: normals averaged across coincident vertices, so
+ * hard-edged boxes / faceted polyhedra extrude a closed hull with no corner gaps.
+ */
+function ensureInkNormals(geo: THREE.BufferGeometry): boolean {
+  if (geo.getAttribute('inkNormal')) return true;
+  const pos = geo.getAttribute('position');
+  const nrm = geo.getAttribute('normal');
+  if (!pos || !nrm || pos.count === 0) return false;
+  const count = pos.count;
+  const slot = new Int32Array(count);
+  const acc: number[] = [];
+  const lookup = new Map<string, number>();
+  for (let i = 0; i < count; i++) {
+    const key = `${Math.round(pos.getX(i) * 500)}_${Math.round(pos.getY(i) * 500)}_${Math.round(pos.getZ(i) * 500)}`;
+    let s = lookup.get(key);
+    if (s === undefined) {
+      s = acc.length / 3;
+      lookup.set(key, s);
+      acc.push(0, 0, 0);
+    }
+    slot[i] = s;
+    acc[s * 3] += nrm.getX(i);
+    acc[s * 3 + 1] += nrm.getY(i);
+    acc[s * 3 + 2] += nrm.getZ(i);
+  }
+  const out = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const s = slot[i] * 3;
+    let x = acc[s];
+    let y = acc[s + 1];
+    let z = acc[s + 2];
+    let len = Math.hypot(x, y, z);
+    if (len < 1e-5) {
+      // Opposed faces cancelled out (thin fins): keep the face normal
+      x = nrm.getX(i);
+      y = nrm.getY(i);
+      z = nrm.getZ(i);
+      len = Math.hypot(x, y, z) || 1;
+    }
+    out[i * 3] = x / len;
+    out[i * 3 + 1] = y / len;
+    out[i * 3 + 2] = z / len;
+  }
+  geo.setAttribute('inkNormal', new THREE.BufferAttribute(out, 3));
+  return true;
+}
+
+/** Opaque, single-sided solids only: decals, ribbons, sprites, glows and wireframes stay ink-free. */
+function isInkable(mesh: THREE.Mesh): boolean {
+  if (mesh.userData.noInk) return false;
+  const mat = mesh.material;
+  if (Array.isArray(mat)) return false;
+  if (mat.transparent || mat.alphaTest > 0 || mat.polygonOffset) return false;
+  if (mat.side !== THREE.FrontSide || mat.blending !== THREE.NormalBlending) return false;
+  if ((mat as THREE.MeshBasicMaterial).wireframe) return false;
+  const geo = mesh.geometry;
+  if (geo.type === 'PlaneGeometry' || geo.type === 'RingGeometry') return false;
+  return geo.getAttribute('normal') !== undefined;
+}
+
+/**
+ * Gives every inkable solid under `root` an inverted-hull ink silhouette. Hulls are
+ * children of their source mesh and share its geometry (and, for instanced props,
+ * its live instance matrices), so animated props stay inked at zero per-frame cost
+ * and nothing new needs disposing beyond the shared ink material.
+ */
+function addInkHulls(root: THREE.Object3D, cel: CelWorld): void {
+  const targets: THREE.Mesh[] = [];
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (mesh.isMesh && isInkable(mesh)) targets.push(mesh);
+  });
+  for (const src of targets) {
+    if (!ensureInkNormals(src.geometry)) continue;
+    let ink: THREE.Mesh;
+    const inst = src as THREE.InstancedMesh;
+    if (inst.isInstancedMesh) {
+      const hull = new THREE.InstancedMesh(src.geometry, cel.inkMat, 0);
+      hull.instanceMatrix = inst.instanceMatrix;
+      hull.count = inst.count;
+      ink = hull;
+    } else {
+      ink = new THREE.Mesh(src.geometry, cel.inkMat);
+    }
+    ink.name = 'ink-hull';
+    ink.userData.noInk = true;
+    ink.frustumCulled = src.frustumCulled;
+    ink.matrixAutoUpdate = false;
+    src.add(ink);
+  }
+}
+
+/** Releases per-InstancedMesh GPU instance buffers (three only frees them on mesh.dispose()). */
+function disposeInstancedMeshes(root: THREE.Object3D): void {
+  root.traverse((o) => {
+    const inst = o as THREE.InstancedMesh;
+    if (inst.isInstancedMesh) inst.dispose();
+  });
+}
+
 class ResourceTracker {
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
   private readonly textures: THREE.Texture[] = [];
+  /** Cel-ink look shared by every material / hull in this scene. */
+  readonly cel: CelWorld;
+
+  constructor(era: EraId) {
+    this.cel = createCelWorld(era);
+    this.materials.push(this.cel.inkMat);
+  }
 
   trackGeo<T extends THREE.BufferGeometry>(g: T): T {
     this.geometries.push(g);
@@ -67,6 +323,8 @@ class ResourceTracker {
   }
 
   trackMat<T extends THREE.Material>(m: T): T {
+    const lambert = m as unknown as THREE.MeshLambertMaterial;
+    if (lambert.isMeshLambertMaterial) applyCelLambert(lambert, this.cel);
     this.materials.push(m);
     return m;
   }
@@ -587,6 +845,23 @@ function buildStartGantry(
     );
   }
 
+  // Additive glow shells around each chase band: arcade neon bloom without a post pass
+  const bandGlowGeo = tracker.trackGeo(new THREE.BoxGeometry(2.05, 0.92, 2.05));
+  const bandGlowMats: THREE.MeshBasicMaterial[] = [];
+  for (let b = 0; b < 3; b++) {
+    bandGlowMats.push(
+      tracker.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: track.theme.accentGlow,
+          transparent: true,
+          opacity: 0.3,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      )
+    );
+  }
+
   for (const side of [-1, 1]) {
     const tower = new THREE.Mesh(towerGeo, towerMat);
     tower.position.set(side * towerDist, (towerH - towerFooting) * 0.5 - 0.4, 0);
@@ -596,6 +871,9 @@ function buildStartGantry(
       const band = new THREE.Mesh(bandGeo, bandMats[b]);
       band.position.set(side * towerDist, 1.8 + b * 2.8, 0);
       anchor.add(band);
+      const bandGlow = new THREE.Mesh(bandGlowGeo, bandGlowMats[b]);
+      bandGlow.position.copy(band.position);
+      anchor.add(bandGlow);
     }
   }
 
@@ -639,6 +917,14 @@ function buildStartGantry(
   const beam = new THREE.Mesh(beamGeo, towerMat);
   beam.position.set(0, towerH - 0.5, 0);
   anchor.add(beam);
+
+  // Twin neon tubes along the beam's upper edges, lit by the top chase-band tier
+  const tubeGeo = tracker.trackGeo(new THREE.BoxGeometry(spanW - 0.2, 0.16, 0.16));
+  for (const face of [-1, 1]) {
+    const tube = new THREE.Mesh(tubeGeo, bandMats[2]);
+    tube.position.set(0, towerH + 0.08, face * 0.47);
+    anchor.add(tube);
+  }
 
   const bannerW = Math.min(hw * 1.92, 18);
   const bannerH = bannerW * 0.25;
@@ -703,6 +989,7 @@ function buildStartGantry(
   }
 
   group.add(anchor);
+  addInkHulls(group, tracker.cel);
 
   // Pre-allocated scratch colors for zero per-frame allocations!
   const cOff = new THREE.Color('#271c2b');
@@ -813,6 +1100,8 @@ function buildStartGantry(
           }
         }
         bandMats[b].color.copy(tmpColor);
+        bandGlowMats[b].color.copy(tmpColor);
+        bandGlowMats[b].opacity = 0.16 + glow * 0.3;
       }
 
       // 3. Flutter twin celebratory checkered flags smoothly in the wind (zero allocations!)
@@ -1162,6 +1451,33 @@ function buildSceneryProps(
     dst.instanceMatrix.needsUpdate = true;
     group.add(dst);
     neonShells.push({ src, dst, live });
+  };
+
+  /**
+   * Additive glow shell around an emissive instanced accent (fake neon bloom). Shares the
+   * source's instance matrices, so it costs one draw call and no per-frame work.
+   */
+  const addGlowShell = (
+    src: THREE.InstancedMesh,
+    geo: THREE.BufferGeometry,
+    grow: number,
+    opacity: number
+  ): THREE.MeshBasicMaterial => {
+    const mat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: track.theme.accentGlow,
+        transparent: true,
+        opacity,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    const shellGeo = tracker.trackGeo(geo.clone().scale(grow, grow, grow));
+    const shell = new THREE.InstancedMesh(shellGeo, mat, 0);
+    shell.instanceMatrix = src.instanceMatrix;
+    shell.count = src.count;
+    group.add(shell);
+    return mat;
   };
 
   const makeInstanced = (
@@ -1514,17 +1830,19 @@ function buildSceneryProps(
         c.copy(whiteColor).lerp(tintScratch, isVr ? 0.15 : 0.3);
       }
     );
-    makeInstanced(capGeo, capMat, pillars, (it, _, o) => {
+    const capMesh = makeInstanced(capGeo, capMat, pillars, (it, _, o) => {
       o.position.set(it.x, it.y + 11.4 * it.scale * it.heightMul, it.z);
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
     });
+    const capGlowMat = addGlowShell(capMesh, capGeo, 1.3, 0.3);
     const capBase = new THREE.Color(track.theme.accentGlow);
     const capDim = capBase.clone().multiplyScalar(0.58);
     const capHot = capBase.clone().lerp(new THREE.Color('#ffffff'), 0.45);
     updaters.push((timeSec: number) => {
       const p = 0.5 + 0.5 * Math.sin(timeSec * 3.1);
       capMat.color.lerpColors(capDim, capHot, p);
+      capGlowMat.opacity = 0.14 + p * 0.3;
     });
   }
 
@@ -1561,17 +1879,20 @@ function buildSceneryProps(
         c.copy(whiteColor).lerp(tintScratch, isVr ? 0.2 : 0.5);
       }
     );
-    makeInstanced(roofGeo, roofMat, buildings, (it, i, o) => {
+    const roofMesh = makeInstanced(roofGeo, roofMat, buildings, (it, i, o) => {
       const hScale = (0.75 + ((i * 37) % 10) * 0.1) * it.heightMul;
       o.position.set(it.x, it.y + 18.0 * it.scale * hScale - 1.0, it.z);
       o.rotation.set(0, it.yaw, 0);
       o.scale.setScalar(it.scale);
     });
+    const roofGlowMat = addGlowShell(roofMesh, roofGeo, 1.1, 0.24);
     const rBase = new THREE.Color(track.theme.accentGlow);
     const rDim = rBase.clone().multiplyScalar(0.62);
     const rBright = rBase.clone().lerp(new THREE.Color('#ffffff'), 0.35);
     updaters.push((timeSec: number) => {
-      roofMat.color.lerpColors(rDim, rBright, 0.5 + 0.5 * Math.sin(timeSec * 2.5));
+      const p = 0.5 + 0.5 * Math.sin(timeSec * 2.5);
+      roofMat.color.lerpColors(rDim, rBright, p);
+      roofGlowMat.opacity = 0.12 + p * 0.24;
     });
   }
 
@@ -2083,6 +2404,15 @@ function buildSceneryProps(
     const archNeonMat = tracker.trackMat(
       new THREE.MeshBasicMaterial({ color: track.theme.accentGlow })
     );
+    const archGlowMat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: track.theme.accentGlow,
+        transparent: true,
+        opacity: 0.3,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
     for (const it of arches) {
       const shoulderPad = Math.max(3.5, Math.min(8.0, it.sm.offroadMargin * 0.6));
       const span = Math.max(18, (it.sm.halfWidth + shoulderPad + 1.5) * 2);
@@ -2097,6 +2427,13 @@ function buildSceneryProps(
       trimMesh.position.set(it.sm.x, it.sm.y - 0.2, it.sm.z);
       setBasisFromSample(trimMesh, it.sm);
       group.add(trimMesh);
+
+      // Soft additive halo hugging the inner neon trim (same hoop radius, fatter tube)
+      const glowGeo = tracker.trackGeo(new THREE.TorusGeometry(span * 0.5 - 0.72, 0.5, 6, 18, Math.PI));
+      const glowMesh = new THREE.Mesh(glowGeo, archGlowMat);
+      glowMesh.position.copy(trimMesh.position);
+      glowMesh.quaternion.copy(trimMesh.quaternion);
+      group.add(glowMesh);
     }
     const archBase = new THREE.Color(track.theme.accentGlow);
     const archDim = archBase.clone().multiplyScalar(0.55);
@@ -2105,6 +2442,7 @@ function buildSceneryProps(
       const p = 0.5 + 0.5 * Math.sin(timeSec * 3.4);
       archMat.emissiveIntensity = 0.28 + p * 0.48;
       archNeonMat.color.lerpColors(archDim, archBright, p);
+      archGlowMat.opacity = 0.18 + p * 0.28;
     });
   }
 
@@ -2122,6 +2460,16 @@ function buildSceneryProps(
         opacity: 0.88,
       })
     );
+    const rgGlowGeo = tracker.trackGeo(new THREE.TorusGeometry(9.5, 1.0, 8, 22));
+    const rgGlowMat = tracker.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: track.theme.accentGlow,
+        transparent: true,
+        opacity: 0.26,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
     const gateItems: Array<{ holder: THREE.Group; spinner: THREE.Group; baseY: number; phase: number }> = [];
     for (let i = 0; i < ringGates.length; i++) {
       const it = ringGates[i];
@@ -2137,6 +2485,7 @@ function buildSceneryProps(
       holder.scale.setScalar(gateScale);
 
       holder.add(new THREE.Mesh(rgGeo, rgMat));
+      holder.add(new THREE.Mesh(rgGlowGeo, rgGlowMat));
 
       const spinner = new THREE.Group();
       spinner.add(new THREE.Mesh(innerGeo, innerMat));
@@ -2158,6 +2507,8 @@ function buildSceneryProps(
     updaters.push((timeSec: number) => {
       const p = 0.5 + 0.5 * Math.sin(timeSec * 4.2);
       rgMat.color.lerpColors(rgBase, rgBright, p * 0.7);
+      // Halo keeps the saturated accent (the hoop itself flares toward white)
+      rgGlowMat.opacity = 0.22 + p * 0.3;
       innerMat.color.lerpColors(rgInnerA, rgInnerB, 0.5 + 0.5 * Math.sin(timeSec * 3.0));
       for (let i = 0; i < gateItems.length; i++) {
         const g = gateItems[i];
@@ -2257,6 +2608,9 @@ function buildSceneryProps(
       }
     });
   }
+
+  // Hand-inked silhouettes on every solid prop (sprites, glows and neon wire shells stay clean)
+  addInkHulls(group, tracker.cel);
 
   return {
     group,
@@ -2498,6 +2852,7 @@ function buildCornerArrowSigns(
   postMesh.instanceMatrix.needsUpdate = true;
   group.add(backMesh);
   group.add(postMesh);
+  addInkHulls(group, tracker.cel);
 
   return {
     group,
@@ -2519,7 +2874,8 @@ function createBoostPadMesh(
   padMat: THREE.Material,
   railGeo: THREE.BufferGeometry,
   railMat: THREE.Material,
-  halfPadW: number
+  halfPadW: number,
+  cel: CelWorld
 ): THREE.Group {
   const g = new THREE.Group();
   g.add(new THREE.Mesh(padGeo, padMat));
@@ -2529,6 +2885,7 @@ function createBoostPadMesh(
   const rightRail = new THREE.Mesh(railGeo, railMat);
   rightRail.position.set(halfPadW, 0.07, 0);
   g.add(rightRail);
+  addInkHulls(g, cel);
   return g;
 }
 
@@ -2541,13 +2898,15 @@ function createRampMesh(
   lipGeo: THREE.BufferGeometry,
   lipMat: THREE.Material,
   rampHeight: number,
-  rampLength: number
+  rampLength: number,
+  cel: CelWorld
 ): THREE.Group {
   const g = new THREE.Group();
   g.add(new THREE.Mesh(rampGeo, rampMat));
   const lip = new THREE.Mesh(lipGeo, lipMat);
   lip.position.set(0, rampHeight + 0.05, rampLength * 0.5 - 0.08);
   g.add(lip);
+  addInkHulls(g, cel);
   return g;
 }
 
@@ -2559,7 +2918,8 @@ export function buildTrackScene(
   compiled: CompiledTrack,
   _mirror: boolean
 ): SceneGeometryHandle {
-  const tracker = new ResourceTracker();
+  const tracker = new ResourceTracker(track.era);
+  const cel = tracker.cel;
   const root = new THREE.Group();
   const samples = compiled.samples;
   const theme = track.theme;
@@ -2611,6 +2971,8 @@ export function buildTrackScene(
       vertexColors: true,
     })
   );
+  // Slightly deeper asphalt + over-bright curbs: road / curb / shoulder read as three inked planes
+  roadMat.color.setScalar(0.9);
   root.add(new THREE.Mesh(roadGeo, roadMat));
 
   // 2. Left & Right Raised Alternating Curbs
@@ -2618,6 +2980,7 @@ export function buildTrackScene(
   const curbH = 0.16;
   const curbTex = tracker.trackTex(createCurbTexture(theme));
   const curbMat = tracker.trackMat(new THREE.MeshLambertMaterial({ map: curbTex }));
+  curbMat.color.setScalar(1.16);
 
   for (const side of [-1, 1] as const) {
     const curbGeo = tracker.trackGeo(
@@ -2663,6 +3026,43 @@ export function buildTrackScene(
       )
     );
     root.add(new THREE.Mesh(lipGeo, curbLipMat));
+  }
+
+  // Hand-inked contour lines hugging both curb edges (neon accent lines in the VR era)
+  const edgeInkW = 0.2;
+  const edgeInkMat = tracker.trackMat(
+    new THREE.MeshBasicMaterial({
+      color: track.era === 'vr' ? theme.accentGlow : CEL_INK_HEX,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    })
+  );
+  for (const side of [-1, 1] as const) {
+    // [inner offset, lift]: road-side line on the asphalt, outer line on the curb's far edge
+    const lines: Array<[number, number]> = [
+      [-edgeInkW, 0.014],
+      [curbW - edgeInkW, curbH * 0.87 + 0.014],
+    ];
+    for (const [inner, lift] of lines) {
+      const edgeGeo = tracker.trackGeo(
+        buildClosedRibbonGeometry(
+          samples,
+          (sm, _, out) => {
+            const off = side === -1 ? -(sm.halfWidth + inner + edgeInkW) : sm.halfWidth + inner;
+            out.set(sm.x + sm.rx * off + sm.nx * lift, sm.y + sm.ry * off + sm.ny * lift, sm.z + sm.rz * off + sm.nz * lift);
+          },
+          (sm, _, out) => {
+            const off = side === -1 ? -(sm.halfWidth + inner) : sm.halfWidth + inner + edgeInkW;
+            out.set(sm.x + sm.rx * off + sm.nx * lift, sm.y + sm.ry * off + sm.ny * lift, sm.z + sm.rz * off + sm.nz * lift);
+          },
+          4.5,
+          undefined,
+          (sm) => sm.surface === GroundType.Pitfall
+        )
+      );
+      root.add(new THREE.Mesh(edgeGeo, edgeInkMat));
+    }
   }
 
   // 3. Textured Off-Road Shoulder & Wide Terrain Ground Skirt (Zero Void Tears!)
@@ -2737,6 +3137,7 @@ export function buildTrackScene(
       }
       piers.instanceMatrix.needsUpdate = true;
       root.add(piers);
+      addInkHulls(piers, cel);
     }
   }
 
@@ -2771,7 +3172,9 @@ export function buildTrackScene(
           3.2 // ~square texels on the 1.55 m rail face
         )
       );
-      root.add(new THREE.Mesh(wGeo, wallMat));
+      const wallMesh = new THREE.Mesh(wGeo, wallMat);
+      root.add(wallMesh);
+      addInkHulls(wallMesh, cel);
 
       // Glowing/bright top rail cap ribbon
       const railRibbon = tracker.trackGeo(
@@ -2808,7 +3211,9 @@ export function buildTrackScene(
           3.5
         )
       );
-      root.add(new THREE.Mesh(outerGeo, boundaryWallMat));
+      const outerMesh = new THREE.Mesh(outerGeo, boundaryWallMat);
+      root.add(outerMesh);
+      addInkHulls(outerMesh, cel);
     }
   }
 
@@ -2842,7 +3247,7 @@ export function buildTrackScene(
     }
     const sm = samples[i];
     if (sm.isBoostPad) {
-      const pad = createBoostPadMesh(boostPadGeo, boostMat, boostRailGeo, boostRailMat, 2.24);
+      const pad = createBoostPadMesh(boostPadGeo, boostMat, boostRailGeo, boostRailMat, 2.24, cel);
       pad.position.set(sm.x + sm.nx * 0.06, sm.y + sm.ny * 0.06, sm.z + sm.nz * 0.06);
       setBasisFromSample(pad, sm);
       root.add(pad);
@@ -2866,7 +3271,7 @@ export function buildTrackScene(
     }
     const sm = samples[i];
     if (sm.isJumpRamp) {
-      const ramp = createRampMesh(rampGeo, rampMat, rampLipGeo, rampLipMat, 1.35, 7.2);
+      const ramp = createRampMesh(rampGeo, rampMat, rampLipGeo, rampLipMat, 1.35, 7.2, cel);
       ramp.position.set(sm.x, sm.y + 0.02, sm.z);
       setBasisFromSample(ramp, sm);
       root.add(ramp);
@@ -2877,7 +3282,7 @@ export function buildTrackScene(
   for (const feat of track.features) {
     if (feat.kind === 'boostPad') {
       const pos = splinePointWorldPos(compiled, feat.s, feat.lateralNorm);
-      const pad = createBoostPadMesh(boostPadGeo, boostMat, boostRailGeo, boostRailMat, 2.24);
+      const pad = createBoostPadMesh(boostPadGeo, boostMat, boostRailGeo, boostRailMat, 2.24, cel);
       pad.position.set(
         pos.x + pos.sample.nx * 0.065,
         pos.y + pos.sample.ny * 0.065,
@@ -2887,7 +3292,7 @@ export function buildTrackScene(
       root.add(pad);
     } else if (feat.kind === 'ramp') {
       const pos = splinePointWorldPos(compiled, feat.s, feat.lateralNorm);
-      const ramp = createRampMesh(rampGeo, rampMat, rampLipGeo, rampLipMat, 1.35, 7.2);
+      const ramp = createRampMesh(rampGeo, rampMat, rampLipGeo, rampLipMat, 1.35, 7.2, cel);
       ramp.position.set(pos.x, pos.y + 0.02, pos.z);
       setBasisFromSample(ramp, pos.sample);
       root.add(ramp);
@@ -3114,6 +3519,7 @@ export function buildTrackScene(
       cornerSigns.update(timeSec);
     },
     dispose(): void {
+      disposeInstancedMeshes(root);
       tracker.disposeAll();
     },
   };
@@ -3124,7 +3530,7 @@ export function buildTrackScene(
 // ============================================================================
 
 export function buildArenaScene(arena: ArenaDef): SceneGeometryHandle {
-  const tracker = new ResourceTracker();
+  const tracker = new ResourceTracker(arena.era);
   const root = new THREE.Group();
   const hs = arena.halfSize;
   const theme = arena.theme;
@@ -3397,6 +3803,10 @@ export function buildArenaScene(arena: ArenaDef): SceneGeometryHandle {
     }
   }
 
+  // Hand-inked silhouettes on walls, towers, beacons, forts and ramps (floor decals,
+  // holo rings and the wireframe cage are skipped automatically)
+  addInkHulls(root, tracker.cel);
+
   // Pre-allocated scratch colors & base HSLs for zero per-frame heap allocations!
   const baseAccentHsl = { h: 0.5, s: 0.9, l: 0.55 };
   new THREE.Color(theme.accentGlow).getHSL(baseAccentHsl);
@@ -3478,6 +3888,7 @@ export function buildArenaScene(arena: ArenaDef): SceneGeometryHandle {
       }
     },
     dispose(): void {
+      disposeInstancedMeshes(root);
       tracker.disposeAll();
     },
   };

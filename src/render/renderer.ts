@@ -28,6 +28,7 @@ import { ProceduralSkybox } from './skybox.js';
 import {
   buildArenaScene,
   buildTrackScene,
+  setWorldInkViewport,
   type SceneGeometryHandle,
 } from './trackMesh.js';
 import { KartSpriteManager } from './kartSprites.js';
@@ -67,6 +68,35 @@ const DEFAULT_THEME: TrackTheme = {
   sunColor: '#fff5d6',
   accentGlow: '#00e5ff',
 };
+
+/**
+ * Per-era cel light rig. The world's toon ramp snaps the sun into hard bands, so each
+ * era gets a punchy key over a trimmed ambient / sky fill; shaded faces pick up the era's
+ * cool ink fill in the material instead. Elevation stays >= 40 deg so flat ground and
+ * roads banked / sloped up to ~19 deg away from the sun still sit in the fully lit band
+ * (no band edge crawling across the asphalt). Azimuth follows the sky shader's sun.
+ */
+interface EraLightRig {
+  readonly ambient: number;
+  readonly hemi: number;
+  readonly sun: number;
+  /** Sun elevation above the horizon, degrees. */
+  readonly sunElevDeg: number;
+}
+
+const ERA_LIGHT_RIGS: Readonly<Record<EraId, EraLightRig>> = {
+  // Electric key raking across the neon grid
+  vr: { ambient: 0.5, hemi: 0.42, sun: 1.3, sunElevDeg: 44 },
+  // High, clean 16-bit noon
+  super16: { ambient: 0.54, hemi: 0.5, sun: 1.45, sunElevDeg: 58 },
+  // Low hot sunset key
+  advance: { ambient: 0.5, hemi: 0.46, sun: 1.5, sunElevDeg: 40 },
+  // Crisp stadium daylight
+  ultra64: { ambient: 0.54, hemi: 0.52, sun: 1.5, sunElevDeg: 52 },
+};
+
+/** Sky shader sun azimuth (atan2(0.28, 0.92)): world key light comes from the painted sun. */
+const SUN_AZIMUTH_RAD = Math.atan2(0.28, 0.92);
 
 export class GameRenderer {
   private readonly container: HTMLElement;
@@ -206,6 +236,20 @@ export class GameRenderer {
     this.hemiLight.color.set(theme.skyTop);
     this.hemiLight.groundColor.set(theme.offroadColor);
     this.dirLight.color.set(theme.sunColor);
+
+    // Era cel light rig (banded world shading) + matching kart rim-light tint
+    const rig = ERA_LIGHT_RIGS[era] ?? ERA_LIGHT_RIGS.ultra64;
+    this.ambientLight.intensity = rig.ambient;
+    this.hemiLight.intensity = rig.hemi;
+    this.dirLight.intensity = rig.sun;
+    const elev = THREE.MathUtils.degToRad(rig.sunElevDeg);
+    const horiz = Math.cos(elev) * 220;
+    this.dirLight.position.set(
+      Math.sin(SUN_AZIMUTH_RAD) * horiz,
+      Math.sin(elev) * 220,
+      Math.cos(SUN_AZIMUTH_RAD) * horiz
+    );
+    this.kartModels.setCelEra(era);
   }
 
   private clearActiveGeometry(): void {
@@ -607,6 +651,7 @@ export class GameRenderer {
       this.renderer.setViewport(vx, vy, vw, vh);
       this.renderer.setScissor(vx, vy, vw, vh);
       this.renderer.clearDepth();
+      setWorldInkViewport(vh);
       this.renderer.render(this.worldScene, cam);
 
       // Optional 1P Rear-View Mirror inset at top-center
@@ -638,6 +683,7 @@ export class GameRenderer {
         this.renderer.setViewport(mx, my, mw, mh);
         this.renderer.setScissor(mx, my, mw, mh);
         this.renderer.clearDepth();
+        setWorldInkViewport(mh);
         this.renderer.render(this.worldScene, this.rearMirrorCam);
       }
     }
@@ -675,6 +721,7 @@ export class GameRenderer {
         this.renderer.setViewport(vx, vp.y, vw, vh);
         this.renderer.setScissor(vx, vp.y, vw, vh);
         this.renderer.clearDepth();
+        setWorldInkViewport(vh);
         this.renderer.render(this.worldScene, cam);
       }
     }

@@ -6,6 +6,13 @@
 // glass pedestal slots for unearned cups, floating luminous Mission Medal
 // star plaques, a pooled celebration sparkle field, sweeping stage spotlight
 // cones, animated turntable chase-light pips, and pulsing showroom floor rings.
+//
+// Cel-ink showroom pass: every lit surface runs a stepped (posterised) Phong
+// ramp with hard glints and the two-tone 'studio' Fresnel rim the hero karts
+// wear; pedestals, cups, medal plaques, pillars and the turntable carry
+// inverted-hull ink outlines; the turntable top is dark mirror glass over a
+// hollow well showing a real mirrored-kart reflection; and the glossy floor
+// catches a neon reflection streak under every pedestal.
 // Zero per-frame allocations!
 // ============================================================================
 
@@ -15,11 +22,14 @@ import {
   type KartStyle,
   type TrophyRank,
 } from '../contracts/index.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { KartModelManager } from './kartModels.js';
-
-/** The showroom's own key/rim lights already fill hero karts: keep the studio env lighter. */
-const TROPHY_STUDIO_ENV_SCALE = 0.7;
-import { createShowcaseKartView } from './kartTurntable.js';
+import { CEL_INK_HEX, HERO_CEL_PALETTES } from './kartGlbLoader.js';
+import {
+  createReflectionKartModels,
+  createShowcaseKartView,
+  createStageGlossMaterial,
+} from './kartTurntable.js';
 import { CUPS, MISSIONS } from '../data/index.js';
 import type { PackManager } from '../assets/packManager.js';
 import {
@@ -30,8 +40,129 @@ import {
   setKartMaterialCell,
 } from './kartSprites.js';
 
+/** The showroom's own key/rim lights already fill hero karts: keep the studio env lighter. */
+const TROPHY_STUDIO_ENV_SCALE = 0.7;
+
 const GALLERY_PEDESTAL_COUNT = 12;
 const SPARKLE_COUNT = 84;
+
+/** Turntable glass top (world metres) and the kart scale standing on it. */
+const TURNTABLE_TOP_RADIUS = 2.48;
+const TURNTABLE_GLASS_Y = 0.69;
+const TURNTABLE_KART_Y = 0.7;
+const TURNTABLE_KART_SCALE = 1.45;
+
+// ============================================================================
+// CEL-INK SHOWROOM MATERIALS
+// ============================================================================
+
+function glslVec3(hex: number): string {
+  const c = new THREE.Color().setHex(hex);
+  return `vec3( ${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)} )`;
+}
+
+/**
+ * Replaces MeshPhong's smooth light sum with the cel-ink look: luminance-stepped
+ * diffuse (light hue kept), two-step hard glints scaled by the material's specular, and the studio two-tone
+ * Fresnel rim (cool on camera-right, warm on camera-left; never on flat tops).
+ */
+const CEL_PHONG_OUTGOING = /* glsl */ `
+	vec3 celDiffuse = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
+	float celAlbedo = max( dot( diffuseColor.rgb, vec3( 0.299, 0.587, 0.114 ) ), 0.002 );
+	float celLevel = dot( celDiffuse, vec3( 0.299, 0.587, 0.114 ) ) / celAlbedo * 3.5;
+	float celEdge = clamp( fwidth( celLevel ) * 1.5, 0.001, 0.5 );
+	float celStep = floor( celLevel ) + smoothstep( 1.0 - celEdge, 1.0, fract( celLevel ) ) + 0.6;
+	celDiffuse *= celStep / max( celLevel, 0.001 );
+	vec3 celSpec = reflectedLight.directSpecular + reflectedLight.indirectSpecular;
+	float celSpecLum = dot( celSpec, vec3( 0.299, 0.587, 0.114 ) );
+	celSpec *= ( smoothstep( 0.5, 0.6, celSpecLum ) * 0.5 + smoothstep( 1.8, 2.0, celSpecLum ) * 0.5 ) / max( celSpecLum, 0.001 );
+	// Glint strength follows the material: near-white specular (cup metal) pops, navy props stay calm
+	celSpec *= clamp( dot( specular, vec3( 0.299, 0.587, 0.114 ) ) * 1.2, 0.0, 1.0 );
+	#ifdef CEL_SOFT_GLINT
+		celSpec *= 0.5;
+	#endif
+	float celNdv = clamp( dot( normal, normalize( vViewPosition ) ), 0.0, 1.0 );
+	float celFlat = abs( dot( normal, normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz ) ) );
+	float celRim = ( 1.0 - smoothstep( 0.24, 0.3, celNdv ) ) * ( 1.0 - smoothstep( 0.6, 0.85, celFlat ) );
+	vec3 celRimColor = normal.x >= 0.0 ? ${glslVec3(HERO_CEL_PALETTES.studio.rimA)} : ${glslVec3(HERO_CEL_PALETTES.studio.rimB)};
+	vec3 outgoingLight = celDiffuse + celSpec + celRimColor * ( celRim * 0.42 ) + totalEmissiveRadiance;
+`;
+
+function onCelPhongCompile(shader: { fragmentShader: string }): void {
+  // Unknown shader layout (future three): leave the stock smooth Phong untouched
+  shader.fragmentShader = shader.fragmentShader.replace(/vec3 outgoingLight = [^;]+;/, CEL_PHONG_OUTGOING);
+}
+
+function celPhongCacheKey(): string {
+  return 'kk-trophy-cel-phong';
+}
+
+/** Opts an opaque Phong material into the stepped cel-ink ramp (one shared program variant). */
+function celPhong(params: THREE.MeshPhongMaterialParameters): THREE.MeshPhongMaterial {
+  const mat = new THREE.MeshPhongMaterial(params);
+  mat.onBeforeCompile = onCelPhongCompile;
+  mat.customProgramCacheKey = celPhongCacheKey;
+  return mat;
+}
+
+const INK_VERT = /* glsl */ `
+void main() {
+  vec4 mv = modelViewMatrix * vec4( position, 1.0 );
+  vec3 n = normalize( normalMatrix * normal );
+  // ~3 px inverted-hull silhouette at showroom distances (world width grows with view depth)
+  mv.xyz += n * clamp( -mv.z * 0.0022, 0.012, 0.07 );
+  gl_Position = projectionMatrix * mv;
+}
+`;
+
+const INK_FRAG = /* glsl */ `
+uniform vec3 uInk;
+void main() {
+  gl_FragColor = vec4( uInk, 1.0 );
+  #include <colorspace_fragment>
+}
+`;
+
+/** Neon reflection streak on the glossy floor (instanced: one per pedestal, tinted per instance). */
+const STREAK_VERT = /* glsl */ `
+varying vec2 vUv;
+varying vec3 vTint;
+void main() {
+  vUv = uv;
+  vTint = vec3( 1.0 );
+  #ifdef USE_INSTANCING_COLOR
+    vTint = instanceColor;
+  #endif
+  vec4 p = vec4( position, 1.0 );
+  #ifdef USE_INSTANCING
+    p = instanceMatrix * p;
+  #endif
+  gl_Position = projectionMatrix * modelViewMatrix * p;
+}
+`;
+
+const STREAK_FRAG = /* glsl */ `
+uniform float uTime;
+varying vec2 vUv;
+varying vec3 vTint;
+void main() {
+  float across = abs( vUv.x - 0.5 ) * 2.0;
+  float core = 1.0 - smoothstep( 0.26, 0.34, across );
+  float halo = 1.0 - smoothstep( 0.7, 1.0, across );
+  float fade = smoothstep( 0.0, 0.04, vUv.y ) * ( 1.0 - smoothstep( 0.12, 1.0, vUv.y ) );
+  // Stepped shimmer bands sliding toward the camera, like light on lacquer
+  float bands = 0.72 + 0.28 * step( 0.5, fract( vUv.y * 6.0 - uTime * 0.3 ) );
+  gl_FragColor = vec4( vTint, ( core * 0.5 + halo * 0.2 ) * fade * bands );
+  #include <colorspace_fragment>
+}
+`;
+
+function mergeHull(parts: Array<[THREE.BufferGeometry, number, number, number]>): THREE.BufferGeometry {
+  const clones = parts.map(([geo, x, y, z]) => geo.clone().translate(x, y, z));
+  const merged = mergeGeometries(clones, false) ?? new THREE.BufferGeometry();
+  for (const c of clones) c.dispose();
+  return merged;
+}
 
 const TROPHY_ORDER: Record<TrophyRank, number> = {
   none: 0,
@@ -237,6 +368,16 @@ export class TrophyRoomScene {
   private readonly turntableHaloMat: THREE.MeshBasicMaterial;
   private readonly hallArchMat: THREE.MeshBasicMaterial;
 
+  // Cel-ink showroom: shared inverted-hull ink, mirror-glass turntable top, floor neon streaks
+  private readonly inkMat: THREE.ShaderMaterial;
+  private readonly glossMat: THREE.ShaderMaterial;
+  private readonly streakMat: THREE.ShaderMaterial;
+  private readonly streakMesh: THREE.InstancedMesh;
+  private readonly streakDummy = new THREE.Object3D();
+  private readonly streakColor = new THREE.Color();
+  private readonly pedHullGeo: THREE.BufferGeometry;
+  private readonly cupHullGeo: THREE.BufferGeometry;
+
   // Pre-allocated scratch objects (zero per-frame allocations!)
   private readonly lookTarget = new THREE.Vector3(0, 1.95, -1.2);
   private readonly prismColor = new THREE.Color();
@@ -279,6 +420,8 @@ export class TrophyRoomScene {
   private readonly crestStarGeo: THREE.ExtrudeGeometry;
 
   private models: KartModelManager | null = null;
+  /** Mirrored twin of the showcase rig under the turntable glass (only with a WebGL context). */
+  private reflection: KartModelManager | null = null;
   /** Context that lights hero .glb karts with the studio PMREM env (set by GameRenderer). */
   private studioRenderer: THREE.WebGLRenderer | null = null;
   private readonly view = createShowcaseKartView();
@@ -302,36 +445,71 @@ export class TrophyRoomScene {
     this.camera.position.set(0, 4.85, 12.2);
     this.camera.lookAt(this.lookTarget);
 
-    // Showroom dramatic multi-point lighting
-    const ambient = new THREE.AmbientLight('#92abe8', 0.85);
+    // Arcade studio lighting: a restrained fill so the stepped cel ramp has real shadow
+    // bands, a warm key, and physically-scaled rim lights (inverse-square: a point light
+    // needs ~100 cd to matter at showroom range). Cool rim from camera-right, warm
+    // kicker from camera-left, matching the two-tone Fresnel rim on the hero karts.
+    const ambient = new THREE.AmbientLight('#92abe8', 0.62);
     this.scene.add(ambient);
 
-    const hemi = new THREE.HemisphereLight('#78c5ff', '#161b36', 0.65);
+    const hemi = new THREE.HemisphereLight('#78c5ff', '#161b36', 0.5);
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight('#fff6de', 1.6);
+    const keyLight = new THREE.DirectionalLight('#fff6de', 1.9);
     keyLight.position.set(6, 14, 9);
     this.scene.add(keyLight);
 
-    const rimCyan = new THREE.PointLight('#2ee8ff', 2.9, 32);
-    rimCyan.position.set(-8.5, 6.2, -4.5);
-    this.scene.add(rimCyan);
+    const rimCool = new THREE.PointLight('#2ee8ff', 110, 34);
+    rimCool.position.set(8.5, 6.2, -4.5);
+    this.scene.add(rimCool);
 
-    const rimGold = new THREE.PointLight('#ffbd33', 2.7, 32);
-    rimGold.position.set(8.5, 6.2, -4.5);
-    this.scene.add(rimGold);
+    const rimWarm = new THREE.PointLight('#ffbd33', 100, 34);
+    rimWarm.position.set(-8.5, 6.2, -4.5);
+    this.scene.add(rimWarm);
 
-    this.prismRimLight = new THREE.PointLight('#b466ff', 2.5, 28);
+    this.prismRimLight = new THREE.PointLight('#b466ff', 70, 30);
     this.prismRimLight.position.set(0, 7.2, -7.2);
     this.scene.add(this.prismRimLight);
 
+    // One shared inverted-hull ink material for every outlined showroom prop
+    this.inkMat = new THREE.ShaderMaterial({
+      vertexShader: INK_VERT,
+      fragmentShader: INK_FRAG,
+      side: THREE.BackSide,
+      uniforms: { uInk: { value: new THREE.Color().setHex(CEL_INK_HEX) } },
+    });
+    this.disposables.push(this.inkMat);
+
     // Checkered glossy showroom floor
     const floorTex = createCheckeredFloorTexture();
-    const floorGeo = new THREE.CircleGeometry(30, 48);
+    // (a ring: the turntable stands over a hollow well so its glass top can show a reflection)
+    const floorGeo = new THREE.RingGeometry(2.7, 30, 48, 1);
     floorGeo.rotateX(-Math.PI / 2);
-    const floorMat = new THREE.MeshLambertMaterial({ map: floorTex });
+    const floorMat = celPhong({ map: floorTex, specular: '#5a78c8', shininess: 30 });
+    floorMat.defines = { CEL_SOFT_GLINT: '' }; // lacquer sheen bands, not full hard glints
     this.scene.add(new THREE.Mesh(floorGeo, floorMat));
     this.disposables.push(floorTex, floorGeo, floorMat);
+
+    // Neon reflection streaks pooled on the lacquered floor under each pedestal (one draw call)
+    const streakGeo = new THREE.PlaneGeometry(1, 1);
+    streakGeo.rotateX(Math.PI / 2);
+    streakGeo.translate(0, 0, 0.5); // local +Z runs from the pedestal (uv.y = 0) toward the camera
+    this.streakMat = new THREE.ShaderMaterial({
+      vertexShader: STREAK_VERT,
+      fragmentShader: STREAK_FRAG,
+      side: THREE.DoubleSide,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: { uTime: { value: 0 } },
+    });
+    this.streakMesh = new THREE.InstancedMesh(streakGeo, this.streakMat, GALLERY_PEDESTAL_COUNT);
+    this.streakMesh.frustumCulled = false;
+    this.streakMesh.count = 0;
+    this.streakColor.setRGB(0, 0, 0);
+    for (let i = 0; i < GALLERY_PEDESTAL_COUNT; i++) this.streakMesh.setColorAt(i, this.streakColor);
+    this.scene.add(this.streakMesh);
+    this.disposables.push(streakGeo, this.streakMat, this.streakMesh);
 
     // Glowing concentric showroom floor rings framing the turntable & 12-pedestal semicircle
     const innerRingGeo = new THREE.TorusGeometry(3.3, 0.065, 8, 48);
@@ -369,7 +547,7 @@ export class TrophyRoomScene {
 
     // Grand Trophy Hall architectural light-columns & upper halo arch behind the semicircle
     const colGeo = new THREE.CylinderGeometry(0.28, 0.36, 7.6, 8);
-    const colMat = new THREE.MeshPhongMaterial({
+    const colMat = celPhong({
       color: '#192142',
       specular: '#5c7cd6',
       shininess: 65,
@@ -405,6 +583,7 @@ export class TrophyRoomScene {
 
       const col = new THREE.Mesh(colGeo, colMat);
       col.position.set(px, 3.8, pz);
+      col.add(new THREE.Mesh(colGeo, this.inkMat));
       this.scene.add(col);
 
       const strip = new THREE.Mesh(
@@ -469,17 +648,31 @@ export class TrophyRoomScene {
     }
 
     // Center rotating turntable podium with animated chase-light rim pips!
-    const baseGeo = new THREE.CylinderGeometry(2.75, 3.15, 0.44, 28);
-    const baseMat = new THREE.MeshPhongMaterial({
+    // The base + top tiers are open shells around a hollow, ink-dark well: nothing opaque
+    // sits under the mirror-glass top, so the y-flipped reflection rig shows through it.
+    const baseGeo = new THREE.CylinderGeometry(2.75, 3.15, 0.44, 28, 1, true);
+    const baseMat = celPhong({
       color: '#1e264a',
       specular: '#6c8cff',
       shininess: 70,
     });
+    const baseCapGeo = new THREE.RingGeometry(2.44, 2.75, 28, 1);
+    baseCapGeo.rotateX(-Math.PI / 2);
+    const wellGeo = new THREE.CylinderGeometry(2.46, 2.46, 2.6, 28, 1, true);
+    const wellMat = new THREE.MeshBasicMaterial({ color: '#060a1c', side: THREE.BackSide, fog: false });
+    const glossGeo = new THREE.CircleGeometry(TURNTABLE_TOP_RADIUS, 48);
+    glossGeo.rotateX(-Math.PI / 2);
+    this.glossMat = createStageGlossMaterial(TURNTABLE_TOP_RADIUS, {
+      ringInner: 0.9,
+      ringOuter: 0.95,
+      glassAlpha: 0.5,
+      pips: 16,
+    });
     const trimGeo = new THREE.TorusGeometry(2.8, 0.095, 8, 36);
     trimGeo.rotateX(Math.PI / 2);
     const trimMat = new THREE.MeshBasicMaterial({ color: '#ffd43b' });
-    const topGeo = new THREE.CylinderGeometry(2.48, 2.58, 0.24, 28);
-    const topMat = new THREE.MeshPhongMaterial({
+    const topGeo = new THREE.CylinderGeometry(TURNTABLE_TOP_RADIUS, 2.58, 0.24, 28, 1, true);
+    const topMat = celPhong({
       color: '#2b3566',
       specular: '#9ec5ff',
       shininess: 95,
@@ -500,7 +693,22 @@ export class TrophyRoomScene {
 
     const baseMesh = new THREE.Mesh(baseGeo, baseMat);
     baseMesh.position.y = 0.22;
+    baseMesh.add(new THREE.Mesh(baseGeo, this.inkMat));
     this.turntableGroup.add(baseMesh);
+
+    const baseCap = new THREE.Mesh(baseCapGeo, baseMat);
+    baseCap.position.y = 0.44;
+    this.turntableGroup.add(baseCap);
+
+    const well = new THREE.Mesh(wellGeo, wellMat);
+    well.position.y = 0.68 - 1.3;
+    this.turntableGroup.add(well);
+
+    // Mirror-glass top: first transparent drawn, writes depth (hides anything later below it)
+    const gloss = new THREE.Mesh(glossGeo, this.glossMat);
+    gloss.position.y = TURNTABLE_GLASS_Y;
+    gloss.renderOrder = -1;
+    this.turntableGroup.add(gloss);
 
     const trimMesh = new THREE.Mesh(trimGeo, trimMat);
     trimMesh.position.y = 0.45;
@@ -508,6 +716,7 @@ export class TrophyRoomScene {
 
     const topMesh = new THREE.Mesh(topGeo, topMat);
     topMesh.position.y = 0.56;
+    topMesh.add(new THREE.Mesh(topGeo, this.inkMat));
     this.turntableGroup.add(topMesh);
 
     const topRing = new THREE.Mesh(topRingGeo, topRingMat);
@@ -515,7 +724,7 @@ export class TrophyRoomScene {
     this.turntableGroup.add(topRing);
 
     const haloDisc = new THREE.Mesh(haloDiscGeo, this.turntableHaloMat);
-    haloDisc.position.y = 0.695;
+    haloDisc.position.y = 0.705;
     this.turntableGroup.add(haloDisc);
 
     for (let i = 0; i < 8; i++) {
@@ -536,6 +745,11 @@ export class TrophyRoomScene {
     this.disposables.push(
       baseGeo,
       baseMat,
+      baseCapGeo,
+      wellGeo,
+      wellMat,
+      glossGeo,
+      this.glossMat,
       trimGeo,
       trimMat,
       topGeo,
@@ -617,7 +831,25 @@ export class TrophyRoomScene {
     this.crestRimGeo = new THREE.TorusGeometry(0.78, 0.045, 8, 8);
     this.crestStarGeo = createStarGeometry(0.50, 0.22, 0.11);
 
+    // One merged inverted-hull silhouette per pedestal and per earned cup (1 draw each)
+    this.pedHullGeo = mergeHull([
+      [this.pedLowerGeo, 0, 0.12, 0],
+      [this.pedShaftGeo, 0, 0.66, 0],
+      [this.pedCapGeo, 0, 1.16, 0],
+    ]);
+    this.cupHullGeo = mergeHull([
+      [this.cupPlinthGeo, 0, 0.11, 0],
+      [this.cupStemGeo, 0, 0.45, 0],
+      [this.cupCollarGeo, 0, 0.66, 0],
+      [this.cupBowlGeo, 0, 1.06, 0],
+      [this.cupLipGeo, 0, 1.44, 0],
+      [this.cupHandleGeo, -0.48, 1.08, 0],
+      [this.cupHandleGeo, 0.48, 1.08, 0],
+    ]);
+
     this.disposables.push(
+      this.pedHullGeo,
+      this.cupHullGeo,
       this.pedLowerGeo,
       this.pedShaftGeo,
       this.pedCapGeo,
@@ -723,7 +955,7 @@ export class TrophyRoomScene {
 
     if (rank === 'master') {
       // Dedicated prism material per Master trophy so its emissive hue shimmers smoothly
-      metalMat = new THREE.MeshPhongMaterial({
+      metalMat = celPhong({
         color: spec.base,
         specular: spec.specular,
         emissive: new THREE.Color(spec.emissive),
@@ -735,6 +967,8 @@ export class TrophyRoomScene {
     } else {
       metalMat = sharedMetalMats[rank]!;
     }
+
+    cup.add(new THREE.Mesh(this.cupHullGeo, this.inkMat));
 
     const base = new THREE.Mesh(this.cupPlinthGeo, plinthMat);
     base.position.y = 0.11;
@@ -776,7 +1010,7 @@ export class TrophyRoomScene {
       cup.add(crown);
       haloRingA = crown;
     } else if (rank === 'master') {
-      const diamondMat = new THREE.MeshPhongMaterial({
+      const diamondMat = celPhong({
         color: '#ffffff',
         specular: '#ffffff',
         emissive: new THREE.Color('#66f7ff'),
@@ -867,7 +1101,7 @@ export class TrophyRoomScene {
     let earnedCount = 0;
     let goldPlusCount = 0;
 
-    const plaqueBackMat = new THREE.MeshPhongMaterial({
+    const plaqueBackMat = celPhong({
       color: '#161e3d',
       specular: '#6c92e8',
       shininess: 85,
@@ -892,7 +1126,7 @@ export class TrophyRoomScene {
     const sharedRimMats: Partial<Record<TrophyRank, THREE.MeshBasicMaterial>> = {};
     for (const r of ['bronze', 'silver', 'gold'] as const) {
       const spec = RANK_VISUALS[r];
-      const sm = new THREE.MeshPhongMaterial({
+      const sm = celPhong({
         color: spec.base,
         specular: spec.specular,
         emissive: new THREE.Color(spec.emissive),
@@ -928,6 +1162,7 @@ export class TrophyRoomScene {
       group.rotation.y = -angle;
 
       const backMesh = new THREE.Mesh(this.plaqueBackGeo, plaqueBackMat);
+      backMesh.add(new THREE.Mesh(this.plaqueBackGeo, this.inkMat));
       group.add(backMesh);
 
       let starMat: THREE.MeshPhongMaterial;
@@ -940,7 +1175,7 @@ export class TrophyRoomScene {
         rimMat = lockedRimMat;
       } else if (rank === 'master') {
         const spec = RANK_VISUALS.master;
-        starMat = new THREE.MeshPhongMaterial({
+        starMat = celPhong({
           color: spec.base,
           specular: spec.specular,
           emissive: new THREE.Color(spec.emissive),
@@ -994,6 +1229,7 @@ export class TrophyRoomScene {
     crestGroup.position.set(0, crestY, -8.7);
 
     const crestBack = new THREE.Mesh(this.crestBackGeo, plaqueBackMat);
+    crestBack.add(new THREE.Mesh(this.crestBackGeo, this.inkMat));
     crestGroup.add(crestBack);
 
     let crestStarMat: THREE.MeshPhongMaterial;
@@ -1006,7 +1242,7 @@ export class TrophyRoomScene {
       crestRimMat = lockedRimMat;
     } else if (crestRank === 'master') {
       const spec = RANK_VISUALS.master;
-      crestStarMat = new THREE.MeshPhongMaterial({
+      crestStarMat = celPhong({
         color: spec.base,
         specular: spec.specular,
         emissive: new THREE.Color(spec.emissive),
@@ -1065,17 +1301,17 @@ export class TrophyRoomScene {
     this.clearDynamicGallery();
 
     // Shared pedestal & trophy materials for this gallery load
-    const pedBodyMat = new THREE.MeshPhongMaterial({
+    const pedBodyMat = celPhong({
       color: '#1f284d',
       specular: '#6c8ee0',
       shininess: 75,
     });
-    const pedCapMat = new THREE.MeshPhongMaterial({
+    const pedCapMat = celPhong({
       color: '#2c3769',
       specular: '#a3c4ff',
       shininess: 90,
     });
-    const plinthMat = new THREE.MeshPhongMaterial({
+    const plinthMat = celPhong({
       color: '#171c36',
       specular: '#4e639e',
       shininess: 65,
@@ -1110,7 +1346,7 @@ export class TrophyRoomScene {
     const sharedMetalMats: Partial<Record<TrophyRank, THREE.MeshPhongMaterial>> = {};
     for (const r of ['bronze', 'silver', 'gold'] as const) {
       const spec = RANK_VISUALS[r];
-      const mat = new THREE.MeshPhongMaterial({
+      const mat = celPhong({
         color: spec.base,
         specular: spec.specular,
         emissive: new THREE.Color(spec.emissive),
@@ -1136,6 +1372,19 @@ export class TrophyRoomScene {
 
       const group = new THREE.Group();
       group.position.set(px, 0, pz);
+      group.add(new THREE.Mesh(this.pedHullGeo, this.inkMat));
+
+      // Floor reflection streak in the pedestal's glow colour, thrown toward the camera
+      const streak = this.streakDummy;
+      streak.position.set(px, 0.014, pz);
+      streak.rotation.set(0, Math.atan2(-px, 12.2 - pz), 0);
+      streak.scale.set(slot.rank === 'none' ? 1.0 : 1.3, 1, slot.rank === 'none' ? 2.3 : 3.1);
+      streak.updateMatrix();
+      this.streakMesh.setMatrixAt(i, streak.matrix);
+      this.streakColor
+        .set(slot.rank === 'none' ? slot.accentColor : RANK_VISUALS[slot.rank].glow)
+        .multiplyScalar(slot.rank === 'none' ? 0.3 : slot.rank === 'master' ? 1.0 : 0.8);
+      this.streakMesh.setColorAt(i, this.streakColor);
 
       const pedLower = new THREE.Mesh(this.pedLowerGeo, pedCapMat);
       pedLower.position.y = 0.12;
@@ -1208,6 +1457,10 @@ export class TrophyRoomScene {
       });
     }
 
+    this.streakMesh.count = Math.min(slots.length, GALLERY_PEDESTAL_COUNT);
+    this.streakMesh.instanceMatrix.needsUpdate = true;
+    if (this.streakMesh.instanceColor) this.streakMesh.instanceColor.needsUpdate = true;
+
     // Build floating luminous Mission Medal star plaques behind the turntable
     this.buildMissionPlaques(earnedMissionMedals);
   }
@@ -1250,6 +1503,7 @@ export class TrophyRoomScene {
   setStudioRenderer(renderer: THREE.WebGLRenderer | null): void {
     this.studioRenderer = renderer;
     this.models?.setStudioRenderer(renderer, TROPHY_STUDIO_ENV_SCALE);
+    this.reflection?.setStudioRenderer(renderer, TROPHY_STUDIO_ENV_SCALE);
   }
 
   update(timeSec: number, selectedCharacter: CharacterDef, aspect: number, style: KartStyle): void {
@@ -1280,6 +1534,8 @@ export class TrophyRoomScene {
     this.outerRimMesh.scale.setScalar(1.0 + Math.sin(timeSec * 1.8) * 0.012);
     this.turntableHaloMat.opacity = 0.16 + 0.16 * floorWaveB;
     this.hallArchMat.opacity = 0.42 + 0.24 * floorWaveB;
+    this.glossMat.uniforms.uTime.value = timeSec;
+    this.streakMat.uniforms.uTime.value = timeSec;
 
     // Sweeping stage spotlight cones behind the center turntable
     for (let i = 0; i < this.spotlightBeams.length; i++) {
@@ -1321,18 +1577,34 @@ export class TrophyRoomScene {
       if (!this.models) {
         this.models = new KartModelManager({ label: 'trophy' });
         this.models.setStudioRenderer(this.studioRenderer, TROPHY_STUDIO_ENV_SCALE);
-        this.models.root.position.y = .7;
-        this.models.root.scale.setScalar(1.45);
+        this.models.root.position.y = TURNTABLE_KART_Y;
+        this.models.root.scale.setScalar(TURNTABLE_KART_SCALE);
         this.turntableGroup.add(this.models.root);
+      }
+      if (!this.reflection && this.studioRenderer) {
+        // Mirror image of the showcase rig about the glass top (seen through the hollow well)
+        this.reflection = createReflectionKartModels('trophy-reflection');
+        this.reflection.setStudioRenderer(this.studioRenderer, TROPHY_STUDIO_ENV_SCALE);
+        this.reflection.root.position.y = 2 * TURNTABLE_GLASS_Y - TURNTABLE_KART_Y;
+        this.reflection.root.scale.set(TURNTABLE_KART_SCALE, -TURNTABLE_KART_SCALE, TURNTABLE_KART_SCALE);
+        this.turntableGroup.add(this.reflection.root);
       }
       this.models.setVisible(true);
       this.view.visualSteer = Math.sin(timeSec * 1.8) * .28;
       this.view.visualLean = this.view.visualSteer * .6;
-      this.models.poseShowcase(selectedCharacter, this.view, Math.floor(timeSec * 60), timeSec, timeSec - this.lastPoseTime);
+      const tick = Math.floor(timeSec * 60);
+      const poseDt = timeSec - this.lastPoseTime;
+      this.models.poseShowcase(selectedCharacter, this.view, tick, timeSec, poseDt);
       this.models.orientForCamera(this.camera.position);
+      if (this.reflection) {
+        this.reflection.setVisible(true);
+        this.reflection.poseShowcase(selectedCharacter, this.view, tick, timeSec, poseDt);
+        this.reflection.orientForCamera(this.camera.position);
+      }
       this.lastPoseTime = timeSec;
     } else {
       this.models?.setVisible(false);
+      this.reflection?.setVisible(false);
       this.updateBillboard(selectedCharacter, spinYaw, timeSec);
     }
 
@@ -1494,6 +1766,9 @@ export class TrophyRoomScene {
     this.models?.root.removeFromParent();
     this.models?.dispose();
     this.models = null;
+    this.reflection?.root.removeFromParent();
+    this.reflection?.dispose();
+    this.reflection = null;
     this.refreshAssets();
     this.clearDynamicGallery();
     for (const d of this.disposables) d.dispose();

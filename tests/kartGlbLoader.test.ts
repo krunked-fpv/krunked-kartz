@@ -9,18 +9,29 @@ import { KartModelManager, getChassisFxAnchors } from '../src/render/kartModels.
 import { createShowcaseKartView } from '../src/render/kartTurntable.js';
 import { getKartLook } from '../src/assets/kartArt.js';
 import {
+  CEL_INK_HEX,
   DEFAULT_HERO_ENTRY,
+  HERO_CEL_PALETTES,
+  HERO_INK_NORMAL_ATTRIBUTE,
   HERO_KART_SLUGS,
   HeroKartLibrary,
   HeroKartRig,
   buildStudioEnvironmentScene,
   computeHeroNormalization,
+  createHeroCelRigUniforms,
+  createHeroCelUniforms,
+  createHeroGoldenMaterial,
   createHeroTierMaterial,
   detectHeroRigMode,
+  ensureHeroInkNormals,
   findHeroRigNodes,
   formatHeroManifestEntry,
+  getHeroCelVariant,
+  heroCelProgramKey,
   heroSlugForSlot,
   heroTierForSlot,
+  injectHeroCelFragment,
+  installHeroCelShader,
   parseHeroKartEntry,
   parseHeroKartManifest,
   type HeroKartAsset,
@@ -385,7 +396,8 @@ describe('Mode A (merged) vs Mode B (split-node rigged) binding', () => {
       if ((o as THREE.Mesh).isMesh) visibleMeshes.push(o as THREE.Mesh);
     });
     expect(visibleMeshes.length).toBeGreaterThan(0);
-    expect(visibleMeshes.every((m) => m.name === 'body')).toBe(true);
+    // Only the hero body and its inverted-hull ink line draw (no procedural part leaks through)
+    expect(visibleMeshes.map((m) => m.name).sort()).toEqual(['body', 'ink:body']);
     const anchors = mgr.getAnchorsForKartIndex(1)!;
     expect(anchors).toBe(rig.anchors);
     expect(anchors.exhaustCount).toBe(2);
@@ -543,6 +555,196 @@ describe('PBR tiers + golden swap', () => {
     });
     expect(meshes).toBeLessThanOrEqual(10);
     expect(hot).toBeGreaterThanOrEqual(3); // key softbox + 2 rim strips (+ overhead streak)
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Cel-ink shading + inverted-hull outline
+// ---------------------------------------------------------------------------
+
+describe('cel-ink shader + ink outline', () => {
+  const PHYSICAL_FRAG = THREE.ShaderLib.physical.fragmentShader;
+  const src = () => new THREE.MeshStandardMaterial({ name: 'paint', color: 0x2255aa });
+
+  it('tags every tier / rubber / golden variant and gives each its own program key (clones keep the tag)', () => {
+    const t0 = createHeroTierMaterial(src(), 0, false);
+    const t1 = createHeroTierMaterial(src(), 1, false);
+    const t2 = createHeroTierMaterial(src(), 2, false);
+    const rubber = createHeroTierMaterial(src(), 2, true);
+    const gold = createHeroGoldenMaterial(t1);
+    expect(getHeroCelVariant(t0)).toEqual({ tier: 0, rubber: false, golden: false });
+    expect(getHeroCelVariant(t2.clone())).toEqual({ tier: 2, rubber: false, golden: false });
+    expect(getHeroCelVariant(rubber)).toEqual({ tier: 2, rubber: true, golden: false });
+    expect(getHeroCelVariant(gold)).toEqual({ tier: 1, rubber: false, golden: true });
+    expect(getHeroCelVariant(t1).golden).toBe(false); // the base is never mutated by the golden clone
+    const keys = [t0, t1, t2, rubber, gold].map((m) => heroCelProgramKey(getHeroCelVariant(m)));
+    expect(new Set(keys).size).toBe(5);
+    expect(getHeroCelVariant(new THREE.MeshPhysicalMaterial())).toEqual({ tier: 0, rubber: false, golden: false });
+  });
+
+  it('injects stepped bands, glints and the era rim into the stock physical shader exactly once', () => {
+    expect(PHYSICAL_FRAG).toContain('#include <common>');
+    expect(PHYSICAL_FRAG).toContain('#include <opaque_fragment>');
+    const base = injectHeroCelFragment(PHYSICAL_FRAG, { tier: 0, rubber: false, golden: false });
+    const metal = injectHeroCelFragment(PHYSICAL_FRAG, { tier: 1, rubber: false, golden: false });
+    const trim = injectHeroCelFragment(PHYSICAL_FRAG, { tier: 2, rubber: false, golden: false });
+    const gold = injectHeroCelFragment(PHYSICAL_FRAG, { tier: 0, rubber: false, golden: true });
+    const rubber = injectHeroCelFragment(PHYSICAL_FRAG, { tier: 0, rubber: true, golden: false });
+    for (const frag of [base, metal, trim, gold, rubber]) {
+      expect(frag.split('uniform vec3 uCelRimA;')).toHaveLength(2);
+      expect(frag.split('outgoingLight = celCol + totalEmissiveRadiance;')).toHaveLength(2);
+      // The cel block runs on the finished PBR result, right before the opaque write + sRGB + fog
+      expect(frag.indexOf('celCol + totalEmissiveRadiance')).toBeLessThan(frag.indexOf('#include <opaque_fragment>'));
+      expect(frag.indexOf('celCol + totalEmissiveRadiance')).toBeGreaterThan(frag.indexOf('vec3 outgoingLight ='));
+      expect(frag.indexOf('#include <opaque_fragment>')).toBeLessThan(frag.indexOf('#include <fog_fragment>'));
+      // Balanced preprocessor + braces (a cheap guard against a broken edit)
+      const count = (re: RegExp) => (frag.match(re) ?? []).length;
+      expect(count(/^\s*#if/gm)).toBe(count(/^\s*#endif/gm));
+      expect(count(/\{/g)).toBe(count(/\}/g));
+    }
+    expect(base).toContain('#define CEL_TIER 0');
+    expect(metal).toContain('#define CEL_TIER 1');
+    expect(trim).toContain('#define CEL_TIER 2');
+    expect(gold).toContain('#define CEL_GOLDEN');
+    expect(base).not.toContain('#define CEL_GOLDEN');
+    expect(rubber).toContain('#define CEL_RUBBER');
+    // The painted texture is the base band verbatim: albedo is never desaturated or replaced
+    expect(base).toContain('vec3 celAlbedo = diffuseColor.rgb;');
+    expect(base).toContain('celCol = mix( celCol, celAlbedo, celMid );');
+    // Unknown shader layouts are left alone instead of half-patched
+    expect(injectHeroCelFragment('void main() {}', { tier: 0, rubber: false, golden: false })).toBe('void main() {}');
+  });
+
+  it('binds the shared era uniforms by reference so one setCelEra() retints every hero material', () => {
+    const shared = createHeroCelUniforms('vr');
+    const rigU = createHeroCelRigUniforms();
+    const a = createHeroTierMaterial(src(), 0, false);
+    const b = createHeroTierMaterial(src(), 2, false);
+    installHeroCelShader(a, shared, rigU);
+    installHeroCelShader(b, shared, rigU);
+    expect(a.customProgramCacheKey()).not.toBe(b.customProgramCacheKey());
+    const compile = (m: THREE.Material) => {
+      const shader = { uniforms: {} as Record<string, { value: unknown }>, vertexShader: '', fragmentShader: PHYSICAL_FRAG };
+      m.onBeforeCompile(shader as never, null as never);
+      return shader;
+    };
+    const sa = compile(a);
+    const sb = compile(b);
+    expect(sa.uniforms.uCelRimA).toBe(shared.uCelRimA);
+    expect(sb.uniforms.uCelRimA).toBe(shared.uCelRimA);
+    expect(sa.uniforms.uCelAura).toBe(rigU.uCelAura);
+    expect(sa.fragmentShader).toContain('#define CEL_TIER 0');
+    expect(sb.fragmentShader).toContain('#define CEL_TIER 2');
+    // Era palettes: electric VR, warm gold Super 16-bit, sunset amber Advance, stadium-sky Ultra 64
+    const rim = (era: keyof typeof HERO_CEL_PALETTES) => new THREE.Color().setHex(HERO_CEL_PALETTES[era].rimA);
+    expect(shared.uCelRimA.value.getHex()).toBe(HERO_CEL_PALETTES.vr.rimA);
+    expect(rim('vr').b).toBeGreaterThan(rim('vr').r * 4); // cyan
+    expect(rim('super16').r).toBeGreaterThan(rim('super16').b * 2); // gold
+    expect(rim('advance').r).toBeGreaterThan(rim('advance').b * 4); // amber
+    expect(rim('ultra64').b).toBeGreaterThan(rim('ultra64').r); // sky
+    expect(new Set(Object.values(HERO_CEL_PALETTES).map((p) => p.rimA)).size).toBe(5);
+  });
+
+  it('welds split vertices into smooth hull normals (no cracked outline on UV seams / hard edges)', () => {
+    const geo = new THREE.BoxGeometry(1, 2, 3); // 24 verts: every corner is split 3 ways
+    expect(ensureHeroInkNormals(geo)).toBe(true);
+    const out = geo.getAttribute(HERO_INK_NORMAL_ATTRIBUTE);
+    const pos = geo.getAttribute('position');
+    expect(out.count).toBe(pos.count);
+    const byCorner = new Map<string, string>();
+    for (let i = 0; i < pos.count; i++) {
+      const n = new THREE.Vector3(out.getX(i), out.getY(i), out.getZ(i));
+      expect(n.length()).toBeCloseTo(1, 5);
+      // Points outward along every axis of its corner
+      expect(Math.sign(n.x)).toBe(Math.sign(pos.getX(i)));
+      expect(Math.sign(n.y)).toBe(Math.sign(pos.getY(i)));
+      expect(Math.sign(n.z)).toBe(Math.sign(pos.getZ(i)));
+      const key = `${pos.getX(i)},${pos.getY(i)},${pos.getZ(i)}`;
+      const val = `${n.x.toFixed(5)},${n.y.toFixed(5)},${n.z.toFixed(5)}`;
+      if (byCorner.has(key)) expect(byCorner.get(key)).toBe(val);
+      byCorner.set(key, val);
+    }
+    expect(byCorner.size).toBe(8);
+    const attr = geo.getAttribute(HERO_INK_NORMAL_ATTRIBUTE);
+    ensureHeroInkNormals(geo);
+    expect(geo.getAttribute(HERO_INK_NORMAL_ATTRIBUTE)).toBe(attr); // computed once per cached geometry
+    expect(ensureHeroInkNormals(new THREE.BufferGeometry())).toBe(false);
+  });
+
+  it('wraps each hero mesh in one BackSide ink hull that tracks aura / golden / flash and frees with the rig', async () => {
+    const lib = libWith({ karts: { josh: { glb: 'josh.glb' }, scott: { glb: 'scott.glb' } } }, async (url) =>
+      /scott/.test(url) ? riggedKart() : mergedKart()
+    );
+    const mgr = new KartModelManager({ heroLibrary: lib });
+    const v = await bindShowcase(mgr, 0, 1);
+    const rig = mgr.getHeroRigForKartIndex(1)!;
+    const body = rig.instance.children[0] as THREE.Mesh;
+    expect(rig.inkMeshes).toHaveLength(1);
+    const ink = rig.inkMeshes[0];
+    expect(ink.parent).toBe(body); // rides every pose of its mesh (Mode B wheels / driver included)
+    expect(ink.geometry).toBe(body.geometry); // shared: zero extra vertex memory per slot
+    expect(ink.material).toBe(rig.inkMaterial);
+    expect(rig.inkMaterial.side).toBe(THREE.BackSide);
+    expect(rig.inkMaterial.vertexShader).toContain(HERO_INK_NORMAL_ATTRIBUTE);
+    expect(body.geometry.getAttribute(HERO_INK_NORMAL_ATTRIBUTE)).toBeTruthy();
+    const inkCol = rig.inkMaterial.uniforms.uInkColor.value as THREE.Color;
+    const baseInk = new THREE.Color().setHex(CEL_INK_HEX, THREE.LinearSRGBColorSpace);
+    expect(inkCol.getHex(THREE.LinearSRGBColorSpace)).toBe(baseInk.getHex(THREE.LinearSRGBColorSpace));
+    // The per-slot paint compiles the cel shader (clone() alone would have dropped the hook)
+    const paint = body.material as THREE.MeshPhysicalMaterial;
+    expect(paint.customProgramCacheKey()).toBe(heroCelProgramKey({ tier: 0, rubber: false, golden: false }));
+
+    // Tier-3 drift: the ink line glows with the aura instead of staying black
+    v.driftState = 'right';
+    v.driftTier = 3;
+    mgr.poseShowcase(char(0), v, 10, 0.2, 1 / 60);
+    expect(inkCol.r).toBeGreaterThan(0.5);
+    expect(inkCol.r).toBeGreaterThan(inkCol.b * 2);
+    // Golden Invincibility: gold keyline + golden cel variant on the swapped clone
+    v.driftState = 'none';
+    v.driftTier = 0;
+    v.goldenTimer = 8;
+    mgr.poseShowcase(char(0), v, 11, 0.5, 1 / 60);
+    expect(inkCol.r).toBeCloseTo(0.36, 5);
+    expect(inkCol.b).toBeLessThan(0.05);
+    expect((body.material as THREE.Material).customProgramCacheKey()).toBe(
+      heroCelProgramKey({ tier: 0, rubber: false, golden: true })
+    );
+    v.goldenTimer = 0;
+    v.hitFlashTimer = 1;
+    mgr.poseShowcase(char(0), v, 12, 0.6, 1 / 60);
+    expect(inkCol.r).toBeGreaterThan(0.5);
+    expect(inkCol.b).toBeGreaterThan(0.5);
+    v.hitFlashTimer = 0;
+    mgr.poseShowcase(char(0), v, 13, 0.7, 1 / 60);
+    expect(inkCol.getHex(THREE.LinearSRGBColorSpace)).toBe(baseInk.getHex(THREE.LinearSRGBColorSpace));
+
+    // Distant rivals drop the hull draw; the tiny mirror inset thickens it instead
+    const far = new THREE.Vector3(0, 2, 400);
+    mgr.orientForCamera(far, -1, 0);
+    expect(ink.visible).toBe(false);
+    mgr.orientForCamera(far, -1, 1);
+    expect(ink.visible).toBe(true);
+    expect(rig.inkMaterial.uniforms.uInkScale.value).toBeGreaterThan(2);
+    mgr.orientForCamera(new THREE.Vector3(0, 2, 6), -1, 0);
+    expect(ink.visible).toBe(true);
+    expect(rig.inkMaterial.uniforms.uInkScale.value).toBe(1);
+
+    // Tiers keep their own keyline; Mode B gets one hull per split mesh
+    await bindShowcase(mgr, 22, 2);
+    const trim = mgr.getHeroRigForKartIndex(2)!;
+    expect(trim.tier).toBe(2);
+    expect(trim.inkMeshes).toHaveLength(8); // chassis, 4 wheels, steering wheel, driver, head
+    const trimInk = trim.inkMaterial.uniforms.uInkColor.value as THREE.Color;
+    expect(trimInk.r).toBeGreaterThan(trimInk.b * 4); // bronze, not navy
+
+    let inkDisposed = 0;
+    trim.inkMaterial.addEventListener('dispose', () => inkDisposed++);
+    const hulls = trim.inkMeshes.slice();
+    mgr.dispose();
+    expect(inkDisposed).toBe(1);
+    expect(hulls.every((h) => h.parent === null)).toBe(true);
+    expect(lib.getStats().boundSlots).toBe(0);
   });
 });
 

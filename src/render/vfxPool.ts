@@ -9,11 +9,12 @@
 //  - 512 road-hugging 3D skidmarks & glowing boost plasma ribbons (SkidMarkPool)
 //  - Animated rainbow '?' Item Boxes, glinting Rings, Golden Shrooms, Mission
 //    gates/jewels/enemies, Battle Relic, reactive Boss entity & 3D projectiles!
-//  - "Hot" additive pixel-arcade FX pool (1024 instances, one draw call):
-//    velocity-stretched white-hot spark streaks, pixel starbursts, banded flash
-//    cores and twin-pipe turbo flame plumes. Billboarding happens in the vertex
-//    shader, so every split-screen viewport & the rear mirror get correctly
-//    camera-facing sprites with zero per-viewport CPU work.
+//  - "Hot" cel-ink arcade FX pool (1024 instances, one draw call, premultiplied
+//    paint-or-glow blending): ink-keylined lightning shards, 4-point sparkles,
+//    comic impact starbursts, tier-painted 3-layer turbo flame tongues, drift
+//    charge stars, ember streaks and banded glow discs. Billboarding happens in
+//    the vertex shader, so every split-screen viewport & the rear mirror get
+//    correctly camera-facing sprites with zero per-viewport CPU work.
 //  - Chunky voxel dust/debris pool (384 instances): landing puffs, off-road
 //    grass/sand/snow kick-up, explosion debris & smoke.
 // All pools are struct-of-arrays Float32Arrays allocated once in the constructor.
@@ -30,6 +31,7 @@ import {
 } from '../contracts/index.js';
 import { createItemBoxTexture } from '../assets/proceduralArt.js';
 import { SkidMarkPool } from './skidMarks.js';
+import { CEL_INK_HEX } from './kartGlbLoader.js';
 import {
   createResolvedFxAnchors,
   exhaustSideSign,
@@ -56,6 +58,7 @@ const HOT_STAR = 1;
 const HOT_FLAME = 2;
 const HOT_FLASH = 3;
 const HOT_DRIFT = 4;
+const HOT_BURST = 5; // inked comic impact starburst (hollows into a spiky ring as it cools)
 // Struct-of-arrays layout (one Float32Array, fixed stride)
 const H_X = 0;
 const H_Y = 1;
@@ -110,14 +113,33 @@ const MAX_FX_KARTS = 16;
 // Kart-local emitter anchors (x = right, y = up, z = forward) live in kartFxAnchors.ts:
 // legacy 2D billboard values, or real per-chassis pipe tips / rear tyres for 3D rigs.
 
-// Drift spark tier palettes (display-space RGB, additive)
+// Drift spark tier palettes (display-space RGB): the same cyan -> green -> orange ladder
+// as the kart aura rim and the skid plasma ribbons, so a tier reads identically everywhere.
 const TIER_SPARK_RGB: readonly (readonly [number, number, number])[] = [
-  [1.0, 0.74, 0.32], // T0 warm charge specks
-  [0.02, 0.89, 1.0], // T1 electric cyan
-  [0.02, 1.0, 0.38], // T2 emerald
-  [1.0, 0.12, 0.025], // T3 fiery red (alternates with gold below)
+  [1.0, 0.78, 0.36], // T0 warm charge specks
+  [0.04, 0.9, 1.0], // T1 electric cyan
+  [0.2, 1.0, 0.3], // T2 arcade green
+  [1.0, 0.44, 0.05], // T3 blazing orange (alternates with gold below)
 ];
-const TIER3_GOLD_RGB: readonly [number, number, number] = [1.0, 0.76, 0.12];
+const TIER3_GOLD_RGB: readonly [number, number, number] = [1.0, 0.86, 0.24];
+
+// Cel flame palettes, 3 hard-stepped paint layers each: jacket rgb, mid rgb, core rgb.
+// Boost tier 1 cyan / tier 2 orange / tier 3 hot pink, plus Golden Invincibility gold.
+const FLAME_RGB: readonly (readonly number[])[] = [
+  [0.05, 0.55, 1.0, 0.25, 0.92, 1.0, 0.9, 1.0, 1.0],
+  [1.0, 0.34, 0.04, 1.0, 0.74, 0.12, 1.0, 0.98, 0.74],
+  [1.0, 0.14, 0.58, 1.0, 0.55, 0.85, 1.0, 0.93, 0.98],
+  [1.0, 0.58, 0.04, 1.0, 0.86, 0.22, 1.0, 1.0, 0.82],
+];
+const FLAME_GOLDEN = 3;
+
+// Ramp-trick sparkle cycle: gold, cyan, white, hot pink
+const TRICK_STAR_RGB: readonly (readonly [number, number, number])[] = [
+  [1.0, 0.86, 0.2],
+  [0.1, 0.95, 1.0],
+  [1.0, 1.0, 0.94],
+  [1.0, 0.3, 0.7],
+];
 
 // Near-camera clamp for point-sprite (star / flash) hot FX: shared by the GLSL below
 // and the node-side helper so tests pin the depths at which a sprite is dimmed. The
@@ -138,6 +160,10 @@ export function nearSpriteFade(viewDepth: number): number {
 
 const glslFloat = (v: number): string => (Number.isInteger(v) ? v.toFixed(1) : String(v));
 
+/** The game-wide ink colour as a GLSL vec3 (these shaders write display-space RGB directly). */
+const inkChannel = (shift: number): string => glslFloat(Math.round((((CEL_INK_HEX >> shift) & 255) / 255) * 10000) / 10000);
+const INK_GLSL = `vec3(${inkChannel(16)}, ${inkChannel(8)}, ${inkChannel(0)})`;
+
 const HOT_VERTEX_SHADER = /* glsl */ `
 attribute vec3 iPos;
 attribute vec4 iDir;
@@ -154,7 +180,7 @@ void main() {
   float w = iDir.w;
   float shape = iParams.z;
   vec3 p;
-  if (shape > 3.5) {
+  if (shape > 3.5 && shape < 4.5) {
     // Project the velocity into the eye plane. Looking straight down a trail
     // must still produce a slash, even on the inside wheel in chase view.
     vec3 d = (modelViewMatrix * vec4(iDir.xyz, 0.0)).xyz;
@@ -180,7 +206,7 @@ void main() {
     }
     p = c.xyz + ax * (position.x * max(len, w)) + side * (position.y * w);
   } else {
-    // Point sprite (starburst / flash) rotated in screen plane. Near-camera clamp:
+    // Point sprite (sparkle / flash / impact burst) rotated in screen plane. Near-camera clamp:
     // an explosion core blooming right at the lens never exceeds ~0.2 rad of half-view
     // and dims (floor 35%) inside ~3.5 m, so it cannot white-out a chase/mirror view.
     float cs = cos(iParams.w);
@@ -201,14 +227,38 @@ const HOT_FRAGMENT_SHADER = /* glsl */ `
 varying vec2 vUv;
 varying vec3 vTint;
 varying vec4 vParams;
+const vec3 INK = ${INK_GLSL};
+// Cel-ink arcade FX: every shape is flat paint in hard steps (white-hot core -> saturated
+// jacket -> ink keyline) so it reads against bright skies as well as night tracks. Output is
+// premultiplied: alpha 1 = opaque paint, alpha 0 = pure additive glow.
 void main() {
   float shape = vParams.z;
   float heat = vParams.x;
   float inten = vParams.y;
+  // Screen-space size of one uv unit (taken before any branch): keylines thinner than
+  // ~1 px (distant sprites, retro240 / retro320) are dropped instead of shimmering.
+  float px = fwidth(vUv.y);
+  // Sprites pop out instead of soft-fading; only the far / near clamps ease the coverage
+  float cover = smoothstep(0.0, 0.5, inten);
   vec3 col;
-  float m;
-  if (shape > 3.5) {
-    // A pointed lightning shard: stepped kink, navy keyline, saturated
+  if (shape > 4.5) {
+    // Comic impact starburst: 8 alternating long / short spikes. It is born solid
+    // (white core, tint jacket, ink keyline) and hollows into a spiky ring as it cools.
+    float r = length(vUv);
+    float k = atan(vUv.y, vUv.x) * 1.2732395;
+    float tri = abs(fract(k) - 0.5) * 2.0;
+    float tip = mix(0.7, 1.0, mod(floor(k), 2.0));
+    float rn = r / mix(tip, 0.4, tri);
+    float hole = 1.0 - heat;
+    if (rn > 1.0 || rn < hole) discard;
+    // Keylines never eat more than 30 % of the ring each, so the paint outlives the ink
+    float key = px < 0.09 ? min(0.2, (1.0 - hole) * 0.3) : 0.0;
+    float ink = max(step(1.0 - key, rn), step(rn, hole + key * 0.6) * step(0.05, hole));
+    col = mix(vTint, vec3(1.0, 0.99, 0.92), step(rn, 0.3 + 0.26 * heat));
+    col = mix(col, INK, ink);
+    gl_FragColor = vec4(col * cover, cover);
+  } else if (shape > 3.5) {
+    // A pointed lightning shard: stepped kink, ink keyline, saturated
     // jacket and white filament. Hard coverage keeps the tip off the road.
     float t = vUv.x * .5 + .5;
     float kink = (.18 * step(.32, t) - .32 * step(.53, t) + .14 * step(.7, t));
@@ -217,55 +267,119 @@ void main() {
     if (y > edge) discard;
     float jacket = step(y, edge * .78);
     float core = step(y, edge * .34) * step(.22, t);
-    vec3 ink = vec3(.024, .035, .095);
     vec3 fire = mix(vTint, vec3(1.), core * (.64 + .36 * heat));
     float coverage = smoothstep(.0, .62, inten);
-    gl_FragColor = vec4(mix(ink, fire, jacket) * coverage, coverage);
-    return;
+    gl_FragColor = vec4(mix(INK, fire, jacket) * coverage, coverage);
   } else if (shape < 0.5) {
-    // Spark streak: 8 x 4 pixel grid, tail (0) -> head (1), white-hot core at the head
-    vec2 q = (floor((vUv * 0.5 + 0.5) * vec2(8.0, 4.0)) + 0.5) / vec2(8.0, 4.0);
-    float a = q.x;
-    float across = abs(q.y * 2.0 - 1.0);
-    if (across > mix(0.3, 1.0, a)) discard;
-    float core = step(across, 0.3) * step(0.4, a);
+    // Ember streak: tapered tail (0) -> blunt head (1), white-hot head core. Mostly
+    // paint, a little glow, no keyline (too thin to carry one).
+    float t = vUv.x * 0.5 + 0.5;
+    float y = abs(vUv.y);
+    float w = min(mix(0.18, 1.0, t), (1.0 - t) * 5.0 + 0.25);
+    if (y > w) discard;
+    float core = step(y, w * 0.42) * step(0.45, t);
     col = mix(vTint, vec3(1.0), core * heat);
-    m = mix(0.22, 1.0, a);
+    float body = mix(0.55, 1.0, step(0.3, t));
+    gl_FragColor = vec4(col * (body * inten), 0.6 * body * cover);
   } else if (shape < 1.5) {
-    // Pixel starburst: 9 x 9 grid plus-arms, short diagonals, white centre
-    vec2 q = floor((vUv * 0.5 + 0.5) * 9.0) - 4.0;
-    vec2 aq = abs(q);
-    float rmax = max(aq.x, aq.y);
-    float arm = step(min(aq.x, aq.y), 0.1) * step(rmax, 4.1);
-    float diag = step(abs(aq.x - aq.y), 0.1) * step(rmax, 2.1);
-    m = max(arm, diag * 0.75);
-    if (m <= 0.0) discard;
-    float r = rmax / 4.0;
-    col = mix(vTint, vec3(1.0), max(step(rmax, 1.1), (1.0 - r) * heat));
-    m *= mix(1.0, 0.4, r);
+    // 4-point sparkle (concave superellipse): white centre, tint points, ink keyline
+    vec2 aq = pow(abs(vUv), vec2(0.6));
+    float rn = aq.x + aq.y;
+    if (rn > 1.0) discard;
+    float key = px < 0.11 ? 0.2 : 0.0;
+    col = mix(vTint, vec3(1.0), step(rn, 0.42 + 0.3 * heat));
+    col = mix(col, INK, step(1.0 - key, rn));
+    gl_FragColor = vec4(col * cover, cover);
   } else if (shape < 2.5) {
-    // Turbo flame plume: 10 x 6 grid, base (0) -> tip (1), white-yellow -> orange -> tint tips
-    vec2 q = (floor((vUv * 0.5 + 0.5) * vec2(10.0, 6.0)) + 0.5) / vec2(10.0, 6.0);
-    float t = q.x;
-    float across = abs(q.y * 2.0 - 1.0);
-    float width = t < 0.15 ? 0.62 + t * 2.5 : mix(1.0, 0.16, (t - 0.15) / 0.85);
-    if (across > width) discard;
-    vec3 cHot = vec3(1.0, 0.97, 0.74);
-    vec3 cMid = vec3(1.0, 0.52, 0.1);
-    vec3 g = t < 0.38 ? mix(cHot, cMid, t / 0.38) : mix(cMid, vTint, (t - 0.38) / 0.62);
-    float core = step(across, 0.34) * (1.0 - t);
-    col = mix(g, vec3(1.0), core * heat);
-    m = mix(1.0, 0.3, t);
+    // Cel flame tongue, base (0) -> tip (1): rounded base, pointed wagging tip and
+    // stepped licks animated on twos (phase in vParams.w). The CPU stacks three of
+    // these per pipe (jacket, mid, core); only the jacket (heat < 0.25) is keylined.
+    float t = vUv.x * 0.5 + 0.5;
+    float ph = vParams.w;
+    float wag = sin(t * 6.5 - ph) * 0.22 * t * t;
+    float y = abs(vUv.y - wag);
+    float w = t < 0.16 ? mix(0.52, 1.0, t / 0.16) : pow(max(0.0, 1.0 - (t - 0.16) / 0.84), 0.72);
+    w *= 1.0 - 0.17 * step(0.5, fract(t * 2.6 - ph * 0.31)) * smoothstep(0.25, 0.5, t);
+    if (y > w) discard;
+    float key = px < 0.1 ? 0.2 : 0.0;
+    col = mix(vTint, INK, step(heat, 0.25) * step(w - key, y));
+    gl_FragColor = vec4(col * cover, cover);
   } else {
-    // Banded pixel flash disc: white core -> tint ring -> dim rim
-    vec2 q = floor((vUv * 0.5 + 0.5) * 8.0) - 3.5;
-    float r = length(q) / 4.0;
-    if (r > 1.0) discard;
-    float inner = step(r, 0.45);
-    col = mix(vTint, vec3(1.0), max(inner * heat, (1.0 - r) * heat * 0.5));
-    m = r < 0.45 ? 1.0 : (r < 0.75 ? 0.72 : 0.38);
+    // Banded glow disc with a 12-tooth sawblade rim: white core -> tint ring -> dim rim.
+    // Stays mostly additive (it is light, not paint) with enough body to read on daylight.
+    float r = length(vUv);
+    float rim = 1.0 - 0.14 * step(0.5, fract(atan(vUv.y, vUv.x) * 1.9098593));
+    if (r > rim) discard;
+    float rn = r / rim;
+    float band = rn < 0.42 ? 1.0 : (rn < 0.74 ? 0.72 : 0.4);
+    col = mix(vTint, vec3(1.0), max(step(rn, 0.42) * heat, (1.0 - rn) * heat * 0.4));
+    gl_FragColor = vec4(col * (band * inten), 0.55 * band * inten);
   }
-  gl_FragColor = vec4(col * (m * inten), 0.0);
+}
+`;
+
+// ----------------------------------------------------------------------------
+// Cel-ink skid / plasma ribbon shaders. SkidMarkPool owns the mesh, buffers and
+// emission; this pool restyles its material once at construction (same attribute
+// contract: aColorAlpha rgb+alpha, aStyle 0 rubber / 1 plasma / 2 ice-water).
+// ----------------------------------------------------------------------------
+const CEL_SKID_VERT = /* glsl */ `
+attribute vec4 aColorAlpha;
+attribute float aStyle;
+varying vec2 vUv;
+varying vec4 vColorAlpha;
+varying float vStyle;
+varying float vViewZ;
+void main() {
+  vUv = uv;
+  vColorAlpha = aColorAlpha;
+  vStyle = aStyle;
+  // Room for the keyline: plasma ribbons widen 45 %, the rest 20 % (painted core width kept)
+  vec3 p = position;
+  p.x *= (aStyle > 0.5 && aStyle < 1.5) ? 1.45 : 1.2;
+  #ifdef USE_INSTANCING
+    vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(p, 1.0);
+  #else
+    vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+  #endif
+  vViewZ = mvPos.z;
+  gl_Position = projectionMatrix * mvPos;
+}
+`;
+
+const CEL_SKID_FRAG = /* glsl */ `
+varying vec2 vUv;
+varying vec4 vColorAlpha;
+varying float vStyle;
+varying float vViewZ;
+const vec3 INK = ${INK_GLSL};
+void main() {
+  float px = fwidth(vUv.x);
+  float x = abs(vUv.x - 0.5) * 2.0; // 0 = ribbon centre, 1 = edge
+  // Segments overlap lengthwise, so the joins stay soft; the cross-section is hard-stepped
+  float edgeY = smoothstep(0.0, 0.14, vUv.y) * (1.0 - smoothstep(0.86, 1.0, vUv.y));
+  float fade = vColorAlpha.a * edgeY * (1.0 - smoothstep(110.0, 290.0, -vViewZ));
+  vec3 col = vColorAlpha.rgb;
+  float alpha;
+  if (vStyle > 0.5 && vStyle < 1.5) {
+    // Plasma ribbon: white-hot core | saturated jacket | deep rim | ink keyline
+    // (keyline only while the ribbon is >= ~10 px wide; beyond that the rim runs to the edge)
+    float key = px < 0.1 ? 0.84 : 2.0;
+    if (x < 0.22) col = mix(col, vec3(1.0, 0.98, 0.94), 0.82);
+    else if (x >= key) col = INK;
+    else if (x >= 0.6) col *= 0.52;
+    alpha = min(1.0, fade * (x < key ? 1.2 : 0.95));
+  } else if (vStyle >= 1.5) {
+    // Icy shimmer / water wake: stepped glint bars, bright centre stripe
+    float glint = 0.72 + 0.28 * step(0.0, sin(vUv.y * 18.0 + vUv.x * 8.0));
+    col = mix(col, vec3(1.0), x < 0.34 ? 0.42 : 0.1);
+    alpha = x < 0.86 ? fade * glint : 0.0;
+  } else {
+    // Twin-groove rubber / off-road tread: two crisp stripes, lighter centre gap
+    alpha = x > 0.86 ? 0.0 : min(1.0, fade * (x < 0.3 ? 0.62 : 1.2));
+  }
+  if (alpha < 0.015) discard;
+  gl_FragColor = vec4(col, alpha);
 }
 `;
 
@@ -450,9 +564,23 @@ export class VfxAndEntityPool {
   private anchorProvider: KartAnchorProvider | null = null;
   private frameAlpha = 1;
   private rng = 0x9e3779b9;
+  /** Pool offset of the hot particle spawned last (see delayLastHot) */
+  private lastHotOffset = 0;
 
   constructor() {
-    // 0. Pooled 3D Skidmarks & Boost Plasma Ribbons
+    // 0. Pooled 3D Skidmarks & Boost Plasma Ribbons, restyled once into hard-stepped
+    //    cel ribbons with an ink keyline (the pool's own material; it still disposes it)
+    const skidMat = this.skidMarks.mesh.material as THREE.ShaderMaterial;
+    if (
+      !Array.isArray(skidMat) &&
+      skidMat.isShaderMaterial &&
+      skidMat.vertexShader.includes('aColorAlpha') &&
+      skidMat.vertexShader.includes('aStyle')
+    ) {
+      skidMat.vertexShader = CEL_SKID_VERT;
+      skidMat.fragmentShader = CEL_SKID_FRAG;
+      skidMat.needsUpdate = true;
+    }
     this.root.add(this.skidMarks.mesh);
 
     // 1. Particle pool (768 dynamic slots)
@@ -863,6 +991,7 @@ export class VfxAndEntityPool {
   ): void {
     const o = this.hotCursor * H_STRIDE;
     this.hotCursor = (this.hotCursor + 1) % MAX_HOT_PARTICLES;
+    this.lastHotOffset = o;
     const d = this.hot;
     d[o + H_X] = x;
     d[o + H_Y] = y;
@@ -886,6 +1015,38 @@ export class VfxAndEntityPool {
     d[o + H_SPIN] = spin;
     d[o + H_RVX] = refVx;
     d[o + H_RVZ] = refVz;
+  }
+
+  /**
+   * Holds the hot particle spawned last off-screen for `sec` (it keeps coasting with its
+   * velocity meanwhile), so one event can fire a staggered "ba-ba-bam" of pops.
+   */
+  private delayLastHot(sec: number): void {
+    this.hot[this.lastHotOffset + H_AGE] = -Math.max(0, sec);
+  }
+
+  /**
+   * Inked comic impact starburst (HOT_BURST): pops in solid, eases out to `grow` x its
+   * size and hollows into a spiky ring. Coasts at (vx, vy, vz) so it stays on its kart.
+   */
+  private spawnImpactBurst(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    life: number,
+    size: number,
+    grow: number,
+    r: number,
+    g: number,
+    b: number,
+    spin: number,
+    delay = 0
+  ): void {
+    this.spawnHot(x, y, z, vx, vy, vz, life, size, r, g, b, 1, HOT_BURST, 0, 0, 0, grow, spin);
+    if (delay > 0) this.delayLastHot(delay);
   }
 
   /** Spawns one chunky voxel dust / debris block. `floorY` stops it sinking into the ground. */
@@ -1067,18 +1228,19 @@ export class VfxAndEntityPool {
   }
 
   /**
-   * Electric pixel drift sparks from both rear-wheel contact patches.
-   * Escalates by tier: T1 cyan -> T2 emerald -> T3 red/gold, with more, longer,
-   * hotter streaks and pixel starbursts each tier.
+   * Inked lightning-shard drift sparks from both rear-wheel contact patches.
+   * Each tier is unmistakable: T1 cyan shards -> T2 bigger green shards + sparkles ->
+   * T3 fat orange / gold shards, sparkles and rising embers (the attached wheel
+   * charge stars in writeDriftCharge grow with the same ladder).
    */
   private emitDriftSparks(k: KartState): void {
     const tier = Math.max(0, Math.min(3, k.driftTier | 0));
     if (tier === 0 && this.rand() < 0.5) return;
     const count = tier === 0 ? 1 : tier + 1;
     const outSign = k.driftState === 'left' ? 1 : -1; // spray to the outside of the turn
-    const speedScale = 1 + tier * 0.16;
-    const size = 0.045 + tier * 0.014;
-    const starChance = tier === 0 ? 0 : 0.025 + tier * 0.025;
+    const speedScale = 1 + tier * 0.18;
+    const size = 0.046 + tier * 0.021;
+    const starChance = tier < 2 ? tier * 0.03 : tier * 0.07;
     for (let s = 0; s < count; s++) {
       const side = s % 2 === 0 ? -1 : 1;
       const wx = this.fkX + this.fkRightX * this.fa.rearX * side + this.fkFwdX * this.fa.rearZ;
@@ -1095,7 +1257,7 @@ export class VfxAndEntityPool {
         k.vx * 0.45 - this.fkFwdX * back + this.fkRightX * lat,
         1.6 + this.rand() * (2.6 + tier * 0.9),
         k.vz * 0.45 - this.fkFwdZ * back + this.fkRightZ * lat,
-        0.13 + this.rand() * 0.06 + tier * 0.023,
+        0.13 + this.rand() * 0.06 + tier * 0.028,
         size,
         c[0],
         c[1],
@@ -1104,7 +1266,7 @@ export class VfxAndEntityPool {
         HOT_DRIFT,
         -15,
         1.4,
-        0.054 + tier * 0.012,
+        0.054 + tier * 0.016,
         0.45,
         0,
         k.vx,
@@ -1115,11 +1277,11 @@ export class VfxAndEntityPool {
           wx + (this.rand() - 0.5) * 0.3,
           wy + 0.12 + this.rand() * 0.25,
           wz + (this.rand() - 0.5) * 0.3,
-          k.vx * 0.6 - this.fkFwdX * 1.5,
-          0.8 + this.rand() * 1.2,
-          k.vz * 0.6 - this.fkFwdZ * 1.5,
-          0.1 + this.rand() * 0.08,
-          0.10 + tier * 0.025,
+          k.vx * 0.72 - this.fkFwdX * 1.5,
+          0.9 + this.rand() * 1.4,
+          k.vz * 0.72 - this.fkFwdZ * 1.5,
+          0.14 + this.rand() * 0.1,
+          0.1 + tier * 0.035,
           c[0],
           c[1],
           c[2],
@@ -1128,14 +1290,40 @@ export class VfxAndEntityPool {
           -3,
           2,
           0,
-          0.5,
+          0.6,
           (this.rand() - 0.5) * 14
         );
       }
     }
+    // T3 only: white-hot embers lifting off the tyres (the "about to blow" tell)
+    if (tier === 3 && this.rand() < 0.55) {
+      const side = this.rand() > 0.5 ? 1 : -1;
+      this.spawnHot(
+        this.fkX + this.fkRightX * this.fa.rearX * side + this.fkFwdX * this.fa.rearZ,
+        this.fkY + this.fa.rearY + 0.1,
+        this.fkZ + this.fkRightZ * this.fa.rearX * side + this.fkFwdZ * this.fa.rearZ,
+        k.vx * 0.8 + (this.rand() - 0.5) * 2.2,
+        3.2 + this.rand() * 2.6,
+        k.vz * 0.8 + (this.rand() - 0.5) * 2.2,
+        0.22 + this.rand() * 0.12,
+        0.07,
+        TIER3_GOLD_RGB[0],
+        TIER3_GOLD_RGB[1],
+        TIER3_GOLD_RGB[2],
+        1,
+        HOT_STREAK,
+        2.5,
+        1.8,
+        0.05,
+        0.4,
+        0,
+        k.vx,
+        k.vz
+      );
+    }
   }
 
-  /** Bright tier-up burst at both rear wheels: flash core, radial streak ring & starbursts. */
+  /** Tier-up pop at both rear wheels: inked impact burst, flash core, radial shard ring & sparkles. */
   private emitDriftTierUpBurst(k: KartState, tier: 1 | 2 | 3): void {
     const c0 = TIER_SPARK_RGB[tier];
     const ringCount = 10 + tier * 5;
@@ -1143,8 +1331,13 @@ export class VfxAndEntityPool {
       const wx = this.fkX + this.fkRightX * this.fa.rearX * side + this.fkFwdX * this.fa.rearZ;
       const wy = this.fkY + this.fa.rearY + 0.2;
       const wz = this.fkZ + this.fkRightZ * this.fa.rearX * side + this.fkFwdZ * this.fa.rearZ;
-      // Flash core
+      // Flash core, then the inked comic pop on top of it (bigger + longer every tier)
       this.spawnHot(wx, wy, wz, k.vx * 0.8, 0, k.vz * 0.8, 0.15 + tier * 0.02, 0.5 + tier * 0.16, c0[0], c0[1], c0[2], 1, HOT_FLASH, 0, 0, 0, 1.6);
+      this.spawnImpactBurst(wx, wy, wz, k.vx, 0, k.vz, 0.2 + tier * 0.03, 0.22 + tier * 0.09, 2.1, c0[0], c0[1], c0[2], side * 3.2);
+      if (tier === 3) {
+        // T3 double pop: a gold echo a beat later
+        this.spawnImpactBurst(wx, wy + 0.1, wz, k.vx, 0, k.vz, 0.2, 0.26, 2.3, TIER3_GOLD_RGB[0], TIER3_GOLD_RGB[1], TIER3_GOLD_RGB[2], -side * 3.2, 0.07);
+      }
       // Radial streak ring
       for (let s = 0; s < ringCount; s++) {
         const ang = (s / ringCount) * Math.PI * 2 + (this.rand() - 0.5) * 0.3;
@@ -1158,7 +1351,7 @@ export class VfxAndEntityPool {
           2.5 + this.rand() * (3 + tier),
           k.vz * 0.6 + Math.sin(ang) * spd,
           0.2 + this.rand() * 0.12 + tier * 0.03,
-          0.05 + tier * 0.012,
+          0.052 + tier * 0.018,
           c[0],
           c[1],
           c[2],
@@ -1166,24 +1359,24 @@ export class VfxAndEntityPool {
           HOT_DRIFT,
           -13,
           1.6,
-          0.05,
+          0.05 + tier * 0.008,
           0.4,
           0,
           k.vx,
           k.vz
         );
       }
-      // Starbursts
+      // Sparkles
       for (let s = 0; s < 1 + tier; s++) {
         this.spawnHot(
           wx + (this.rand() - 0.5) * 0.8,
           wy + this.rand() * 0.6,
           wz + (this.rand() - 0.5) * 0.8,
-          k.vx * 0.7,
+          k.vx * 0.8,
           1 + this.rand() * 2,
-          k.vz * 0.7,
-          0.18 + this.rand() * 0.1,
-          0.24 + tier * 0.08,
+          k.vz * 0.8,
+          0.2 + this.rand() * 0.12,
+          0.24 + tier * 0.09,
           c0[0],
           c0[1],
           c0[2],
@@ -1211,7 +1404,7 @@ export class VfxAndEntityPool {
       const ez = this.fkZ + this.fkRightZ * fa.exX * side + this.fkFwdZ * fa.exZ;
       const hx = this.fkRightX * fa.dirR * side + this.fkFwdX * fa.dirF;
       const hz = this.fkRightZ * fa.dirR * side + this.fkFwdZ * fa.dirF;
-      this.spawnHot(ex, ey, ez, k.vx * 0.9, 0, k.vz * 0.9, 0.12, 0.42 * fa.plumeWidth, 1.0, 0.62, 0.14, 1, HOT_FLASH, 0, 0, 0, 1.5);
+      this.spawnHot(ex, ey, ez, k.vx * 0.9, 0, k.vz * 0.9, 0.13, 0.46 * fa.plumeWidth, r, g, b, 1, HOT_FLASH, 0, 0, 0, 1.6);
       for (let e = 0; e < count; e++) {
         const back = 9 + this.rand() * 10;
         const spread = (this.rand() - 0.5) * 2.6;
@@ -1226,8 +1419,8 @@ export class VfxAndEntityPool {
           0.16 + this.rand() * 0.14,
           0.09 + this.rand() * 0.05,
           hotCore ? 1.0 : r,
-          hotCore ? 0.72 : g,
-          hotCore ? 0.2 : b,
+          hotCore ? 0.94 : g,
+          hotCore ? 0.7 : b,
           1,
           HOT_STREAK,
           -2,
@@ -1732,6 +1925,8 @@ export class VfxAndEntityPool {
         //    attached per-frame in writeFlamePlumes so they never lag the kart)
         if ((k.boostTimer > 0 || k.goldenTimer > 0) && this.rand() < 0.7) {
           const isGold = k.goldenTimer > 0;
+          // Embers wear the mid paint of their flame (cyan / orange / hot pink / gold)
+          const fc = FLAME_RGB[isGold ? FLAME_GOLDEN : Math.max(1, Math.min(3, k.boostTier | 0)) - 1];
           const fa = this.fa;
           const sideRoll = this.rand();
           const side = fa.count === 1 ? 1 : sideRoll > 0.5 ? 1 : -1;
@@ -1747,10 +1942,10 @@ export class VfxAndEntityPool {
             0.4 + this.rand() * 1.2 + up * back,
             k.vz * 0.55 + hz * back + (this.rand() - 0.5) * 1.6,
             0.14 + this.rand() * 0.1,
-            0.06 + this.rand() * 0.04,
-            1.0,
-            isGold ? 0.82 : 0.5 + this.rand() * 0.3,
-            isGold ? 0.2 : 0.08,
+            0.065 + this.rand() * 0.045,
+            fc[3],
+            fc[4],
+            fc[5],
             0.9,
             HOT_STREAK,
             1.5,
@@ -1949,6 +2144,72 @@ export class VfxAndEntityPool {
           case 'kart_trick': {
             // Snappy mid-air trick burst: golden-cyan starburst sparkles + rising trick ring!
             this.spawnShockwave(ev.x, ev.y + 0.85, ev.z, 3.6, 1.0, 0.88, 0.22, 0.36, 2);
+            {
+              // Inked "ba-ba-bam" triple pop riding with the kart (gold -> cyan -> hot pink),
+              // each hollowing into a spiky ring so the trick pose stays readable inside it
+              const tk = this.findKartById(state, ev.kartId);
+              const tvx = tk ? tk.vx : 0;
+              const tvy = tk ? tk.vy * 0.7 : 0;
+              const tvz = tk ? tk.vz : 0;
+              const ty = ev.y + 0.95;
+              this.spawnImpactBurst(ev.x, ty, ev.z, tvx, tvy, tvz, 0.3, 0.72, 2.3, 1.0, 0.88, 0.2, 2.6);
+              this.spawnImpactBurst(ev.x, ty, ev.z, tvx, tvy, tvz, 0.26, 0.56, 2.5, 0.1, 0.95, 1.0, -3.2, 0.08);
+              this.spawnImpactBurst(ev.x, ty, ev.z, tvx, tvy, tvz, 0.22, 0.42, 2.6, 1.0, 0.3, 0.7, 3.8, 0.16);
+              this.spawnHot(ev.x, ty, ev.z, tvx, tvy, tvz, 0.14, 1.0, 1.0, 0.94, 0.6, 1, HOT_FLASH, 0, 0, 0, 1.8);
+              // Radial ink-edged sparkles + gold lightning shards flung off the kart
+              for (let p = 0; p < 10; p++) {
+                const ang = (p / 10) * Math.PI * 2 + this.rand() * 0.3;
+                const spd = 5.5 + this.rand() * 5;
+                const c = TRICK_STAR_RGB[p % TRICK_STAR_RGB.length];
+                const ca = Math.cos(ang);
+                const sa = Math.sin(ang);
+                this.spawnHot(
+                  ev.x + ca * 0.5,
+                  ty + (this.rand() - 0.5) * 0.5,
+                  ev.z + sa * 0.5,
+                  tvx * 0.9 + ca * spd,
+                  tvy + 1.5 + this.rand() * 3.5,
+                  tvz * 0.9 + sa * spd,
+                  0.34 + this.rand() * 0.16,
+                  0.2 + this.rand() * 0.12,
+                  c[0],
+                  c[1],
+                  c[2],
+                  1,
+                  HOT_STAR,
+                  -4,
+                  1.6,
+                  0,
+                  0.6,
+                  (this.rand() - 0.5) * 16
+                );
+                if (p < 8) {
+                  const sp2 = 10 + this.rand() * 4;
+                  this.spawnHot(
+                    ev.x,
+                    ty,
+                    ev.z,
+                    tvx + ca * sp2,
+                    tvy + 1 + this.rand() * 4,
+                    tvz + sa * sp2,
+                    0.2 + this.rand() * 0.06,
+                    0.1,
+                    1.0,
+                    0.86,
+                    0.2,
+                    1,
+                    HOT_DRIFT,
+                    -6,
+                    1.2,
+                    0.07,
+                    0.45,
+                    0,
+                    tvx,
+                    tvz
+                  );
+                }
+              }
+            }
             for (let p = 0; p < 18; p++) {
               const ang = (p / 18) * Math.PI * 2 + this.rand() * 0.25;
               const spd = 4.5 + this.rand() * 5.8;
@@ -2006,6 +2267,38 @@ export class VfxAndEntityPool {
               // Trick-landing turbo: big white-hot exhaust blast + golden-cyan sonic ring
               this.emitBoostSonicAndAfterburners(k, 1.0, 0.86, 0.3, 3.6, true, 22);
               this.emitExhaustBurst(k, 6, 1.0, 0.96, 0.7);
+              // Touchdown pop at the rear axle + a fan of gold / white sparkles (kart frame is loaded)
+              {
+                const lx = this.fkX + this.fkFwdX * this.fa.rearZ;
+                const ly = this.fkY + 0.4;
+                const lz = this.fkZ + this.fkFwdZ * this.fa.rearZ;
+                this.spawnImpactBurst(lx, ly, lz, k.vx, 0, k.vz, 0.26, 0.6, 2.2, 1.0, 0.9, 0.24, 3);
+                this.spawnImpactBurst(lx, ly, lz, k.vx, 0, k.vz, 0.22, 0.44, 2.4, 0.1, 0.95, 1.0, -3.4, 0.07);
+                for (let s = 0; s < 6; s++) {
+                  const lat = (s - 2.5) * 1.5 + (this.rand() - 0.5);
+                  const c = TRICK_STAR_RGB[s % 2 === 0 ? 0 : 2];
+                  this.spawnHot(
+                    lx,
+                    ly,
+                    lz,
+                    k.vx * 0.8 + this.fkRightX * lat - this.fkFwdX * 2,
+                    2.5 + this.rand() * 3,
+                    k.vz * 0.8 + this.fkRightZ * lat - this.fkFwdZ * 2,
+                    0.3 + this.rand() * 0.14,
+                    0.2 + this.rand() * 0.1,
+                    c[0],
+                    c[1],
+                    c[2],
+                    1,
+                    HOT_STAR,
+                    -6,
+                    1.6,
+                    0,
+                    0.6,
+                    (this.rand() - 0.5) * 14
+                  );
+                }
+              }
             } else if (ev.source === 'ring') {
               // Sleek compact burst so rapid ring chains look super crisp
               this.emitBoostSonicAndAfterburners(k, 1.0, 0.88, 0.26, 2.1, false, 6);
@@ -2657,6 +2950,7 @@ export class VfxAndEntityPool {
 
     // 8. Hot additive FX (sparks / stars / flashes) + attached turbo flame plumes
     let hotCount = this.integrateHot(safeDt);
+    hotCount = this.writeDriftCharge(state, alpha, timeSec, hotCount);
     hotCount = this.writeFlamePlumes(state, alpha, timeSec, hotCount);
     this.hotMesh.count = hotCount;
     if (hotCount > 0) {
@@ -2738,17 +3032,28 @@ export class VfxAndEntityPool {
       d[o + H_X] = x;
       d[o + H_Y] = y;
       d[o + H_Z] = z;
+      // Delayed pop (delayLastHot): coasts with its kart, drawn from its beat onward
+      if (age < 0) continue;
 
       const t = age / life;
       const shape = d[o + H_SHAPE];
-      const width = d[o + H_SIZE] * (1 + (d[o + H_GROW] - 1) * t);
+      let width = d[o + H_SIZE] * (1 + (d[o + H_GROW] - 1) * t);
       // White-hot core cools quickly to the tint colour, then the whole thing fades
-      const heat = d[o + H_HEAT] * Math.max(0, 1 - t * 1.5);
+      let heat = d[o + H_HEAT] * Math.max(0, 1 - t * 1.5);
       let inten: number;
       if (shape === HOT_FLASH) {
         inten = (1 - t) * (1 - t);
       } else if (shape === HOT_STAR) {
-        inten = (1 - t * t) * (0.72 + 0.28 * Math.sin(age * 42 + d[o + H_SEED] * 3));
+        // Painted sparkle: twinkles on twos by size (not opacity), then snaps small and pops out
+        inten = 1 - t * t;
+        if (Math.sin(age * 42 + d[o + H_SEED] * 3) < 0) width *= 0.74;
+        if (t > 0.78) width *= 0.6;
+      } else if (shape === HOT_BURST) {
+        // Impact burst: ease-out pop, solid for the first beat, then hollows to nothing
+        const e = 1 - (1 - t) * (1 - t);
+        width = d[o + H_SIZE] * (1 + (d[o + H_GROW] - 1) * e);
+        heat = d[o + H_HEAT] * Math.min(1, Math.max(0, 1.25 - 1.6 * t));
+        inten = 1;
       } else {
         inten = 1 - t * t;
       }
@@ -2774,9 +3079,58 @@ export class VfxAndEntityPool {
   }
 
   /**
-   * Attached twin-pipe turbo flame plumes: stacked additive layers (outer red-tipped
-   * plume, orange mid, white-yellow core + nozzle glow) whose flickering length scales
-   * with boost tier, remaining boost and a punchy kick envelope on boost start / trick landing.
+   * Attached drift charge stars: one inked, spinning spark star behind each rear tyre
+   * while a mini-turbo tier is banked. Size, colour and flicker escalate with the tier
+   * (T1 small cyan, T2 green, T3 big orange strobing gold), so the charge level reads
+   * at a glance. Written straight into the instance buffers (never lags the kart).
+   */
+  private writeDriftCharge(state: SimState, alpha: number, timeSec: number, start: number): number {
+    let n = start;
+    // Hand-animated on twos: scale + rotation step at 12 fps instead of tweening
+    const beat = Math.floor(timeSec * 12);
+    for (let i = 0; i < state.karts.length && i < MAX_FX_KARTS; i++) {
+      const k = state.karts[i];
+      if (!k.alive || k.battleEliminated || k.respawnTimer > 0) continue;
+      const tier = Math.max(0, Math.min(3, k.driftTier | 0));
+      if (tier === 0 || k.driftState === 'none' || !k.grounded || Math.abs(k.forwardSpeed) <= 6) continue;
+      if (n + 2 > MAX_HOT) break;
+
+      this.setKartFrame(k, alpha);
+      const fa = this.fa;
+      for (let side = -1; side <= 1; side += 2) {
+        const odd = (beat + i + (side > 0 ? 1 : 0)) % 2 === 1;
+        const c = tier === 3 && odd ? TIER3_GOLD_RGB : TIER_SPARK_RGB[tier];
+        const size = (0.13 + tier * 0.06) * (odd ? 1 : 0.8);
+        // Just behind the contact patch so the tyre never swallows it
+        const back = fa.rearZ - 0.2;
+        this.writeHotInstance(
+          n++,
+          this.fkX + this.fkRightX * fa.rearX * side + this.fkFwdX * back,
+          this.fkY + fa.rearY + 0.14,
+          this.fkZ + this.fkRightZ * fa.rearX * side + this.fkFwdZ * back,
+          0,
+          0,
+          0,
+          size,
+          c[0],
+          c[1],
+          c[2],
+          1,
+          1,
+          HOT_BURST,
+          beat * 0.55 * side + i
+        );
+      }
+    }
+    return n;
+  }
+
+  /**
+   * Attached twin-pipe turbo flame plumes: three stacked cel paint layers per pipe (ink-
+   * keylined jacket, saturated mid, white-hot core) + a spinning nozzle glow. The paint is
+   * the boost tier (T1 cyan, T2 orange, T3 hot pink, Golden gold; a trick landing burns
+   * toward white-gold); the flickering length scales with tier, remaining boost and a
+   * punchy kick envelope on boost start / trick landing.
    */
   private writeFlamePlumes(state: SimState, alpha: number, timeSec: number, start: number): number {
     let n = start;
@@ -2790,18 +3144,21 @@ export class VfxAndEntityPool {
 
       this.setKartFrame(k, alpha);
       const tier = Math.max(1, Math.min(3, k.boostTier | 0));
-      const tierScale = golden ? 1.4 : tier === 3 ? 1.5 : tier === 2 ? 1.25 : 1.0;
+      const tierScale = golden ? 1.45 : tier === 3 ? 1.6 : tier === 2 ? 1.28 : 1.0;
       const remain = golden ? 1 : Math.min(1, k.boostTimer / 0.9);
       const trick = this.flameTrick[i];
-      const baseLen = 1.05 * tierScale * (0.3 + 0.7 * remain) + kick * 0.95;
-      const baseWidth = (0.17 + 0.03 * tier) * (1 + kick * 0.35);
+      const baseLen = 1.12 * tierScale * (0.3 + 0.7 * remain) + kick * 1.0;
+      const baseWidth = (0.19 + 0.035 * tier) * (1 + kick * 0.35);
 
-      // Tip colour: classic red; golden runs gold-tipped; trick landing burns whiter
-      let tipR = 1.0;
-      let tipG = golden ? 0.66 : 0.14;
-      let tipB = golden ? 0.08 : 0.05;
-      tipG += trick * (0.55 - tipG) * 0.8;
-      tipB += trick * 0.12;
+      // Paint: tier palette, washed toward white-gold while a trick landing burns off
+      const fc = FLAME_RGB[golden ? FLAME_GOLDEN : tier - 1];
+      const wash = Math.min(1, trick) * 0.6;
+      const jr = fc[0] + (1.0 - fc[0]) * wash;
+      const jg = fc[1] + (0.8 - fc[1]) * wash;
+      const jb = fc[2] + (0.3 - fc[2]) * wash;
+      const mr = fc[3] + (1.0 - fc[3]) * wash;
+      const mg = fc[4] + (0.94 - fc[4]) * wash;
+      const mb = fc[5] + (0.6 - fc[5]) * wash;
 
       const fa = this.fa;
       const plumeWidth = baseWidth * fa.plumeWidth;
@@ -2816,6 +3173,8 @@ export class VfxAndEntityPool {
         const flicker = 0.8 + 0.12 * f1 + 0.06 * f2 + 0.05 * f3;
         const len = baseLen * flicker;
         const wob = 0.05 * f2;
+        // Lick / wag phase stepped at 14 fps: the tongues are animated on twos, like ink
+        const lick = Math.floor(timeSec * 14 + seed * 3) * 1.9;
 
         const ex = this.fkX + this.fkRightX * fa.exX * side + this.fkFwdX * fa.exZ;
         const ey = this.fkY + fa.exY;
@@ -2830,16 +3189,7 @@ export class VfxAndEntityPool {
         const uy = axY * axInv;
         const uz = axZ * axInv;
 
-        // Outer plume (longest, red tips)
-        let h = len * 0.5;
-        this.writeHotInstance(n++, ex + ux * h, ey + uy * h, ez + uz * h, ux * h, uy * h, uz * h, plumeWidth, tipR, tipG, tipB, 0.35, 0.85, HOT_FLAME, 0);
-        // Mid plume (orange)
-        h = len * 0.36;
-        this.writeHotInstance(n++, ex + ux * h, ey + uy * h, ez + uz * h, ux * h, uy * h, uz * h, plumeWidth * 0.7, 1.0, 0.42 + trick * 0.3, 0.08, 0.7, 0.9, HOT_FLAME, 0);
-        // White-yellow core
-        h = len * 0.22;
-        this.writeHotInstance(n++, ex + ux * h, ey + uy * h, ez + uz * h, ux * h, uy * h, uz * h, plumeWidth * 0.42, 1.0, 0.92, 0.5, 1.0, 1.0, HOT_FLAME, 0);
-        // Nozzle glow disc (reads well even when viewed straight down the pipe)
+        // Nozzle glow disc first, under the paint (reads even straight down the pipe)
         this.writeHotInstance(
           n++,
           ex,
@@ -2848,15 +3198,22 @@ export class VfxAndEntityPool {
           0,
           0,
           0,
-          plumeWidth * (1.05 + 0.2 * f3) * (1 + kick * 0.4),
-          1.0,
-          0.6 + trick * 0.3,
-          0.14 + trick * 0.3,
+          plumeWidth * (1.5 + 0.25 * f3) * (1 + kick * 0.4),
+          mr,
+          mg,
+          mb,
           0.9,
           0.85,
           HOT_FLASH,
           timeSec * 9 + seed
         );
+        // Jacket (longest; heat 0 = ink keylined), mid, white-hot core: painter's order
+        let h = len * 0.5;
+        this.writeHotInstance(n++, ex + ux * h, ey + uy * h, ez + uz * h, ux * h, uy * h, uz * h, plumeWidth, jr, jg, jb, 0, 0.85, HOT_FLAME, lick);
+        h = len * 0.36;
+        this.writeHotInstance(n++, ex + ux * h, ey + uy * h, ez + uz * h, ux * h, uy * h, uz * h, plumeWidth * 0.66, mr, mg, mb, 0.6, 0.9, HOT_FLAME, lick);
+        h = len * 0.22;
+        this.writeHotInstance(n++, ex + ux * h, ey + uy * h, ez + uz * h, ux * h, uy * h, uz * h, plumeWidth * 0.36, fc[6], fc[7], fc[8], 1.0, 1.0, HOT_FLAME, lick);
       }
     }
     return n;
